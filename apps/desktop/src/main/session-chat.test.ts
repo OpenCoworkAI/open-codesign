@@ -498,6 +498,41 @@ describe('session design brief storage', () => {
       ]);
       expect(removeSessionComment(opts, design.id, row.id)).toBe(true);
       expect(listSessionComments(opts, design.id)).toEqual([]);
+
+      const videoRow = appendSessionComment(opts, {
+        designId: design.id,
+        snapshotId: 'snapshot-video-1',
+        kind: 'edit',
+        selector: '/div[1]/div[2]/h2[1]',
+        tag: 'h2',
+        outerHTML: '<h2>99.98%</h2>',
+        rect: { top: 40, left: 80, width: 240, height: 56 },
+        text: 'Increase metric number weight',
+        videoAnchor: {
+          frame: 145,
+          fps: 30,
+          durationInFrames: 300,
+          sceneName: 'System Metrics',
+          sceneFrom: 90,
+          sceneDurationInFrames: 120,
+        },
+      });
+      const reopenedDb = initSnapshotsDb(path.join(root, 'design-store.json'));
+      expect(
+        listSessionComments({ db: reopenedDb, sessionDir: reopenedDb.sessionDir }, design.id),
+      ).toMatchObject([
+        {
+          id: videoRow.id,
+          videoAnchor: {
+            frame: 145,
+            fps: 30,
+            durationInFrames: 300,
+            sceneName: 'System Metrics',
+            sceneFrom: 90,
+            sceneDurationInFrames: 120,
+          },
+        },
+      ]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

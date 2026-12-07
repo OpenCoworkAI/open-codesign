@@ -29,6 +29,7 @@ import {
   CommentContentExpectations,
   CommentKind,
   CommentRect,
+  CommentVideoAnchor,
 } from '@open-codesign/shared';
 import { withWorkspaceFileWriter } from '@open-codesign/shared/workspace-file-lock';
 import { isDemoInputId } from '@open-codesign/templates/demo-inputs';
@@ -1084,6 +1085,17 @@ function parseCommentCreateInput(raw: unknown): CommentCreateInput {
   ) {
     throw new CodesignError('sourcePath must be a non-empty string when provided', 'IPC_BAD_INPUT');
   }
+  let videoAnchor: CommentVideoAnchor | undefined;
+  if (r['videoAnchor'] !== undefined) {
+    const parsedVideoAnchor = CommentVideoAnchor.safeParse(r['videoAnchor']);
+    if (!parsedVideoAnchor.success) {
+      throw new CodesignError(
+        'videoAnchor must include valid frame and fps metadata when provided',
+        'IPC_BAD_INPUT',
+      );
+    }
+    videoAnchor = parsedVideoAnchor.data;
+  }
   return {
     designId: r['designId'],
     snapshotId: r['snapshotId'],
@@ -1096,6 +1108,7 @@ function parseCommentCreateInput(raw: unknown): CommentCreateInput {
     ...(scope === 'element' || scope === 'global' ? { scope } : {}),
     ...(typeof r['parentOuterHTML'] === 'string' ? { parentOuterHTML: r['parentOuterHTML'] } : {}),
     ...(typeof r['sourcePath'] === 'string' ? { sourcePath: r['sourcePath'] } : {}),
+    ...(videoAnchor !== undefined ? { videoAnchor } : {}),
   };
 }
 

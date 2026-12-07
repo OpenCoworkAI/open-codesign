@@ -7,6 +7,7 @@ import type {
   CommentRect,
   CommentRow,
   CommentScope,
+  CommentVideoAnchor,
   Design,
   DiagnosticEventRow,
   LocalInputFile,
@@ -32,7 +33,11 @@ import { recordAction } from './lib/action-timeline';
 import { tr, uniqueFiles } from './store/lib/locale';
 import { makeActiveMessagesSlice } from './store/slices/active-messages';
 import { makeChatSlice } from './store/slices/chat';
-import { commentAnchorAstKey, makeCommentsSlice } from './store/slices/comments';
+import {
+  commentAnchorAstKey,
+  makeCommentsSlice,
+  sameCommentVideoTarget,
+} from './store/slices/comments';
 import { makeDesignsSlice } from './store/slices/designs';
 import { makeDiagnosticsSlice } from './store/slices/diagnostics';
 import {
@@ -93,6 +98,7 @@ export {
   FILES_TAB,
   MAX_REPORTABLE,
   openFileTab,
+  sameCommentVideoTarget,
   toSnapshotArtifactType,
 };
 
@@ -126,6 +132,8 @@ export interface CommentBubbleAnchor {
   existingCommentId?: string;
   initialText?: string;
   initialScope?: CommentScope;
+  /** Video timeline coordinates when anchored to a specific frame. */
+  videoAnchor?: CommentVideoAnchor;
 }
 
 export interface CodesignState {
@@ -455,6 +463,7 @@ export interface CodesignState {
     parentOuterHTML?: string;
     sourcePath?: string;
     astContext?: SourceEditAstHandoffContext;
+    videoAnchor?: CommentVideoAnchor;
   }) => Promise<CommentRow | null>;
   updateComment: (id: string, patch: { text?: string }) => Promise<CommentRow | null>;
   /** Single entry point used by CommentBubble. If `existingCommentId` is set,
@@ -473,6 +482,7 @@ export interface CodesignState {
     scope?: CommentScope;
     parentOuterHTML?: string;
     astContext?: SourceEditAstHandoffContext;
+    videoAnchor?: CommentVideoAnchor;
   }) => Promise<CommentRow | null>;
   removeComment: (id: string) => Promise<void>;
   /** Replace the live rects map — called from PreviewPane when the sandbox

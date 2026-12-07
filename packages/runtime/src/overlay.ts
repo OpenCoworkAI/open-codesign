@@ -1210,6 +1210,31 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
     if (currentMode !== 'comment') return;
     clearHover();
   }
+  function sequenceMetaOf(el) {
+    var cur = el;
+    var depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 48) {
+      if (cur.getAttribute) {
+        var rawName = cur.getAttribute('data-codesign-sequence');
+        var rawFrom = cur.getAttribute('data-codesign-sequence-from');
+        var rawDur = cur.getAttribute('data-codesign-sequence-duration');
+        var trimmedName = typeof rawName === 'string' ? rawName.trim().slice(0, 120) : '';
+        var hasFrom = typeof rawFrom === 'string' && /^\\d+$/.test(rawFrom);
+        var hasDur = typeof rawDur === 'string' && /^\\d+$/.test(rawDur);
+        if (trimmedName.length > 0 || hasFrom) {
+          var info = {};
+          if (trimmedName.length > 0) info.name = trimmedName;
+          if (hasFrom) info.from = Number(rawFrom);
+          if (hasDur && Number(rawDur) > 0) info.durationInFrames = Number(rawDur);
+          return info;
+        }
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return null;
+  }
+
   function onClick(e) {
     if (currentMode === 'source-edit') {
       e.preventDefault();
@@ -1245,6 +1270,14 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
         };
         var provenance = sourceEditSelection(el);
         if (provenance) selection.sourceEdit = provenance;
+        var seqMeta = sequenceMetaOf(el);
+        if (seqMeta) {
+          if (seqMeta.name) selection.sequenceName = seqMeta.name;
+          if (typeof seqMeta.from === 'number') selection.sequenceFrom = seqMeta.from;
+          if (typeof seqMeta.durationInFrames === 'number') {
+            selection.sequenceDurationInFrames = seqMeta.durationInFrames;
+          }
+        }
         window.parent.postMessage(selection, '*');
       } catch (err) { console.warn('[overlay] postMessage ELEMENT_SELECTED failed:', err); }
       return;
@@ -1692,6 +1725,10 @@ export interface OverlayMessage {
   /** Optional v2 enrichment — parent element's outerHTML, truncated to 600
    *  chars. Older overlays may omit this; consumers must treat it as optional. */
   parentOuterHTML?: string;
+  /** Optional video sequence metadata from nearest `[data-codesign-sequence*]` ancestor. */
+  sequenceName?: string;
+  sequenceFrom?: number;
+  sequenceDurationInFrames?: number;
   rect: { top: number; left: number; width: number; height: number };
 }
 
@@ -1728,6 +1765,18 @@ export function isOverlayMessage(data: unknown): data is OverlayMessage {
     d.outerHTML.length <= 800 &&
     (d.parentOuterHTML === undefined ||
       (typeof d.parentOuterHTML === 'string' && d.parentOuterHTML.length <= 600)) &&
+    (d.sequenceName === undefined ||
+      (typeof d.sequenceName === 'string' &&
+        d.sequenceName.length > 0 &&
+        d.sequenceName.length <= 120)) &&
+    (d.sequenceFrom === undefined ||
+      (typeof d.sequenceFrom === 'number' &&
+        Number.isInteger(d.sequenceFrom) &&
+        d.sequenceFrom >= 0)) &&
+    (d.sequenceDurationInFrames === undefined ||
+      (typeof d.sequenceDurationInFrames === 'number' &&
+        Number.isInteger(d.sequenceDurationInFrames) &&
+        d.sequenceDurationInFrames > 0)) &&
     isElementRect(d.rect)
   );
 }

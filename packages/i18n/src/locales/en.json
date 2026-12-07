@@ -286,10 +286,16 @@
     "video": {
       "play": "Play",
       "pause": "Pause",
+      "firstFrame": "First frame",
+      "prevFrame": "Previous frame (-1F)",
+      "nextFrame": "Next frame (+1F)",
+      "lastFrame": "Last frame",
       "timeline": "Video timeline",
       "loop": "Loop",
+      "loopScene": "Loop scene",
       "speed": "Playback speed",
-      "exportHtml": "Export playable HTML"
+      "exportHtml": "Export playable HTML",
+      "commentMarker": "Comment #{{index}} at frame {{frame}}"
     }
   },
   "tweaks": {

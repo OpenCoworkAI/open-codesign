@@ -2142,4 +2142,65 @@ describe('Shadow DOM HUD, rich element snapshot, inline edit, ResizeObserver, an
       error: 'Compile boom',
     });
   });
+
+  it('enriches ELEMENT_SELECTED in comment mode with nearest video Sequence metadata', () => {
+    const h = runOverlayWithHarness();
+    h.windowListeners.get('message')?.({
+      source: h.parent,
+      data: { __codesign: true, type: 'SET_MODE', mode: 'comment' },
+    });
+
+    const seqWrapper = {
+      nodeType: 1,
+      tagName: 'DIV',
+      parentElement: h.body,
+      parentNode: h.body,
+      children: [] as unknown[],
+      getAttribute: (name: string) => {
+        if (name === 'data-codesign-sequence') return 'System Metrics';
+        if (name === 'data-codesign-sequence-from') return '90';
+        if (name === 'data-codesign-sequence-duration') return '120';
+        return null;
+      },
+    };
+    const metricCard = {
+      nodeType: 1,
+      tagName: 'H2',
+      id: 'metric-title',
+      outerHTML: '<h2 id="metric-title">99.98% Uptime</h2>',
+      style: {},
+      parentElement: seqWrapper,
+      parentNode: seqWrapper,
+      getBoundingClientRect: () => ({ top: 120, left: 200, width: 320, height: 48 }),
+      getAttribute: (name: string) => (name === 'id' ? 'metric-title' : null),
+      removeAttribute: () => {},
+    };
+    seqWrapper.children.push(metricCard);
+
+    h.documentListeners.get('click')?.({
+      target: metricCard,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+
+    const selected = h.postedToParent.at(-1);
+    expect(isOverlayMessage(selected)).toBe(true);
+    expect(selected).toMatchObject({
+      __codesign: true,
+      type: 'ELEMENT_SELECTED',
+      selector: '/div[1]/h2[1]',
+      tag: 'h2',
+      sequenceName: 'System Metrics',
+      sequenceFrom: 90,
+      sequenceDurationInFrames: 120,
+    });
+
+    // Rejects invalid sequence metadata on untrusted message payloads.
+    expect(
+      isOverlayMessage({
+        ...(selected as Record<string, unknown>),
+        sequenceFrom: -5,
+      }),
+    ).toBe(false);
+  });
 });

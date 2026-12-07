@@ -213,10 +213,16 @@
     "video": {
       "play": "Reproduzir",
       "pause": "Pausar",
+      "firstFrame": "Primeiro quadro",
+      "prevFrame": "Quadro anterior (-1F)",
+      "nextFrame": "Próximo quadro (+1F)",
+      "lastFrame": "Último quadro",
       "timeline": "Linha do tempo do vídeo",
       "loop": "Repetir",
+      "loopScene": "Repetir cena",
       "speed": "Velocidade de reprodução",
-      "exportHtml": "Exportar HTML reproduzível"
+      "exportHtml": "Exportar HTML reproduzível",
+      "commentMarker": "Comentário #{{index}} no quadro {{frame}}"
     }
   },
   "tweaks": {

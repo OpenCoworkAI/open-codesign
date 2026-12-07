@@ -213,10 +213,16 @@
     "video": {
       "play": "Reproducir",
       "pause": "Pausar",
+      "firstFrame": "Primer fotograma",
+      "prevFrame": "Fotograma anterior (-1F)",
+      "nextFrame": "Fotograma siguiente (+1F)",
+      "lastFrame": "Último fotograma",
       "timeline": "Línea de tiempo del video",
       "loop": "Bucle",
+      "loopScene": "Bucle de escena",
       "speed": "Velocidad de reproducción",
-      "exportHtml": "Exportar HTML reproducible"
+      "exportHtml": "Exportar HTML reproducible",
+      "commentMarker": "Comentario #{{index}} en el fotograma {{frame}}"
     }
   },
   "tweaks": {

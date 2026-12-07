@@ -16,6 +16,7 @@ import {
   type SourceEditSelection,
   type VideoCommandMessage,
   type VideoConfigMeta,
+  type VideoLoopRange,
   type VideoMetaMessage,
   type VideoStateMessage,
 } from '@open-codesign/runtime';
@@ -35,6 +36,7 @@ export type {
   SourceEditPreviewDraft,
   VideoCommandMessage,
   VideoConfigMeta,
+  VideoLoopRange,
   VideoMetaMessage,
   VideoStateMessage,
 };
@@ -360,6 +362,7 @@ export type PreviewVideoCommand =
   | { type: 'VIDEO_SEEK'; frame: number }
   | { type: 'VIDEO_SET_RATE'; rate: number }
   | { type: 'VIDEO_SET_LOOP'; loop: boolean }
+  | { type: 'VIDEO_SET_LOOP_RANGE'; range: VideoLoopRange | null }
   | { type: 'VIDEO_QUERY' };
 
 export function postVideoCommandToPreviewWindow(

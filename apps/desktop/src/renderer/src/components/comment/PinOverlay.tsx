@@ -12,6 +12,9 @@ export interface PinOverlayProps {
    *  comment's selector, it overrides the stored rect — this is how pins
    *  stay glued to their element across iframe scroll/resize. Unscaled. */
   liveRects?: Record<string, CommentRect>;
+  /** Optional 1-based display numbers keyed by comment id so filtered canvas
+   *  pins stay numbered identically to CommentsPanel and video timeline dots. */
+  displayIndices?: ReadonlyMap<string, number> | undefined;
 }
 
 export interface PinVariant {
@@ -61,30 +64,40 @@ export function pinStyleFromRect(rect: CommentRect, zoom: number): { top: string
   return { top: `${top}px`, left: `${left}px` };
 }
 
-export function PinOverlay({ comments, zoom, onPinClick, liveRects }: PinOverlayProps) {
+export function PinOverlay({
+  comments,
+  zoom,
+  onPinClick,
+  liveRects,
+  displayIndices,
+}: PinOverlayProps) {
   const t = useT();
   if (comments.length === 0) return null;
   return (
     <div className="pointer-events-none absolute inset-0 z-[5]">
       {comments.map((comment, index) => {
+        const pinNumber = displayIndices?.get(comment.id) ?? index + 1;
         const v = variantFor(comment);
         const rect = liveRects?.[comment.selector] ?? comment.rect;
         const pos = pinStyleFromRect(rect, zoom);
         const label =
           comment.kind === 'note'
-            ? t('pinOverlay.note', { n: index + 1 })
-            : t('pinOverlay.edit', { n: index + 1 });
+            ? t('pinOverlay.note', { n: pinNumber })
+            : t('pinOverlay.edit', { n: pinNumber });
+        const title = comment.videoAnchor
+          ? `F${comment.videoAnchor.frame}${comment.videoAnchor.sceneName ? ` · ${comment.videoAnchor.sceneName}` : ''} — ${comment.text}`
+          : comment.text;
         return (
           <button
             key={comment.id}
             type="button"
-            title={comment.text}
+            title={title}
             aria-label={label}
             onClick={() => onPinClick(comment)}
             style={pos}
             className={`pointer-events-auto absolute flex h-5 w-5 items-center justify-center rounded-full border-[1.5px] text-[10px] font-semibold leading-none tabular-nums shadow-[0_2px_6px_rgba(0,0,0,0.25)] transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-offset-1 ${v.bg} ${v.border} ${v.text} ${v.ring}`}
           >
-            {index + 1}
+            {pinNumber}
           </button>
         );
       })}

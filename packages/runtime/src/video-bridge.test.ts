@@ -4,6 +4,7 @@ import {
   buildStandaloneDocument,
   Easing,
   interpolate,
+  isVideoLoopRange,
   isVideoMetaMessage,
   isVideoStateMessage,
   needsVideoRuntime,
@@ -11,7 +12,12 @@ import {
   spring,
   VIDEO_STANDALONE_PLAYER_MARKER,
 } from './index';
-import { VIDEO_BRIDGE_SETUP, type VideoConfigMeta, type VideoStateMessage } from './video-bridge';
+import {
+  VIDEO_BRIDGE_SETUP,
+  type VideoConfigMeta,
+  type VideoLoopRange,
+  type VideoStateMessage,
+} from './video-bridge';
 
 type MessageListener = (event: { data: unknown }) => void;
 
@@ -21,6 +27,11 @@ interface InstalledVideoBridge {
   flushSync: ReturnType<typeof vi.fn>;
   pauseAnim: ReturnType<typeof vi.fn>;
   animObj: { currentTime: number; pause: ReturnType<typeof vi.fn>; effect: null };
+  getLastRafCallback: () => ((ts: number) => void) | null;
+  sequenceComponent: (props: Record<string, unknown>) => {
+    type: unknown;
+    props: Record<string, unknown>;
+  } | null;
   controller: {
     configure: (cfg: Partial<VideoConfigMeta>) => VideoConfigMeta;
     play: () => void;
@@ -29,6 +40,7 @@ interface InstalledVideoBridge {
     seekAndFlush: (frame: number) => Promise<number>;
     setRate: (rate: number) => void;
     setLoop: (loop: boolean) => void;
+    setLoopRange: (range: VideoLoopRange | null) => VideoLoopRange | null;
     getMeta: () => VideoConfigMeta;
     getState: () => Omit<VideoStateMessage, '__codesign' | 'type'>;
   };
@@ -41,6 +53,7 @@ function installVideoBridge(search = ''): InstalledVideoBridge {
   const pauseAnim = vi.fn();
   const animObj = { currentTime: 0, pause: pauseAnim, effect: null };
   const rootStyle: Record<string, string> = {};
+  let lastRafCb: ((ts: number) => void) | null = null;
 
   const fakeWindow: Record<string, unknown> = {
     location: { search },
@@ -67,8 +80,7 @@ function installVideoBridge(search = ''): InstalledVideoBridge {
       listeners.set(type, listener);
     }),
     requestAnimationFrame: vi.fn((cb: (ts: number) => void) => {
-      // Do not synchronously recurse on tick; only invoke immediately for non-tick callbacks if needed.
-      void cb;
+      lastRafCb = cb;
       return 42;
     }),
     cancelAnimationFrame: vi.fn(),
@@ -91,6 +103,8 @@ function installVideoBridge(search = ''): InstalledVideoBridge {
     flushSync,
     pauseAnim,
     animObj,
+    getLastRafCallback: () => lastRafCb,
+    sequenceComponent: fakeWindow['Sequence'] as InstalledVideoBridge['sequenceComponent'],
     controller: fakeWindow['__codesign_video__'] as InstalledVideoBridge['controller'],
   };
 }
@@ -174,8 +188,22 @@ describe('video runtime math & detection', () => {
         playing: false,
         rate: 1.5,
         loop: true,
+        loopRange: { from: 30, to: 89 },
       }),
     ).toBe(true);
+    expect(isVideoLoopRange({ from: 30, to: 89 })).toBe(true);
+    expect(isVideoLoopRange({ from: 90, to: 30 })).toBe(false);
+    expect(
+      isVideoStateMessage({
+        __codesign: true,
+        type: 'VIDEO_STATE',
+        frame: 42,
+        playing: false,
+        rate: 1.5,
+        loop: true,
+        loopRange: { from: 90, to: 30 },
+      }),
+    ).toBe(false);
   });
 });
 
@@ -219,6 +247,68 @@ describe('video bridge host protocol & document injection', () => {
     // Switching into comment mode automatically freezes the current frame.
     onMessage?.({ data: { __codesign: true, type: 'SET_MODE', mode: 'comment' } });
     expect(bridge.controller.getState().playing).toBe(false);
+  });
+
+  it('loops within VIDEO_SET_LOOP_RANGE, flushes React synchronously on seek, and stamps Sequence bounds', () => {
+    const bridge = installVideoBridge('?autoplay=0');
+    bridge.controller.configure({
+      width: 1280,
+      height: 720,
+      fps: 30,
+      durationInFrames: 300,
+      loop: false,
+      scenes: [
+        { name: 'Intro', from: 0, durationInFrames: 90 },
+        { name: 'Metrics', from: 90, durationInFrames: 120 },
+      ],
+    });
+
+    const onMessage = bridge.listeners.get('message');
+    bridge.flushSync.mockClear();
+    onMessage?.({
+      data: {
+        __codesign: true,
+        type: 'VIDEO_SET_LOOP_RANGE',
+        range: { from: 90, to: 94 },
+      },
+    });
+    // Frame was 0 (< 90), so setting loopRange jumps synchronously into range start.
+    expect(bridge.flushSync).toHaveBeenCalledOnce();
+    expect(bridge.controller.getState()).toMatchObject({
+      frame: 90,
+      loopRange: { from: 90, to: 94 },
+    });
+
+    const seqEl = bridge.sequenceComponent({
+      name: 'Metrics',
+      from: 90,
+      durationInFrames: 120,
+      children: null,
+    });
+    expect(seqEl?.props).toMatchObject({
+      'data-codesign-sequence': 'Metrics',
+      'data-codesign-sequence-from': '90',
+      'data-codesign-sequence-duration': '120',
+    });
+
+    // Advance RAF ticks across the upper boundary (94 -> wraps back to 90 even when global loop=false).
+    bridge.controller.seek(94);
+    bridge.controller.play();
+    const tick1 = bridge.getLastRafCallback();
+    tick1?.(1000);
+    const tick2 = bridge.getLastRafCallback();
+    tick2?.(1040); // +40ms > 33.33ms (1 frame @ 30fps) -> wraps 94 + 1 => 90
+    expect(bridge.controller.getState().frame).toBe(90);
+
+    // Clearing loopRange restores normal timeline bounds.
+    onMessage?.({
+      data: {
+        __codesign: true,
+        type: 'VIDEO_SET_LOOP_RANGE',
+        range: null,
+      },
+    });
+    expect(bridge.controller.getState().loopRange).toBeNull();
   });
 
   it('injects standalone player only into standalone video documents unless disabled', () => {

@@ -1,9 +1,18 @@
-import type { SourceEditAstHandoffContext } from '@open-codesign/shared';
+import type { CommentVideoAnchor, SourceEditAstHandoffContext } from '@open-codesign/shared';
 import type { CodesignState } from '../../store.js';
 import { tr } from '../lib/locale.js';
 
 export function commentAnchorAstKey(selector: string, sourcePath?: string): string {
   return JSON.stringify([sourcePath ?? '', selector]);
+}
+
+export function sameCommentVideoTarget(
+  a: CommentVideoAnchor | undefined,
+  b: CommentVideoAnchor | undefined,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.frame === b.frame && (a.sceneName ?? '') === (b.sceneName ?? '');
 }
 
 type SetState = (
@@ -158,6 +167,7 @@ export function makeCommentsSlice(set: SetState, get: GetState): CommentsSliceAc
           ...(input.scope ? { scope: input.scope } : {}),
           ...(input.parentOuterHTML ? { parentOuterHTML: input.parentOuterHTML } : {}),
           ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
+          ...(input.videoAnchor ? { videoAnchor: input.videoAnchor } : {}),
         });
         if (get().currentDesignId === designId) {
           if (!row) {
@@ -248,7 +258,8 @@ export function makeCommentsSlice(set: SetState, get: GetState): CommentsSliceAc
           comment?.kind === 'edit' &&
           comment.status === 'pending' &&
           comment.selector === input.selector &&
-          comment.sourcePath === input.sourcePath
+          comment.sourcePath === input.sourcePath &&
+          sameCommentVideoTarget(comment.videoAnchor, input.videoAnchor)
         ) {
           if (snapshotId !== null && comment.snapshotId === snapshotId) {
             existingForSelector = comment;
@@ -272,6 +283,7 @@ export function makeCommentsSlice(set: SetState, get: GetState): CommentsSliceAc
       if (input.parentOuterHTML) payload.parentOuterHTML = input.parentOuterHTML;
       if (input.sourcePath) payload.sourcePath = input.sourcePath;
       if (input.astContext) payload.astContext = input.astContext;
+      if (input.videoAnchor) payload.videoAnchor = input.videoAnchor;
       return get().addComment(payload);
     },
 

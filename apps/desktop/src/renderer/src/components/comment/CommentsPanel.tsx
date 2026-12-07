@@ -1,9 +1,10 @@
 import { useT } from '@open-codesign/i18n';
 import type { CommentRow } from '@open-codesign/shared';
-import { Send, Trash2, X } from 'lucide-react';
+import { Film, Send, Trash2, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useCodesignStore } from '../../store';
+import { formatCommentVideoBadge } from './CommentBubble';
 
 export function CommentsPanel() {
   const t = useT();
@@ -84,6 +85,7 @@ export function CommentsPanel() {
       initialText: c.text,
       ...(c.scope ? { initialScope: c.scope } : {}),
       ...(c.parentOuterHTML ? { parentOuterHTML: c.parentOuterHTML } : {}),
+      ...(c.videoAnchor ? { videoAnchor: c.videoAnchor } : {}),
     });
   }
 
@@ -217,6 +219,16 @@ function CommentItem({
           >
             {summary || t('comments.panel.untitled')}
           </p>
+          {comment.videoAnchor ? (
+            <p
+              data-comment-item-video-badge
+              className="mt-[3px] inline-flex max-w-full items-center gap-[4px] truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-[5px] py-[1px] text-[10.5px] font-medium tabular-nums text-[var(--color-accent)]"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              <Film className="h-2.5 w-2.5 shrink-0" aria-hidden />
+              <span className="truncate">{formatCommentVideoBadge(comment.videoAnchor)}</span>
+            </p>
+          ) : null}
           <p
             className="mt-[2px] text-[var(--text-xs)] text-[var(--color-text-muted)] truncate"
             style={{ fontFamily: 'var(--font-mono)' }}

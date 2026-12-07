@@ -3,11 +3,16 @@ import {
   buildInteractivePreviewDocument,
   INTERACTIVE_PREVIEW_SANDBOX,
   isRenderablePath,
+  needsVideoRuntime,
   prepareInteractivePreviewHotSwap,
   type SourceEditSelection,
+  type VideoConfigMeta,
+  type VideoMetaMessage,
+  type VideoStateMessage,
 } from '@open-codesign/runtime';
 import {
   type CommentRow,
+  type CommentVideoAnchor,
   DEFAULT_SOURCE_ENTRY,
   type DesignMdBodySection,
   type DesignMdFrontmatter,
@@ -74,6 +79,7 @@ import {
   postSourceEditHudStateToPreviewWindow,
   postSourceEditPreviewToPreviewWindow,
   postSourceEditRestoreToPreviewWindow,
+  postVideoCommandToPreviewWindow,
   requestSourceEditHotSwap,
   requestSourceEditValidation,
   type SourceEditAncestor,
@@ -88,7 +94,8 @@ import {
   readWorkspacePreviewSource,
   resolveDesignPreviewSource,
 } from '../preview/workspace-source';
-import { useCodesignStore } from '../store';
+import { sameCommentVideoTarget, useCodesignStore } from '../store';
+import { PinOverlay } from './comment/PinOverlay';
 import { CanvasFloatingToolbar } from './inspector/CanvasFloatingToolbar';
 import { ElementInspector } from './inspector/ElementInspector';
 import type { PreviewDraft } from './inspector/element-model';
@@ -96,6 +103,14 @@ import { InlineTextOverlay, type InlineTextRequest } from './inspector/InlineTex
 import { InspectorRail, PageColorsSection } from './inspector/InspectorPanel';
 import { buildPalette, colorKey, designMdColors, tweakColorTokens } from './inspector/palette';
 import { toNativeColorInputValue } from './TweakPanel.inputs';
+import {
+  buildCommentVideoAnchor,
+  isCommentPinVisibleAtVideoFrame,
+  nextPlaybackRate,
+  type VideoPlaybackSnapshot,
+  type VideoTimelineCommentMarker,
+  VideoTransportBar,
+} from './VideoTransportBar';
 
 export { resolveReferencedWorkspacePreviewPath } from '../preview/workspace-source';
 
@@ -1054,6 +1069,9 @@ interface WorkspaceFilePreviewMessageHandlerInput {
   sourcePath?: string | undefined;
   comments?: CommentRow[] | undefined;
   currentSnapshotId?: string | null | undefined;
+  getVideoContext?: (() => { meta: VideoConfigMeta | null; frame: number }) | undefined;
+  onVideoMeta?: ((msg: VideoMetaMessage) => void) | undefined;
+  onVideoState?: ((msg: VideoStateMessage) => void) | undefined;
   selectCanvasElement: ReturnType<typeof useCodesignStore.getState>['selectCanvasElement'];
   openCommentBubble: ReturnType<typeof useCodesignStore.getState>['openCommentBubble'];
   applyLiveRects: ReturnType<typeof useCodesignStore.getState>['applyLiveRects'];
@@ -1065,6 +1083,7 @@ export function findReusableWorkspaceFileCommentForSelector(input: {
   comments: CommentRow[];
   currentSnapshotId: string | null;
   selector: string;
+  videoAnchor?: CommentVideoAnchor | undefined;
 }): CommentRow | null {
   let fallback: CommentRow | null = null;
   for (let index = input.comments.length - 1; index >= 0; index--) {
@@ -1073,7 +1092,8 @@ export function findReusableWorkspaceFileCommentForSelector(input: {
       comment?.kind === 'edit' &&
       comment.status === 'pending' &&
       comment.selector === input.selector &&
-      comment.sourcePath === input.sourcePath
+      comment.sourcePath === input.sourcePath &&
+      sameCommentVideoTarget(comment.videoAnchor, input.videoAnchor)
     ) {
       if (input.currentSnapshotId !== null && comment.snapshotId === input.currentSnapshotId) {
         return comment;
@@ -1093,6 +1113,9 @@ export function createWorkspaceFilePreviewMessageHandlers({
   sourcePath,
   comments = [],
   currentSnapshotId = null,
+  getVideoContext,
+  onVideoMeta,
+  onVideoState,
   selectCanvasElement,
   openCommentBubble,
   applyLiveRects,
@@ -1102,6 +1125,8 @@ export function createWorkspaceFilePreviewMessageHandlers({
     onPreviewEscape: sourceEditMode ? () => onSourceEditExit?.() : handlePreviewFullscreenEscape,
     onSelectionCleared: () => onSelectionCleared?.(),
     ...(onInlineEditRequest ? { onInlineEditRequest } : {}),
+    ...(onVideoMeta ? { onVideoMeta } : {}),
+    ...(onVideoState ? { onVideoState } : {}),
     onElementSelected: (msg) => {
       if (sourceEditMode) {
         onSourceEditSelected?.(msg.sourceEdit, msg.sourceEditAncestors ?? [], {
@@ -1116,6 +1141,16 @@ export function createWorkspaceFilePreviewMessageHandlers({
         });
         return;
       }
+      const videoCtx = getVideoContext?.();
+      const videoAnchor = videoCtx?.meta
+        ? buildCommentVideoAnchor({
+            meta: videoCtx.meta,
+            frame: videoCtx.frame,
+            sequenceName: msg.sequenceName,
+            sequenceFrom: msg.sequenceFrom,
+            sequenceDurationInFrames: msg.sequenceDurationInFrames,
+          })
+        : undefined;
       selectCanvasElement({
         ...(sourcePath ? { sourcePath } : {}),
         selector: msg.selector,
@@ -1128,6 +1163,7 @@ export function createWorkspaceFilePreviewMessageHandlers({
         currentSnapshotId,
         selector: msg.selector,
         sourcePath,
+        videoAnchor,
       });
       openCommentBubble({
         ...(sourcePath ? { sourcePath } : {}),
@@ -1141,6 +1177,7 @@ export function createWorkspaceFilePreviewMessageHandlers({
         ...(typeof msg.parentOuterHTML === 'string' && msg.parentOuterHTML.length > 0
           ? { parentOuterHTML: msg.parentOuterHTML }
           : {}),
+        ...(videoAnchor ? { videoAnchor } : {}),
       });
     },
     onElementRects: (msg) => applyLiveRects(msg.entries),
@@ -1802,6 +1839,7 @@ export function WorkspaceFilePreview({
   onFullscreenAvailable,
 }: WorkspaceFilePreviewProps) {
   const t = useT();
+  const view = useCodesignStore((s) => s.view);
   const currentDesignId = useCodesignStore((s) => s.currentDesignId);
   const designs = useCodesignStore((s) => s.designs);
   const currentPreviewSource = useCodesignStore((s) => s.previewSource);
@@ -1810,6 +1848,8 @@ export function WorkspaceFilePreview({
   const selectCanvasElement = useCodesignStore((s) => s.selectCanvasElement);
   const openCommentBubble = useCodesignStore((s) => s.openCommentBubble);
   const applyLiveRects = useCodesignStore((s) => s.applyLiveRects);
+  const liveRects = useCodesignStore((s) => s.liveRects);
+  const exportActive = useCodesignStore((s) => s.exportActive);
   const comments = useCodesignStore((s) => s.comments);
   const currentSnapshotId = useCodesignStore((s) => s.currentSnapshotId);
   const commentBubble = useCodesignStore((s) => s.commentBubble);
@@ -1882,6 +1922,42 @@ export function WorkspaceFilePreview({
   const workspaceDevServerRequired =
     Boolean(activePreviewSource?.path.toLowerCase().endsWith('.html')) &&
     htmlRequiresWorkspaceDevServer(activePreviewSource?.content ?? '');
+  const isVideoSource = Boolean(
+    activePreviewSource && renderable && needsVideoRuntime(activePreviewSource.content),
+  );
+  const [videoMeta, setVideoMeta] = useState<VideoConfigMeta | null>(null);
+  const [videoState, setVideoState] = useState<VideoPlaybackSnapshot>({
+    frame: 0,
+    playing: true,
+    rate: 1,
+    loop: true,
+  });
+  const [iframeLoadTick, setIframeLoadTick] = useState(0);
+  const activeVideoMeta = isVideoSource ? videoMeta : null;
+  const latestVideoContextRef = useRef<{ meta: VideoConfigMeta | null; frame: number }>({
+    meta: activeVideoMeta,
+    frame: videoState.frame,
+  });
+  latestVideoContextRef.current = {
+    meta: activeVideoMeta,
+    frame: videoState.frame,
+  };
+  useEffect(() => {
+    if (!isVideoSource) {
+      setVideoMeta(null);
+    }
+  }, [isVideoSource]);
+  useEffect(() => {
+    if (
+      interactive &&
+      renderable &&
+      activePreviewSource &&
+      isMainDesignSourcePath(activePreviewSource.path) &&
+      currentPreviewSource === null
+    ) {
+      useCodesignStore.getState().setPreviewSource(activePreviewSource.content);
+    }
+  }, [interactive, renderable, activePreviewSource, currentPreviewSource]);
   const swappedPreviewRef = useRef<{
     swapKey: string;
     baseSrcDoc: string;
@@ -2053,6 +2129,27 @@ export function WorkspaceFilePreview({
           sourcePath: activePreviewSource?.path,
           comments,
           currentSnapshotId,
+          getVideoContext: () => latestVideoContextRef.current,
+          onVideoMeta: (msg) => {
+            latestVideoContextRef.current = {
+              ...latestVideoContextRef.current,
+              meta: msg.meta,
+            };
+            setVideoMeta(msg.meta);
+          },
+          onVideoState: (msg) => {
+            latestVideoContextRef.current = {
+              ...latestVideoContextRef.current,
+              frame: msg.frame,
+            };
+            setVideoState({
+              frame: msg.frame,
+              playing: msg.playing,
+              rate: msg.rate,
+              loop: msg.loop,
+              ...(msg.loopRange !== undefined ? { loopRange: msg.loopRange } : {}),
+            });
+          },
           selectCanvasElement: (selection) => {
             if (interactive && useCodesignStore.getState().interactionMode === 'comment')
               selectCanvasElement(selection);
@@ -2140,14 +2237,64 @@ export function WorkspaceFilePreview({
     );
   }, [previewInteractionMode, pushIframeError]);
 
+  const commentTargetsActivePreviewPath = useCallback(
+    (targetPath: string | undefined) => {
+      const activePath = activePreviewSource?.path;
+      if (!activePath) return false;
+      if (targetPath === activePath) return true;
+      return targetPath === undefined && isMainDesignSourcePath(activePath);
+    },
+    [activePreviewSource?.path],
+  );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: iframeLoadTick re-runs selector registration after the iframe mounts its overlay listener.
+  useEffect(() => {
+    if (!interactive || sourceEdit.active) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const selectors = new Set<string>();
+    if (currentSnapshotId) {
+      for (const c of comments) {
+        if (c.snapshotId === currentSnapshotId && commentTargetsActivePreviewPath(c.sourcePath)) {
+          selectors.add(c.selector);
+        }
+      }
+    }
+    if (commentBubble && commentTargetsActivePreviewPath(commentBubble.sourcePath)) {
+      selectors.add(commentBubble.selector);
+    }
+    try {
+      win.postMessage(
+        { __codesign: true, type: 'WATCH_SELECTORS', selectors: Array.from(selectors) },
+        '*',
+      );
+    } catch {
+      /* sandbox gone — retry happens next render */
+    }
+  }, [
+    interactive,
+    sourceEdit.active,
+    comments,
+    currentSnapshotId,
+    commentBubble,
+    commentTargetsActivePreviewPath,
+    iframeLoadTick,
+  ]);
+
   useEffect(() => {
     if (!interactive) return;
     if (
       !sourceEdit.active &&
       commentBubble &&
-      commentBubble.sourcePath === activePreviewSource?.path &&
+      commentTargetsActivePreviewPath(commentBubble.sourcePath) &&
       interactionMode === 'comment'
     ) {
+      if (isVideoSource && commentBubble.videoAnchor !== undefined) {
+        postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+          type: 'VIDEO_SEEK',
+          frame: commentBubble.videoAnchor.frame,
+        });
+      }
       postPinSelectorToPreviewWindow(
         iframeRef.current?.contentWindow,
         commentBubble.selector,
@@ -2158,9 +2305,10 @@ export function WorkspaceFilePreview({
     postClearPinToPreviewWindow(iframeRef.current?.contentWindow, pushIframeError);
   }, [
     commentBubble,
-    activePreviewSource?.path,
+    commentTargetsActivePreviewPath,
     interactionMode,
     interactive,
+    isVideoSource,
     pushIframeError,
     sourceEdit.active,
   ]);
@@ -2369,6 +2517,99 @@ export function WorkspaceFilePreview({
     }
   }, [currentDesignId, currentDesign?.name, designMd, palette, syncingDesignMd, t]);
 
+  const panelCommentIndices = useMemo(() => {
+    const map = new Map<string, number>();
+    let displayIndex = 0;
+    for (const c of comments) {
+      const visibleInPanel =
+        c.kind === 'edit' && c.status === 'pending' ? c.snapshotId === currentSnapshotId : true;
+      if (visibleInPanel) {
+        displayIndex += 1;
+        map.set(c.id, displayIndex);
+      }
+    }
+    return map;
+  }, [comments, currentSnapshotId]);
+
+  const fileSnapshotComments = useMemo(
+    () =>
+      currentSnapshotId
+        ? comments.filter(
+            (c) =>
+              c.snapshotId === currentSnapshotId && commentTargetsActivePreviewPath(c.sourcePath),
+          )
+        : [],
+    [comments, currentSnapshotId, commentTargetsActivePreviewPath],
+  );
+  const hasLiveRectsMeasurement = Object.keys(liveRects).length > 0;
+  const visibleFilePinComments = activeVideoMeta
+    ? fileSnapshotComments.filter((c) =>
+        isCommentPinVisibleAtVideoFrame({
+          comment: c,
+          currentFrame: videoState.frame,
+          liveRects,
+          hasLiveRectsMeasurement,
+        }),
+      )
+    : fileSnapshotComments;
+  const videoCommentMarkers: VideoTimelineCommentMarker[] = useMemo(() => {
+    if (!activeVideoMeta) return [];
+    return fileSnapshotComments
+      .filter((c) => c.videoAnchor !== undefined)
+      .map((c, idx) => ({
+        id: c.id,
+        index: panelCommentIndices.get(c.id) ?? idx + 1,
+        frame: c.videoAnchor?.frame ?? 0,
+        text: c.text,
+        tag: c.tag,
+        sceneName: c.videoAnchor?.sceneName,
+        kind: c.kind,
+        status: c.status,
+      }));
+  }, [activeVideoMeta, fileSnapshotComments, panelCommentIndices]);
+
+  const openSavedFileComment = useCallback(
+    (c: CommentRow) => {
+      const live = liveRects[c.selector] ?? c.rect;
+      selectCanvasElement({
+        ...(c.sourcePath ? { sourcePath: c.sourcePath } : {}),
+        selector: c.selector,
+        tag: c.tag,
+        outerHTML: c.outerHTML,
+        rect: live,
+      });
+      openCommentBubble({
+        ...(c.sourcePath ? { sourcePath: c.sourcePath } : {}),
+        selector: c.selector,
+        tag: c.tag,
+        outerHTML: c.outerHTML,
+        rect: live,
+        ...(c.parentOuterHTML ? { parentOuterHTML: c.parentOuterHTML } : {}),
+        ...(c.videoAnchor ? { videoAnchor: c.videoAnchor } : {}),
+        existingCommentId: c.id,
+        initialText: c.text,
+      });
+    },
+    [liveRects, openCommentBubble, selectCanvasElement],
+  );
+
+  const inlineTextRequest: InlineTextRequest | null = useMemo(
+    () =>
+      sourceEdit.active && sourceEdit.inlineEditRequest
+        ? {
+            targetId: sourceEdit.inlineEditRequest.targetId,
+            textId: sourceEdit.inlineEditRequest.textKey,
+            initialText: sourceEdit.inlineEditRequest.text,
+            rect: sourceEdit.inlineEditRequest.rect,
+            multiline:
+              sourceEdit.inlineEditRequest.text.includes('\n') ||
+              sourceEdit.inlineEditRequest.rect.height > 44,
+            typography: sourceEdit.inlineEditRequest.typography,
+          }
+        : null,
+    [sourceEdit.active, sourceEdit.inlineEditRequest],
+  );
+
   if (nativePreview) {
     const url = workspaceUrlForFile({ designId: currentDesignId, filePath: path });
     if (url) return <NativeFilePreview kind={previewKind} path={path} url={url} />;
@@ -2421,6 +2662,12 @@ export function WorkspaceFilePreview({
               ancestors: sourceEdit.ancestors,
             })
           : undefined;
+        const videoAnchor = activeVideoMeta
+          ? buildCommentVideoAnchor({
+              meta: activeVideoMeta,
+              frame: videoState.frame,
+            })
+          : undefined;
         sourceEdit.exit();
         openCommentBubble({
           ...(sourcePath ? { sourcePath } : {}),
@@ -2430,6 +2677,7 @@ export function WorkspaceFilePreview({
           rect: picked.rect,
           ...(picked.parentOuterHTML ? { parentOuterHTML: picked.parentOuterHTML } : {}),
           ...(astContext ? { astContext } : {}),
+          ...(videoAnchor ? { videoAnchor } : {}),
         });
       }
     : undefined;
@@ -2444,19 +2692,6 @@ export function WorkspaceFilePreview({
           field.kind === 'set-style' && field.property === 'display' && field.value === 'none',
       ),
   );
-  const inlineTextRequest: InlineTextRequest | null =
-    sourceEdit.active && sourceEdit.inlineEditRequest
-      ? {
-          targetId: sourceEdit.inlineEditRequest.targetId,
-          textId: sourceEdit.inlineEditRequest.textKey,
-          initialText: sourceEdit.inlineEditRequest.text,
-          rect: sourceEdit.inlineEditRequest.rect,
-          multiline:
-            sourceEdit.inlineEditRequest.text.includes('\n') ||
-            sourceEdit.inlineEditRequest.rect.height > 44,
-          typography: sourceEdit.inlineEditRequest.typography,
-        }
-      : null;
 
   return (
     <div
@@ -2476,140 +2711,214 @@ export function WorkspaceFilePreview({
       }}
     >
       <div className="relative flex min-h-0 flex-1">
-        <div ref={previewContainerRef} className="relative h-full min-w-0 flex-1">
-          <iframe
-            key={srcDoc}
-            ref={iframeRef}
-            title={`design-preview-${path}`}
-            sandbox={INTERACTIVE_PREVIEW_SANDBOX}
-            srcDoc={srcDoc}
-            onLoad={() => {
-              const win = iframeRef.current?.contentWindow;
-              postModeToPreviewWindow(win, previewInteractionMode, pushIframeError);
-              if (sourceEdit.active && sourceEdit.inspection) {
-                const selector = sourceEdit.takeRestoreSelector();
-                if (selector)
-                  postSourceEditRestoreToPreviewWindow(win, selector, sourceEdit.inspection);
-              }
-              if (
-                interactive &&
-                !sourceEdit.active &&
-                commentBubble &&
-                commentBubble.sourcePath === activePreviewSource?.path
-              ) {
-                postPinSelectorToPreviewWindow(win, commentBubble.selector, pushIframeError);
-              }
-            }}
-            className="block h-full w-full border-0 bg-white"
-          />
-          {sourceEdit.active && sourceEdit.picked && !inlineTextRequest ? (
-            <CanvasFloatingToolbar
-              rect={sourceEdit.picked.rect}
-              containerWidth={previewBounds.width > 0 ? previewBounds.width : 800}
-              containerHeight={previewBounds.height > 0 ? previewBounds.height : 600}
-              hidden={isSelectedHidden}
-              busy={sourceEdit.busy || sourceReadPending}
-              canSelectParent={sourceEdit.ancestors.length > 0}
-              canReorderUp={Boolean(
-                selectedCapabilities?.canReorderUp &&
-                  (!selectedMapSource || (selectedItemIndex ?? 0) > 0),
-              )}
-              canReorderDown={Boolean(
-                selectedCapabilities?.canReorderDown &&
-                  (!selectedMapSource ||
-                    (selectedItemIndex ?? selectedMapSource.itemCount) + 1 <
-                      selectedMapSource.itemCount),
-              )}
-              canDuplicate={Boolean(selectedCapabilities?.canDuplicate)}
-              canToggleVisibility={Boolean(
-                selectedCapabilities &&
-                  (selectedCapabilities.canUpsertStyle ||
-                    selectedCapabilities.canEditClassName ||
-                    selectedCapabilities.canUpsertAttribute),
-              )}
-              canDelete={Boolean(selectedCapabilities?.canDelete)}
-              horizontalFlow={Boolean(
-                sourceEdit.elementSnapshot?.parentLayout?.display.includes('flex') &&
-                  sourceEdit.elementSnapshot.parentLayout.flexDirection?.startsWith('row'),
-              )}
-              onSelectParent={() => {
-                const parent = sourceEdit.ancestors[0];
-                if (!parent || !sourceEdit.inspection || sourceEdit.busy) return;
-                postSourceEditAncestorToPreviewWindow(
-                  iframeRef.current?.contentWindow,
-                  parent.selector,
-                  sourceEdit.inspection,
-                  pushIframeError,
-                );
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+          <div ref={previewContainerRef} className="relative min-h-0 min-w-0 flex-1">
+            <iframe
+              key={srcDoc}
+              ref={iframeRef}
+              title={`design-preview-${path}`}
+              sandbox={INTERACTIVE_PREVIEW_SANDBOX}
+              srcDoc={srcDoc}
+              onLoad={() => {
+                const win = iframeRef.current?.contentWindow;
+                postModeToPreviewWindow(win, previewInteractionMode, pushIframeError);
+                if (isVideoSource) {
+                  postVideoCommandToPreviewWindow(win, { type: 'VIDEO_QUERY' });
+                }
+                setIframeLoadTick((tick) => tick + 1);
+                if (sourceEdit.active && sourceEdit.inspection) {
+                  const selector = sourceEdit.takeRestoreSelector();
+                  if (selector)
+                    postSourceEditRestoreToPreviewWindow(win, selector, sourceEdit.inspection);
+                }
+                if (
+                  interactive &&
+                  !sourceEdit.active &&
+                  commentBubble &&
+                  commentTargetsActivePreviewPath(commentBubble.sourcePath)
+                ) {
+                  if (isVideoSource && commentBubble.videoAnchor !== undefined) {
+                    postVideoCommandToPreviewWindow(win, {
+                      type: 'VIDEO_SEEK',
+                      frame: commentBubble.videoAnchor.frame,
+                    });
+                  }
+                  postPinSelectorToPreviewWindow(win, commentBubble.selector, pushIframeError);
+                }
               }}
-              onReorderUp={() =>
-                void sourceEdit.applyQuickAction({
-                  kind: 'reorder-sibling',
-                  direction: 'up',
-                  ...(selectedItemIndex !== undefined ? { itemIndex: selectedItemIndex } : {}),
-                })
+              className={`block h-full w-full border-0 ${isVideoSource ? 'bg-[#0b0d12]' : 'bg-white'}`}
+            />
+            {interactive && !sourceEdit.active ? (
+              <PinOverlay
+                comments={visibleFilePinComments}
+                zoom={100}
+                liveRects={liveRects}
+                displayIndices={panelCommentIndices}
+                onPinClick={openSavedFileComment}
+              />
+            ) : null}
+            {sourceEdit.active && sourceEdit.picked && !inlineTextRequest ? (
+              <CanvasFloatingToolbar
+                rect={sourceEdit.picked.rect}
+                containerWidth={previewBounds.width > 0 ? previewBounds.width : 800}
+                containerHeight={previewBounds.height > 0 ? previewBounds.height : 600}
+                hidden={isSelectedHidden}
+                busy={sourceEdit.busy || sourceReadPending}
+                canSelectParent={sourceEdit.ancestors.length > 0}
+                canReorderUp={Boolean(
+                  selectedCapabilities?.canReorderUp &&
+                    (!selectedMapSource || (selectedItemIndex ?? 0) > 0),
+                )}
+                canReorderDown={Boolean(
+                  selectedCapabilities?.canReorderDown &&
+                    (!selectedMapSource ||
+                      (selectedItemIndex ?? selectedMapSource.itemCount) + 1 <
+                        selectedMapSource.itemCount),
+                )}
+                canDuplicate={Boolean(selectedCapabilities?.canDuplicate)}
+                canToggleVisibility={Boolean(
+                  selectedCapabilities &&
+                    (selectedCapabilities.canUpsertStyle ||
+                      selectedCapabilities.canEditClassName ||
+                      selectedCapabilities.canUpsertAttribute),
+                )}
+                canDelete={Boolean(selectedCapabilities?.canDelete)}
+                horizontalFlow={Boolean(
+                  sourceEdit.elementSnapshot?.parentLayout?.display.includes('flex') &&
+                    sourceEdit.elementSnapshot.parentLayout.flexDirection?.startsWith('row'),
+                )}
+                onSelectParent={() => {
+                  const parent = sourceEdit.ancestors[0];
+                  if (!parent || !sourceEdit.inspection || sourceEdit.busy) return;
+                  postSourceEditAncestorToPreviewWindow(
+                    iframeRef.current?.contentWindow,
+                    parent.selector,
+                    sourceEdit.inspection,
+                    pushIframeError,
+                  );
+                }}
+                onReorderUp={() =>
+                  void sourceEdit.applyQuickAction({
+                    kind: 'reorder-sibling',
+                    direction: 'up',
+                    ...(selectedItemIndex !== undefined ? { itemIndex: selectedItemIndex } : {}),
+                  })
+                }
+                onReorderDown={() =>
+                  void sourceEdit.applyQuickAction({
+                    kind: 'reorder-sibling',
+                    direction: 'down',
+                    ...(selectedItemIndex !== undefined ? { itemIndex: selectedItemIndex } : {}),
+                  })
+                }
+                onDuplicate={() =>
+                  void sourceEdit.applyQuickAction({
+                    kind: 'duplicate-element',
+                    ...(selectedItemIndex !== undefined ? { itemIndex: selectedItemIndex } : {}),
+                  })
+                }
+                onToggleVisibility={() =>
+                  void sourceEdit.applyQuickAction({
+                    kind: 'toggle-visibility',
+                    hidden: !isSelectedHidden,
+                  })
+                }
+                onDelete={() =>
+                  void sourceEdit.applyQuickAction({
+                    kind: 'delete-element',
+                    ...(selectedItemIndex !== undefined ? { itemIndex: selectedItemIndex } : {}),
+                  })
+                }
+                onAskAi={askAi}
+              />
+            ) : null}
+            <InlineTextOverlay
+              request={inlineTextRequest}
+              busy={sourceEdit.busy || sourceReadPending}
+              onDraftChange={(value) => {
+                const req = sourceEdit.inlineEditRequest;
+                if (!req) return;
+                previewDraft({ styles: {}, attributes: {}, texts: { [req.textKey]: value } });
+              }}
+              onCommit={async (value) => {
+                const req = sourceEdit.inlineEditRequest;
+                if (!req) return;
+                const mapMatch = /^map-text:(\d+):(.+)$/.exec(req.textKey);
+                const op: SourceEditOperation = mapMatch
+                  ? {
+                      kind: 'set-map-item-text',
+                      itemIndex: req.itemIndex ?? Number(mapMatch[1]),
+                      fieldKey: mapMatch[2] ?? '',
+                      value,
+                    }
+                  : {
+                      kind: 'set-text',
+                      value,
+                      ...(req.textKey.startsWith('text:') && req.textKey !== 'text:only'
+                        ? { textId: req.textKey.slice('text:'.length) }
+                        : {}),
+                    };
+                await sourceEdit.applyQuickAction(op);
+              }}
+              onCancel={() => {
+                previewDraft({ styles: {}, attributes: {} });
+                sourceEdit.clearInlineEdit();
+              }}
+            />
+          </div>
+          {interactive && activeVideoMeta ? (
+            <VideoTransportBar
+              meta={activeVideoMeta}
+              state={videoState}
+              commentMarkers={videoCommentMarkers}
+              activeCommentId={commentBubble?.existingCommentId ?? null}
+              keyboardShortcutsEnabled={
+                view === 'workspace' && commentBubble === null && !sourceEdit.active
               }
-              onReorderDown={() =>
-                void sourceEdit.applyQuickAction({
-                  kind: 'reorder-sibling',
-                  direction: 'down',
-                  ...(selectedItemIndex !== undefined ? { itemIndex: selectedItemIndex } : {}),
-                })
-              }
-              onDuplicate={() =>
-                void sourceEdit.applyQuickAction({
-                  kind: 'duplicate-element',
-                  ...(selectedItemIndex !== undefined ? { itemIndex: selectedItemIndex } : {}),
-                })
-              }
-              onToggleVisibility={() =>
-                void sourceEdit.applyQuickAction({
-                  kind: 'toggle-visibility',
-                  hidden: !isSelectedHidden,
-                })
-              }
-              onDelete={() =>
-                void sourceEdit.applyQuickAction({
-                  kind: 'delete-element',
-                  ...(selectedItemIndex !== undefined ? { itemIndex: selectedItemIndex } : {}),
-                })
-              }
-              onAskAi={askAi}
+              onTogglePlay={() => {
+                postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                  type: videoState.playing ? 'VIDEO_PAUSE' : 'VIDEO_PLAY',
+                });
+              }}
+              onSeek={(frame) => {
+                postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                  type: 'VIDEO_SEEK',
+                  frame,
+                });
+              }}
+              onCycleRate={() => {
+                postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                  type: 'VIDEO_SET_RATE',
+                  rate: nextPlaybackRate(videoState.rate),
+                });
+              }}
+              onToggleLoop={() => {
+                postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                  type: 'VIDEO_SET_LOOP',
+                  loop: !videoState.loop,
+                });
+              }}
+              onSetLoopRange={(range) => {
+                postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                  type: 'VIDEO_SET_LOOP_RANGE',
+                  range,
+                });
+              }}
+              onSelectCommentMarker={(commentId, frame) => {
+                postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                  type: 'VIDEO_SEEK',
+                  frame,
+                });
+                const target = fileSnapshotComments.find((c) => c.id === commentId);
+                if (target) {
+                  openSavedFileComment(target);
+                }
+              }}
+              onExportHtml={() => {
+                void exportActive('html');
+              }}
             />
           ) : null}
-          <InlineTextOverlay
-            request={inlineTextRequest}
-            busy={sourceEdit.busy || sourceReadPending}
-            onDraftChange={(value) => {
-              const req = sourceEdit.inlineEditRequest;
-              if (!req) return;
-              previewDraft({ styles: {}, attributes: {}, texts: { [req.textKey]: value } });
-            }}
-            onCommit={async (value) => {
-              const req = sourceEdit.inlineEditRequest;
-              if (!req) return;
-              const mapMatch = /^map-text:(\d+):(.+)$/.exec(req.textKey);
-              const op: SourceEditOperation = mapMatch
-                ? {
-                    kind: 'set-map-item-text',
-                    itemIndex: req.itemIndex ?? Number(mapMatch[1]),
-                    fieldKey: mapMatch[2] ?? '',
-                    value,
-                  }
-                : {
-                    kind: 'set-text',
-                    value,
-                    ...(req.textKey.startsWith('text:') && req.textKey !== 'text:only'
-                      ? { textId: req.textKey.slice('text:'.length) }
-                      : {}),
-                  };
-              await sourceEdit.applyQuickAction(op);
-            }}
-            onCancel={() => {
-              previewDraft({ styles: {}, attributes: {} });
-              sourceEdit.clearInlineEdit();
-            }}
-          />
         </div>
         {showInspector && activePreviewSource ? (
           <InspectorRail
