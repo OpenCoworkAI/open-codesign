@@ -52,6 +52,7 @@ export async function buildExportHtmlDocument(
     ...opts,
     prettify: false,
     injectTailwind: opts.injectTailwind ?? true,
+    videoPlayer: false,
   });
 }
 

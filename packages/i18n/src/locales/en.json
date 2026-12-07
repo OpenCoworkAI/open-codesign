@@ -282,6 +282,14 @@
       "desktop": "Desktop preview",
       "tablet": "Tablet preview",
       "mobile": "Mobile preview"
+    },
+    "video": {
+      "play": "Play",
+      "pause": "Pause",
+      "timeline": "Video timeline",
+      "loop": "Loop",
+      "speed": "Playback speed",
+      "exportHtml": "Export playable HTML"
     }
   },
   "tweaks": {
@@ -1256,7 +1264,8 @@
     "items": {
       "html": {
         "label": "HTML",
-        "hint": "Single self-contained .html file"
+        "hint": "Single self-contained .html file",
+        "videoHint": "Self-contained playable .html video with responsive stage & controls"
       },
       "pdf": {
         "label": "PDF",

@@ -9,6 +9,7 @@ import {
   postClearPinToPreviewWindow,
   postModeToPreviewWindow,
   postPinSelectorToPreviewWindow,
+  postVideoCommandToPreviewWindow,
   previewArtboardFrameClass,
   previewArtboardStyle,
   previewPaneLayoutClasses,
@@ -385,5 +386,75 @@ describe('preview pin postMessage helpers', () => {
 
     expect(post).toHaveBeenCalledWith({ __codesign: true, type: 'CLEAR_PIN' }, '*');
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe('video preview protocol & custom aspect-ratio fit', () => {
+  it('computes fit zoom for 16:9 and 9:16 video dimensions', () => {
+    expect(
+      computeFitPreviewZoom({
+        containerWidth: 1000,
+        containerHeight: 700,
+        viewport: 'desktop',
+        frameDimensions: { width: 1280, height: 720 },
+      }),
+    ).toBe(74);
+    expect(
+      computeFitPreviewZoom({
+        containerWidth: 1000,
+        containerHeight: 700,
+        viewport: 'desktop',
+        frameDimensions: { width: 720, height: 1280 },
+      }),
+    ).toBe(50);
+  });
+
+  it('routes VIDEO_META and VIDEO_STATE messages and posts video commands', () => {
+    const onVideoMeta = vi.fn();
+    const onVideoState = vi.fn();
+    const baseHandlers = {
+      onElementSelected: vi.fn(),
+      onIframeError: vi.fn(),
+      onElementRects: vi.fn(),
+      onVideoMeta,
+      onVideoState,
+    };
+
+    const metaOutcome = handlePreviewMessage(
+      {
+        __codesign: true,
+        type: 'VIDEO_META',
+        meta: {
+          width: 1280,
+          height: 720,
+          fps: 30,
+          durationInFrames: 360,
+          loop: true,
+          scenes: [{ name: 'Intro', from: 0, durationInFrames: 120 }],
+        },
+      },
+      baseHandlers,
+    );
+    expect(metaOutcome).toEqual({ status: 'handled', type: 'VIDEO_META' });
+    expect(onVideoMeta).toHaveBeenCalledOnce();
+
+    const stateOutcome = handlePreviewMessage(
+      {
+        __codesign: true,
+        type: 'VIDEO_STATE',
+        frame: 90,
+        playing: false,
+        rate: 1.5,
+        loop: true,
+      },
+      baseHandlers,
+    );
+    expect(stateOutcome).toEqual({ status: 'handled', type: 'VIDEO_STATE' });
+    expect(onVideoState).toHaveBeenCalledOnce();
+
+    const post = vi.fn();
+    const win = { postMessage: post } as unknown as Window;
+    expect(postVideoCommandToPreviewWindow(win, { type: 'VIDEO_SEEK', frame: 120 })).toBe(true);
+    expect(post).toHaveBeenCalledWith({ __codesign: true, type: 'VIDEO_SEEK', frame: 120 }, '*');
   });
 });

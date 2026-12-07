@@ -241,6 +241,22 @@
       "category": "landing",
       "license": "MIT-internal",
       "source": "Open CoDesign built-in scaffold"
+    },
+    "product-launch-video": {
+      "description": "JSX 16:9 frame-driven product launch video starter (1280x720, 30fps, 3 scenes) with VIDEO_CONFIG, Sequence, spring motion, and TWEAK_DEFAULTS.",
+      "path": "video/product-launch-16-9.jsx",
+      "category": "video",
+      "license": "MIT-internal",
+      "source": "Open CoDesign built-in scaffold",
+      "aliases": ["launch-reel", "promo-video-16-9", "code-to-video"]
+    },
+    "social-reel-video": {
+      "description": "JSX 9:16 vertical frame-driven social reel starter (720x1280, 30fps, 3 scenes) with VIDEO_CONFIG, kinetic typography, and TWEAK_DEFAULTS.",
+      "path": "video/social-reel-9-16.jsx",
+      "category": "video",
+      "license": "MIT-internal",
+      "source": "Open CoDesign built-in scaffold",
+      "aliases": ["vertical-reel", "video-9-16", "social-motion-card"]
     }
   }
 }

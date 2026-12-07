@@ -2,6 +2,8 @@ import { useT } from '@open-codesign/i18n';
 import {
   buildInteractivePreviewDocument,
   INTERACTIVE_PREVIEW_SANDBOX,
+  needsVideoRuntime,
+  type VideoConfigMeta,
 } from '@open-codesign/runtime';
 import type { CommentRow } from '@open-codesign/shared';
 import {
@@ -29,6 +31,7 @@ import {
   postClearPinToPreviewWindow,
   postModeToPreviewWindow,
   postPinSelectorToPreviewWindow,
+  postVideoCommandToPreviewWindow,
   stablePreviewSourceKey,
 } from '../preview/helpers';
 import { inferPreviewSourcePath } from '../preview/workspace-source';
@@ -41,6 +44,11 @@ import { PinOverlay } from './comment/PinOverlay';
 import { FilesTabView, WorkspaceFilePreview } from './FilesTabView';
 import { PhoneFrame } from './PhoneFrame';
 import { PreviewToolbar } from './PreviewToolbar';
+import {
+  nextPlaybackRate,
+  type VideoPlaybackSnapshot,
+  VideoTransportBar,
+} from './VideoTransportBar';
 
 export type {
   AllowedPreviewMessageType,
@@ -55,6 +63,7 @@ export {
   postClearPinToPreviewWindow,
   postModeToPreviewWindow,
   postPinSelectorToPreviewWindow,
+  postVideoCommandToPreviewWindow,
   scaleRectForZoom,
   stablePreviewSourceKey,
 } from '../preview/helpers';
@@ -71,6 +80,7 @@ interface PreviewSlotProps {
   source: string;
   active: boolean;
   viewport: 'mobile' | 'tablet' | 'desktop';
+  videoDimensions?: { width: number; height: number } | undefined;
   zoom: number;
   showCommentUi: boolean;
   commentHintLabel: string;
@@ -125,9 +135,10 @@ export function computeFitPreviewZoom(input: {
   containerWidth: number;
   containerHeight: number;
   viewport: PreviewSlotProps['viewport'];
+  frameDimensions?: { width: number; height: number } | undefined;
 }): number {
   if (input.containerWidth <= 0 || input.containerHeight <= 0) return 100;
-  const frame = previewViewportDimensions(input.viewport);
+  const frame = input.frameDimensions ?? previewViewportDimensions(input.viewport);
   const availableWidth = Math.max(1, input.containerWidth - PREVIEW_FRAME_PADDING_PX);
   const availableHeight = Math.max(1, input.containerHeight - PREVIEW_FRAME_PADDING_PX);
   const fit = Math.min(availableWidth / frame.width, availableHeight / frame.height) * 100;
@@ -175,14 +186,16 @@ export function previewArtboardFrameClass(): string {
 
 function ScaledPreviewFrame({
   viewport,
+  frameDimensions,
   zoom,
   children,
 }: {
   viewport: PreviewSlotProps['viewport'];
+  frameDimensions?: { width: number; height: number } | undefined;
   zoom: number;
   children: React.ReactNode;
 }) {
-  const frame = previewViewportDimensions(viewport);
+  const frame = frameDimensions ?? previewViewportDimensions(viewport);
   const scale = zoom / 100;
   return (
     <div
@@ -216,6 +229,7 @@ function PreviewSlot({
   source,
   active,
   viewport,
+  videoDimensions,
   zoom,
   showCommentUi,
   commentHintLabel,
@@ -263,6 +277,9 @@ function PreviewSlot({
         if (!active) return;
         const target = e.currentTarget as HTMLIFrameElement;
         postModeToPreviewWindow(target.contentWindow, interactionMode, onIframeError);
+        if (needsVideoRuntime(source)) {
+          postVideoCommandToPreviewWindow(target.contentWindow, { type: 'VIDEO_QUERY' });
+        }
         // The parent's WATCH_SELECTORS post can race past a freshly-mounted
         // iframe before its message listener installs. Ping the parent so it
         // re-broadcasts after load has confirmed the overlay is live.
@@ -276,7 +293,24 @@ function PreviewSlot({
     />
   );
   let body: React.ReactNode;
-  if (isMobile) {
+  if (videoDimensions) {
+    body = (
+      <div className="codesign-preview-scroll h-full p-6 flex items-center justify-center overflow-auto bg-[var(--color-background-secondary)]">
+        <ScaledPreviewFrame viewport={viewport} frameDimensions={videoDimensions} zoom={zoom}>
+          <div
+            className={ARTBOARD_FRAME_CLASS}
+            style={{ width: `${videoDimensions.width}px`, height: `${videoDimensions.height}px` }}
+          >
+            {showCommentUi && active ? (
+              <div className={COMMENT_HINT_CLASS}>{commentHintLabel}</div>
+            ) : null}
+            {rawIframe}
+            {active ? pinOverlay : null}
+          </div>
+        </ScaledPreviewFrame>
+      </div>
+    );
+  } else if (isMobile) {
     body = (
       <div className="codesign-preview-scroll min-h-full p-6 flex flex-col items-center justify-center overflow-auto">
         <ScaledPreviewFrame viewport="mobile" zoom={zoom}>
@@ -359,6 +393,30 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
   const applyLiveRects = useCodesignStore((s) => s.applyLiveRects);
   const clearLiveRects = useCodesignStore((s) => s.clearLiveRects);
   const liveRects = useCodesignStore((s) => s.liveRects);
+  const exportActive = useCodesignStore((s) => s.exportActive);
+  const [videoMetaByDesign, setVideoMetaByDesign] = useState<Record<string, VideoConfigMeta>>({});
+  const [videoStateByDesign, setVideoStateByDesign] = useState<
+    Record<string, VideoPlaybackSnapshot>
+  >({});
+
+  const activeSource =
+    currentDesignId !== null
+      ? (previewSource ?? previewSourceByDesign[currentDesignId] ?? null)
+      : null;
+  const activeIsVideoSource =
+    typeof activeSource === 'string' && activeSource.length > 0 && needsVideoRuntime(activeSource);
+  const activeVideoMeta =
+    currentDesignId !== null && activeIsVideoSource
+      ? videoMetaByDesign[currentDesignId]
+      : undefined;
+  const activeVideoState: VideoPlaybackSnapshot = (currentDesignId !== null
+    ? videoStateByDesign[currentDesignId]
+    : undefined) ?? {
+    frame: 0,
+    playing: true,
+    rate: 1,
+    loop: activeVideoMeta?.loop ?? true,
+  };
 
   // Active iframe ref consumed by TweakPanel (postMessage target) and by the
   // window.message guard. We re-point this whenever the active design changes
@@ -375,6 +433,8 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
   // the WATCH_SELECTORS effect so we don't race past overlay installation
   // on first mount.
   const [iframeLoadTick, setIframeLoadTick] = useState(0);
+  const activeVideoWidth = activeVideoMeta?.width;
+  const activeVideoHeight = activeVideoMeta?.height;
 
   useEffect(() => {
     if (previewZoomMode !== 'fit') return;
@@ -387,6 +447,9 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
         containerWidth: host.clientWidth,
         containerHeight: host.clientHeight,
         viewport: previewViewport,
+        ...(activeVideoWidth !== undefined && activeVideoHeight !== undefined
+          ? { frameDimensions: { width: activeVideoWidth, height: activeVideoHeight } }
+          : {}),
       });
       if (useCodesignStore.getState().previewZoom !== next) {
         setPreviewZoomFit(next);
@@ -422,7 +485,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
       observer.disconnect();
       cancelScheduledFitZoom();
     };
-  }, [previewViewport, previewZoomMode, setPreviewZoomFit]);
+  }, [previewViewport, previewZoomMode, setPreviewZoomFit, activeVideoWidth, activeVideoHeight]);
 
   const registerIframe = useCallback((designId: string, el: HTMLIFrameElement | null) => {
     if (el) {
@@ -453,10 +516,20 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
     iframeRef.current = el;
     if (el) {
       postModeToPreviewWindow(el.contentWindow, interactionMode, pushIframeError);
+      if (activeIsVideoSource) {
+        postVideoCommandToPreviewWindow(el.contentWindow, { type: 'VIDEO_QUERY' });
+      }
     }
     // New iframe / new design → liveRects from the old one are stale.
     clearLiveRects();
-  }, [currentDesignId, interactionMode, pushIframeError, clearLiveRects, activeCanvasTab]);
+  }, [
+    currentDesignId,
+    interactionMode,
+    pushIframeError,
+    clearLiveRects,
+    activeCanvasTab,
+    activeIsVideoSource,
+  ]);
 
   // Tell the sandbox which selectors to track. The sandbox re-measures each
   // on scroll/resize and broadcasts ELEMENT_RECTS; we merge into liveRects.
@@ -524,6 +597,24 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
           pushIframeError(formatIframeError(msg.kind, msg.message, msg.source, msg.lineno)),
         onElementRects: (msg) => {
           applyLiveRects(msg.entries);
+        },
+        onVideoMeta: (msg) => {
+          const activeId = useCodesignStore.getState().currentDesignId;
+          if (!activeId) return;
+          setVideoMetaByDesign((prev) => ({ ...prev, [activeId]: msg.meta }));
+        },
+        onVideoState: (msg) => {
+          const activeId = useCodesignStore.getState().currentDesignId;
+          if (!activeId) return;
+          setVideoStateByDesign((prev) => ({
+            ...prev,
+            [activeId]: {
+              frame: msg.frame,
+              playing: msg.playing,
+              rate: msg.rate,
+              loop: msg.loop,
+            },
+          }));
         },
       });
 
@@ -672,6 +763,14 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
             source={entry.source}
             active={entry.id === currentDesignId}
             viewport={previewViewport}
+            videoDimensions={
+              needsVideoRuntime(entry.source) && videoMetaByDesign[entry.id]
+                ? {
+                    width: videoMetaByDesign[entry.id]?.width ?? 1280,
+                    height: videoMetaByDesign[entry.id]?.height ?? 720,
+                  }
+                : undefined
+            }
             zoom={previewZoom}
             showCommentUi={showCommentUi}
             commentHintLabel={t('preview.commentModeHint')}
@@ -734,6 +833,38 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
         >
           {body}
         </div>
+        {activeVideoMeta && activeTab?.kind !== 'files' && activeTab?.kind !== 'file' ? (
+          <VideoTransportBar
+            meta={activeVideoMeta}
+            state={activeVideoState}
+            onTogglePlay={() => {
+              postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                type: activeVideoState.playing ? 'VIDEO_PAUSE' : 'VIDEO_PLAY',
+              });
+            }}
+            onSeek={(frame) => {
+              postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                type: 'VIDEO_SEEK',
+                frame,
+              });
+            }}
+            onCycleRate={() => {
+              postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                type: 'VIDEO_SET_RATE',
+                rate: nextPlaybackRate(activeVideoState.rate),
+              });
+            }}
+            onToggleLoop={() => {
+              postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                type: 'VIDEO_SET_LOOP',
+                loop: !activeVideoState.loop,
+              });
+            }}
+            onExportHtml={() => {
+              void exportActive('html');
+            }}
+          />
+        ) : null}
         {commentBubble && interactionMode === 'comment' && view === 'workspace'
           ? (() => {
               const liveForBubble = liveRects[commentBubble.selector];

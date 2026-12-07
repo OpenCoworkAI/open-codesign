@@ -7,11 +7,17 @@ import {
   isSourceEditHotSwappedMessage,
   isSourceEditInlineEditRequestMessage,
   isSourceEditSelection,
+  isVideoMetaMessage,
+  isVideoStateMessage,
   type OverlayMessage,
   type SourceEditHotSwappedMessage,
   type SourceEditInlineEditRequestMessage,
   type SourceEditOverlayContext,
   type SourceEditSelection,
+  type VideoCommandMessage,
+  type VideoConfigMeta,
+  type VideoMetaMessage,
+  type VideoStateMessage,
 } from '@open-codesign/runtime';
 import {
   type SourceEditOperation,
@@ -27,6 +33,10 @@ export type {
   SourceEditInlineEditRequestMessage,
   SourceEditOverlayContext,
   SourceEditPreviewDraft,
+  VideoCommandMessage,
+  VideoConfigMeta,
+  VideoMetaMessage,
+  VideoStateMessage,
 };
 
 export interface SourceEditAncestor {
@@ -344,6 +354,27 @@ export function postClearPinToPreviewWindow(
   }
 }
 
+export type PreviewVideoCommand =
+  | { type: 'VIDEO_PLAY' }
+  | { type: 'VIDEO_PAUSE' }
+  | { type: 'VIDEO_SEEK'; frame: number }
+  | { type: 'VIDEO_SET_RATE'; rate: number }
+  | { type: 'VIDEO_SET_LOOP'; loop: boolean }
+  | { type: 'VIDEO_QUERY' };
+
+export function postVideoCommandToPreviewWindow(
+  win: Window | null | undefined,
+  command: PreviewVideoCommand,
+): boolean {
+  if (!win) return false;
+  try {
+    win.postMessage({ __codesign: true, ...command }, '*');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function scaleRectForZoom(
   rect: { top: number; left: number; width: number; height: number },
   zoomPercent: number,
@@ -381,7 +412,9 @@ export type AllowedPreviewMessageType =
   | 'PREVIEW_ESCAPE'
   | 'SOURCE_EDIT_VALIDATED'
   | 'SOURCE_EDIT_INLINE_EDIT_REQUEST'
-  | 'SOURCE_EDIT_HOT_SWAPPED';
+  | 'SOURCE_EDIT_HOT_SWAPPED'
+  | 'VIDEO_META'
+  | 'VIDEO_STATE';
 
 export interface PreviewMessageHandlers {
   onPreviewEscape?: () => void;
@@ -390,6 +423,8 @@ export interface PreviewMessageHandlers {
   onIframeError: (msg: IframeErrorMessage) => void;
   onElementRects: (msg: ElementRectsMessage) => void;
   onInlineEditRequest?: (msg: SourceEditInlineEditRequest) => void;
+  onVideoMeta?: (msg: VideoMetaMessage) => void;
+  onVideoState?: (msg: VideoStateMessage) => void;
 }
 
 export type PreviewMessageOutcome =
@@ -496,6 +531,18 @@ export function handlePreviewMessage(
       if (isElementRectsMessage(data)) {
         handlers.onElementRects(data);
         return { status: 'handled', type: 'ELEMENT_RECTS' };
+      }
+      return { status: 'rejected', reason: 'shape', type: envelope.type };
+    case 'VIDEO_META':
+      if (isVideoMetaMessage(data)) {
+        handlers.onVideoMeta?.(data);
+        return { status: 'handled', type: 'VIDEO_META' };
+      }
+      return { status: 'rejected', reason: 'shape', type: envelope.type };
+    case 'VIDEO_STATE':
+      if (isVideoStateMessage(data)) {
+        handlers.onVideoState?.(data);
+        return { status: 'handled', type: 'VIDEO_STATE' };
       }
       return { status: 'rejected', reason: 'shape', type: envelope.type };
     default:

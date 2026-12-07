@@ -209,6 +209,14 @@
       "desktop": "Vista de escritorio",
       "tablet": "Vista de tablet",
       "mobile": "Vista móvil"
+    },
+    "video": {
+      "play": "Reproducir",
+      "pause": "Pausar",
+      "timeline": "Línea de tiempo del video",
+      "loop": "Bucle",
+      "speed": "Velocidad de reproducción",
+      "exportHtml": "Exportar HTML reproducible"
     }
   },
   "tweaks": {
@@ -1056,7 +1064,8 @@
     "items": {
       "html": {
         "label": "HTML",
-        "hint": "Archivo único .html autónomo"
+        "hint": "Archivo único .html autónomo",
+        "videoHint": "Archivo .html reproducible autónomo con escenario adaptable y controles"
       },
       "pdf": {
         "label": "PDF",
