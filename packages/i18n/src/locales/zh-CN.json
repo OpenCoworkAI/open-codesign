@@ -282,6 +282,14 @@
       "desktop": "桌面预览",
       "tablet": "平板预览",
       "mobile": "手机预览"
+    },
+    "video": {
+      "play": "播放",
+      "pause": "暂停",
+      "timeline": "视频时间轴",
+      "loop": "循环",
+      "speed": "播放倍速",
+      "exportHtml": "导出可播放 HTML"
     }
   },
   "tweaks": {
@@ -1256,7 +1264,8 @@
     "items": {
       "html": {
         "label": "HTML",
-        "hint": "导出为单个自包含 .html 文件"
+        "hint": "导出为单个自包含 .html 文件",
+        "videoHint": "带自适应舞台与播控栏的单个独立可播放 .html 动态文件"
       },
       "pdf": {
         "label": "PDF",

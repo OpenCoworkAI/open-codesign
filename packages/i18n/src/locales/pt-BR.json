@@ -209,6 +209,14 @@
       "desktop": "Prévia desktop",
       "tablet": "Prévia tablet",
       "mobile": "Prévia mobile"
+    },
+    "video": {
+      "play": "Reproduzir",
+      "pause": "Pausar",
+      "timeline": "Linha do tempo do vídeo",
+      "loop": "Repetir",
+      "speed": "Velocidade de reprodução",
+      "exportHtml": "Exportar HTML reproduzível"
     }
   },
   "tweaks": {
@@ -1052,7 +1060,8 @@
     "items": {
       "html": {
         "label": "HTML",
-        "hint": "Arquivo .html único e autocontido"
+        "hint": "Arquivo .html único e autocontido",
+        "videoHint": "Arquivo .html reproduzível autocontido com palco adaptável e controles"
       },
       "pdf": {
         "label": "PDF",

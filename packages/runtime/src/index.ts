@@ -35,6 +35,11 @@ import {
   type SourceEditPreviewOptions,
 } from './source-edit-instrumentation';
 import { TWEAKS_BRIDGE_LISTENER, TWEAKS_BRIDGE_SETUP } from './tweaks-bridge';
+import { needsVideoRuntime, VIDEO_BRIDGE_SETUP, VIDEO_POST_COMPILE_HOOK } from './video-bridge';
+import {
+  VIDEO_STANDALONE_PLAYER_MARKER,
+  VIDEO_STANDALONE_PLAYER_SCRIPT,
+} from './video-standalone-player';
 
 export type { IframeErrorMessage } from './iframe-errors';
 export { isIframeErrorMessage } from './iframe-errors';
@@ -70,12 +75,35 @@ export {
   SOURCE_EDIT_ITEM_INDEX_ATTRIBUTE,
 } from './source-edit-instrumentation';
 export { isTweakCompatibilityNotice } from './tweaks-bridge';
+export type {
+  ExtrapolateMode,
+  InterpolateOptions,
+  SpringConfig,
+  SpringOptions,
+  VideoCommandMessage,
+  VideoConfigMeta,
+  VideoMetaMessage,
+  VideoSceneMeta,
+  VideoStateMessage,
+} from './video-bridge';
+export {
+  Easing,
+  interpolate,
+  isVideoConfigMeta,
+  isVideoMetaMessage,
+  isVideoStateMessage,
+  needsVideoRuntime,
+  seededRandom,
+  spring,
+} from './video-bridge';
+export { VIDEO_STANDALONE_PLAYER_MARKER } from './video-standalone-player';
 
 const JSX_TEMPLATE_BEGIN = '<!-- AGENT_BODY_BEGIN -->';
 const JSX_TEMPLATE_END = '<!-- AGENT_BODY_END -->';
 const OVERLAY_MARKER = '<!-- CODESIGN_OVERLAY_SCRIPT -->';
 const JSX_RUNTIME_MARKER = '<!-- CODESIGN_JSX_RUNTIME -->';
 const STANDALONE_RUNTIME_MARKER = '<!-- CODESIGN_STANDALONE_RUNTIME -->';
+const VIDEO_RUNTIME_MARKER = '<!-- CODESIGN_VIDEO_RUNTIME -->';
 export type RenderableSourceKind = 'html' | 'jsx' | 'tsx' | 'unknown';
 
 export interface BuildPreviewDocumentOptions {
@@ -83,6 +111,15 @@ export interface BuildPreviewDocumentOptions {
   path?: string | undefined;
   /** Optional absolute file:// base URL so relative assets resolve in srcdoc/data URLs. */
   baseHref?: string | undefined;
+}
+
+export interface BuildStandaloneDocumentOptions extends BuildPreviewDocumentOptions {
+  /**
+   * Inject the self-contained player stage + controls when the source uses the
+   * video runtime. Defaults to true for standalone HTML files; exporters that
+   * rasterize static/chromeless frames pass false.
+   */
+  videoPlayer?: boolean | undefined;
 }
 
 export interface BuildInteractivePreviewDocumentOptions extends BuildPreviewDocumentOptions {
@@ -260,7 +297,7 @@ export function resolveArtifactSourceReferencePath(
 export function requiresPreviewScripts(source: string, path?: string | undefined): boolean {
   const kind = classifyRenderableSource(source, path);
   if (kind === 'jsx' || kind === 'tsx') return true;
-  if (kind === 'html') return needsJsxRuntimeInHtml(source);
+  if (kind === 'html') return needsJsxRuntimeInHtml(source) || needsVideoRuntime(source);
   return false;
 }
 
@@ -336,11 +373,14 @@ function transformOptionsForKind(kind: 'jsx' | 'tsx'): { presets: unknown[]; fil
 function compileAndRunScript(
   source: string,
   kind: 'jsx' | 'tsx',
-  opts: { liveTweaks?: boolean } = {},
+  opts: { liveTweaks?: boolean; videoRuntime?: boolean } = {},
 ): string {
   const runtimeSource = opts.liveTweaks ? bindEditmodeTokensToRuntime(source) : source;
   const sourceLiteral = escapeForScriptLiteral(runtimeSource);
   const optionsLiteral = JSON.stringify(transformOptionsForKind(kind));
+  const postCompile = opts.videoRuntime
+    ? `\n    if (window.__codesign_video__) { compiled += ${JSON.stringify(VIDEO_POST_COMPILE_HOOK)}; }`
+    : '';
   const execute = opts.liveTweaks
     ? 'window.__codesign_tweaks__.runModule(function() { execute(window.React, window.ReactDOM); });'
     : 'execute(window.React, window.ReactDOM);';
@@ -349,7 +389,7 @@ function compileAndRunScript(
   var source = ${sourceLiteral};
   var options = ${optionsLiteral};
   try {
-    var compiled = window.Babel.transform(source, options).code;
+    var compiled = window.Babel.transform(source, options).code;${postCompile}
     var execute = new Function('React', 'ReactDOM', compiled);
     ${execute}
   } catch (err) {
@@ -418,6 +458,9 @@ function hotSwapHelperScript(): string {
       ? { filename: 'artifact.tsx', presets: [['typescript', { allExtensions: true, isTSX: true }], 'react'] }
       : { filename: 'artifact.jsx', presets: ['react'] };
     var compiled = window.Babel.transform(runtimeSrc, babelOpts).code;
+    if (window.__codesign_video__) {
+      compiled += ${JSON.stringify(VIDEO_POST_COMPILE_HOOK)};
+    }
     var execute = new Function('React', 'ReactDOM', compiled);
     var runSwap = function() {
       var tweaks = window.__codesign_tweaks__;
@@ -458,6 +501,10 @@ function wrapJsxAsSrcdoc(
   // v0.2 requires canonical EDITMODE markers. `ensureEditmodeMarkers` is kept
   // as a no-op compatibility hook for older call sites.
   const normalized = autoMountJsxIfNeeded(ensureEditmodeMarkers(jsx));
+  const videoRuntime = needsVideoRuntime(normalized);
+  const videoBridgeTag = videoRuntime
+    ? `\n${VIDEO_RUNTIME_MARKER}\n<script>${VIDEO_BRIDGE_SETUP}</script>`
+    : '';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -470,13 +517,13 @@ ${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box
 <script>${REACT_UMD}</script>
 <script>${REACT_DOM_UMD}</script>
 <script>${BABEL_STANDALONE}</script>
-<script>${TWEAKS_BRIDGE_SETUP}</script>
+<script>${TWEAKS_BRIDGE_SETUP}</script>${videoBridgeTag}
 ${hotSwapHelperScript()}
 ${jsxRuntimeComponentScripts()}
 ${applyInitialTweaksScript(normalized)}
 ${opts.sourceEdit ? `<script>${buildOverlayScript(opts.sourceEdit)}</script>` : ''}
 ${JSX_TEMPLATE_BEGIN}
-${compileAndRunScript(normalized, kind, { liveTweaks: true })}
+${compileAndRunScript(normalized, kind, { liveTweaks: true, videoRuntime })}
 ${JSX_TEMPLATE_END}
 <script>${TWEAKS_BRIDGE_LISTENER}</script>
 ${opts.sourceEdit ? '' : `<script>${OVERLAY_SCRIPT}</script>`}
@@ -486,10 +533,26 @@ ${opts.sourceEdit ? '' : `<script>${OVERLAY_SCRIPT}</script>`}
 
 function wrapJsxAsStandaloneDocument(
   jsx: string,
-  opts: { kind?: 'jsx' | 'tsx'; baseHref?: string | undefined } = {},
+  opts: {
+    kind?: 'jsx' | 'tsx';
+    baseHref?: string | undefined;
+    videoPlayer?: boolean | undefined;
+  } = {},
 ): string {
   const kind = opts.kind ?? 'jsx';
   const normalized = autoMountJsxIfNeeded(ensureEditmodeMarkers(jsx));
+  const videoRuntime = needsVideoRuntime(normalized);
+  const headlessBootstrap =
+    videoRuntime && opts.videoPlayer === false
+      ? '\n<script>window.__CODESIGN_HEADLESS__=true;</script>'
+      : '';
+  const videoBridgeTag = videoRuntime
+    ? `\n${VIDEO_RUNTIME_MARKER}${headlessBootstrap}\n<script>${VIDEO_BRIDGE_SETUP}</script>`
+    : '';
+  const standalonePlayerTag =
+    videoRuntime && (opts.videoPlayer ?? true)
+      ? `\n${VIDEO_STANDALONE_PLAYER_MARKER}\n<script>${VIDEO_STANDALONE_PLAYER_SCRIPT}</script>`
+      : '';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -501,9 +564,9 @@ ${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box
 <div id="root"></div>
 ${STANDALONE_RUNTIME_MARKER}
 ${jsxRuntimeBaseScripts()}
-<script>${TWEAKS_BRIDGE_SETUP}</script>
+<script>${TWEAKS_BRIDGE_SETUP}</script>${videoBridgeTag}
 ${applyInitialTweaksScript(normalized)}
-${compileAndRunScript(normalized, kind)}
+${compileAndRunScript(normalized, kind, { videoRuntime })}${standalonePlayerTag}
 </body>
 </html>`;
 }
@@ -531,7 +594,8 @@ function needsJsxRuntimeInHtml(html: string): boolean {
     html.includes('DesignCanvas') ||
     html.includes('AppleWatchUltra') ||
     html.includes('AndroidPhone') ||
-    html.includes('MacOSSafari')
+    html.includes('MacOSSafari') ||
+    /\b(?:useFrame|useVideoConfig)\s*\(|<Sequence\b[^>]*\bdurationInFrames\b/.test(html)
   );
 }
 
@@ -624,6 +688,50 @@ function injectStandaloneJsxRuntimeIntoHtml(html: string): string {
   const withHead = insertBeforeHtmlEndTag(cleaned, 'head', `${stack}\n`);
   if (withHead !== cleaned) return withHead;
   return `${stack}\n${cleaned}`;
+}
+
+function injectVideoRuntimeIntoHtml(html: string, opts: { videoPlayer?: boolean } = {}): string {
+  if (html.includes(VIDEO_RUNTIME_MARKER)) return html;
+  const headlessBootstrap =
+    opts.videoPlayer === false ? '\n<script>window.__CODESIGN_HEADLESS__=true;</script>' : '';
+  const bridgeStack = `${VIDEO_RUNTIME_MARKER}${headlessBootstrap}\n<script>${VIDEO_BRIDGE_SETUP}</script>`;
+  let withBridge: string;
+  if (html.includes(JSX_RUNTIME_MARKER)) {
+    const tweaksTag = `<script>${TWEAKS_BRIDGE_SETUP}</script>`;
+    const tweaksIdx = html.indexOf(tweaksTag);
+    if (tweaksIdx >= 0) {
+      const insertPos = tweaksIdx + tweaksTag.length;
+      withBridge = `${html.slice(0, insertPos)}\n${bridgeStack}${html.slice(insertPos)}`;
+    } else if (findHtmlStartTag(html, 'body')) {
+      withBridge = insertAfterHtmlStartTag(html, 'body', `\n${bridgeStack}`);
+    } else {
+      withBridge = `${bridgeStack}\n${html}`;
+    }
+  } else if (html.includes(STANDALONE_RUNTIME_MARKER)) {
+    const reactDomTag = `<script>${REACT_DOM_UMD}</script>`;
+    const reactDomIdx = html.indexOf(reactDomTag);
+    if (reactDomIdx >= 0) {
+      const insertPos = reactDomIdx + reactDomTag.length;
+      withBridge = `${html.slice(0, insertPos)}\n${bridgeStack}${html.slice(insertPos)}`;
+    } else if (findHtmlStartTag(html, 'body')) {
+      withBridge = insertAfterHtmlStartTag(html, 'body', `\n${bridgeStack}`);
+    } else {
+      withBridge = `${bridgeStack}\n${html}`;
+    }
+  } else if (findHtmlStartTag(html, 'body')) {
+    withBridge = insertAfterHtmlStartTag(html, 'body', `\n${bridgeStack}`);
+  } else {
+    const withHead = insertBeforeHtmlEndTag(html, 'head', `${bridgeStack}\n`);
+    withBridge = withHead !== html ? withHead : `${bridgeStack}\n${html}`;
+  }
+
+  if (!opts.videoPlayer || withBridge.includes(VIDEO_STANDALONE_PLAYER_MARKER)) {
+    return withBridge;
+  }
+  const playerTag = `${VIDEO_STANDALONE_PLAYER_MARKER}\n<script>${VIDEO_STANDALONE_PLAYER_SCRIPT}</script>`;
+  const withBodyEnd = insertBeforeHtmlEndTag(withBridge, 'body', `${playerTag}\n`);
+  if (withBodyEnd !== withBridge) return withBodyEnd;
+  return `${withBridge}\n${playerTag}`;
 }
 
 function injectOverlayIntoHtmlDocument(
@@ -726,9 +834,8 @@ export function buildPreviewDocument(
   }
 
   if (kind === 'html') {
-    const withRuntime = needsJsxRuntimeInHtml(stripped)
-      ? injectJsxRuntimeIntoHtml(stripped)
-      : stripped;
+    const withJsx = needsJsxRuntimeInHtml(stripped) ? injectJsxRuntimeIntoHtml(stripped) : stripped;
+    const withRuntime = needsVideoRuntime(stripped) ? injectVideoRuntimeIntoHtml(withJsx) : withJsx;
     return injectOverlayIntoHtmlDocument(
       injectPreviewViewportSupportIntoHtmlDocument(
         injectBaseHrefIntoHtmlDocument(withRuntime, opts.baseHref),
@@ -772,9 +879,12 @@ export function buildInteractivePreviewDocument(
     if (ext === 'html' && classified === 'html') {
       const instrumented = instrumentSourceForEditing(userSource, opts.sourceEdit, { html: true });
       const stripped = removeCspMetaTags(instrumented.source);
-      const withRuntime = needsJsxRuntimeInHtml(stripped)
+      const withJsx = needsJsxRuntimeInHtml(stripped)
         ? injectJsxRuntimeIntoHtml(stripped)
         : stripped;
+      const withRuntime = needsVideoRuntime(stripped)
+        ? injectVideoRuntimeIntoHtml(withJsx)
+        : withJsx;
       preview = injectOverlayIntoHtmlDocument(
         injectPreviewViewportSupportIntoHtmlDocument(
           injectBaseHrefIntoHtmlDocument(withRuntime, opts.baseHref),
@@ -821,7 +931,7 @@ ${trimmed}
 
 export function buildStandaloneDocument(
   userSource: string,
-  opts: BuildPreviewDocumentOptions = {},
+  opts: BuildStandaloneDocumentOptions = {},
 ): string {
   const stripped = removeCspMetaTags(userSource);
   const classified = classifyRenderableSource(stripped, opts.path);
@@ -830,12 +940,20 @@ export function buildStandaloneDocument(
     return injectBaseHrefIntoHtmlDocument(ensureStandaloneShell(stripped), opts.baseHref);
   }
   if (kind === 'html') {
-    const html = needsJsxRuntimeInHtml(stripped)
+    const withJsx = needsJsxRuntimeInHtml(stripped)
       ? injectStandaloneJsxRuntimeIntoHtml(stripped)
       : stripped;
-    return injectBaseHrefIntoHtmlDocument(ensureStandaloneShell(html), opts.baseHref);
+    const shelled = ensureStandaloneShell(withJsx);
+    const html = needsVideoRuntime(stripped)
+      ? injectVideoRuntimeIntoHtml(shelled, { videoPlayer: opts.videoPlayer ?? true })
+      : shelled;
+    return injectBaseHrefIntoHtmlDocument(html, opts.baseHref);
   }
-  return wrapJsxAsStandaloneDocument(stripped, { kind, baseHref: opts.baseHref });
+  return wrapJsxAsStandaloneDocument(stripped, {
+    kind,
+    baseHref: opts.baseHref,
+    videoPlayer: opts.videoPlayer,
+  });
 }
 
 /**

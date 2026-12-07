@@ -21,6 +21,12 @@ export interface ExportHtmlOptions extends LocalAssetOptions {
   prettify?: boolean;
   /** Comment banner injected at the top of the file. */
   bannerComment?: string;
+  /**
+   * Inject the self-contained cinema stage + player controls when exporting a
+   * video artifact. Defaults to true for standalone HTML files; internal
+   * rasterizers (PNG/PDF/PPTX) pass false.
+   */
+  videoPlayer?: boolean;
 }
 
 /**
@@ -68,6 +74,7 @@ export function buildHtmlDocument(artifactSource: string, opts: ExportHtmlOption
   let out = ensureDocumentShell(
     buildStandaloneDocument(artifactSource, {
       path: opts.sourcePath ?? inferLegacyHtmlPath(artifactSource),
+      videoPlayer: opts.videoPlayer ?? true,
     }),
   );
   if (injectTailwind && !hasTailwindScript(out)) {

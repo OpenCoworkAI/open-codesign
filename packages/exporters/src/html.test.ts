@@ -148,6 +148,42 @@ describe('buildHtmlDocument', () => {
     expect(remote).toContain('src=\\"https://example.com/logo.svg\\"');
   });
 
+  it('exports video JSX artifacts as standalone playable HTML while keeping browser rasterizers chromeless', async () => {
+    const videoSource = `
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"headline":"Launch Reel"}/*EDITMODE-END*/;
+      const VIDEO_CONFIG = {
+        width: 1280,
+        height: 720,
+        fps: 30,
+        durationInFrames: 180,
+        scenes: [{ name: "Intro", from: 0, durationInFrames: 90 }]
+      };
+      function App() {
+        const frame = useFrame();
+        return <main><img src="assets/logo.svg" /><h1>{TWEAK_DEFAULTS.headline} #{frame}</h1></main>;
+      }
+    `;
+    const dest = join(tempDir, 'video-playable.html');
+    await exportHtml(videoSource, dest, {
+      assetBasePath: tempDir,
+      assetRootPath: tempDir,
+      prettify: false,
+    });
+    const playableHtml = readFileSync(dest, 'utf8');
+    expect(playableHtml).toContain('CODESIGN_VIDEO_RUNTIME');
+    expect(playableHtml).toContain('CODESIGN_VIDEO_STANDALONE_PLAYER');
+    expect(playableHtml).not.toContain('__CODESIGN_HEADLESS__=true');
+    expect(playableHtml).toContain('data:image/svg+xml;charset=utf-8,');
+
+    const rasterHtml = await buildExportHtmlDocument(videoSource, {
+      assetBasePath: tempDir,
+      assetRootPath: tempDir,
+    });
+    expect(rasterHtml).toContain('CODESIGN_VIDEO_RUNTIME');
+    expect(rasterHtml).toContain('__CODESIGN_HEADLESS__=true');
+    expect(rasterHtml).not.toContain('CODESIGN_VIDEO_STANDALONE_PLAYER');
+  });
+
   it.runIf(process.env['CODESIGN_EXPORT_BROWSER_TESTS'] === '1')(
     'renders portable JSX images and CSS offline without changing interaction behavior',
     async () => {
@@ -190,6 +226,78 @@ describe('buildHtmlDocument', () => {
         expect(
           await page.$eval('#background', (node) => getComputedStyle(node).backgroundImage),
         ).toContain('data:image/svg+xml');
+        expect(errors).toEqual([]);
+        expect(external).toEqual([]);
+      } finally {
+        await browser.close();
+      }
+    },
+    30_000,
+  );
+
+  it.runIf(process.env['CODESIGN_EXPORT_BROWSER_TESTS'] === '1')(
+    'plays, scrubs scenes, and deterministically seeks exported standalone video HTML offline',
+    async () => {
+      const { findSystemChrome } = await import('./chrome-discovery');
+      const { default: puppeteer } = await import('puppeteer-core');
+      const scaffoldPath = join(
+        __dirname,
+        '../../../apps/desktop/resources/templates/scaffolds/video/product-launch-16-9.jsx',
+      );
+      const videoSource = readFileSync(scaffoldPath, 'utf8');
+      const dest = join(tempDir, 'standalone-video-scaffold.html');
+      await exportHtml(videoSource, dest, { assetBasePath: tempDir, assetRootPath: tempDir });
+
+      const browser = await puppeteer.launch({
+        executablePath: await findSystemChrome(),
+        headless: true,
+      });
+      try {
+        const page = await browser.newPage();
+        await page.setViewport({ width: 1280, height: 800 });
+        const errors: string[] = [];
+        const external: string[] = [];
+        page.on('pageerror', (error) => errors.push(String(error)));
+        page.on('request', (request) => {
+          if (/^https?:/.test(request.url())) external.push(request.url());
+        });
+        await page.setOfflineMode(true);
+        await page.goto(`${pathToFileURL(dest).href}?autoplay=0`);
+
+        await page.waitForFunction(() => {
+          return (
+            Boolean(document.getElementById('codesign-video-stage')) &&
+            document.querySelectorAll('.cdv-scene-btn').length === 3
+          );
+        });
+
+        expect(await page.$eval('body', (b) => b.textContent ?? '')).toContain(
+          'Ship interactive prototypes and launch videos from one workspace',
+        );
+
+        // Click Scene 2 button ("02 System Metrics") in the standalone HUD
+        await page.click('.cdv-scene-btn:nth-child(2)');
+        const frameAfterClick = await page.evaluate(() => {
+          const w = window as unknown as {
+            __codesign_video__: { getState: () => { frame: number } };
+          };
+          return w.__codesign_video__.getState().frame;
+        });
+        expect(frameAfterClick).toBe(120);
+        expect(await page.$eval('#root', (r) => r.textContent ?? '')).toContain(
+          'Every frame renders from pure state',
+        );
+
+        // Deterministically seekAndFlush to Scene 3 (frame 270)
+        await page.evaluate(async () => {
+          const w = window as unknown as {
+            __codesign_video__: { seekAndFlush: (f: number) => Promise<number> };
+          };
+          await w.__codesign_video__.seekAndFlush(270);
+        });
+        expect(await page.$eval('#root', (r) => r.textContent ?? '')).toContain(
+          'Design once. Preview and play anywhere.',
+        );
         expect(errors).toEqual([]);
         expect(external).toEqual([]);
       } finally {
