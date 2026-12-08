@@ -424,6 +424,9 @@ describe('modelsEndpointUrl', () => {
   });
 
   it('openai-chat: LLMTR versioned base + /models', () => {
+    expect(modelsEndpointUrl('https://api.iteracompute.com/v1', 'openai-chat')).toBe(
+      'https://api.iteracompute.com/v1/models',
+    );
     expect(modelsEndpointUrl('https://llmtr.com/v1', 'openai-chat')).toBe(
       'https://llmtr.com/v1/models',
     );

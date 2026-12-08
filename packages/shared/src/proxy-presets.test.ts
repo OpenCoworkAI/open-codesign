@@ -32,6 +32,7 @@ describe('PROXY_PRESETS', () => {
     expect(ids).toContain('official-openai');
     expect(ids).toContain('official-anthropic');
     expect(ids).toContain('duckcoding');
+    expect(ids).toContain('iteracompute');
     expect(ids).toContain('openrouter');
     expect(ids).toContain('requesty');
     expect(ids).toContain('opper');
@@ -50,6 +51,12 @@ describe('PROXY_PRESETS', () => {
   it('official-openai uses the correct baseUrl', () => {
     const preset = PROXY_PRESETS.find((p) => p.id === 'official-openai');
     expect(preset?.baseUrl).toBe('https://api.openai.com/v1');
+  });
+
+  it('IteraCompute preset uses the OpenAI wire with a /v1 baseUrl', () => {
+    const preset = PROXY_PRESETS.find((p) => p.id === 'iteracompute');
+    expect(preset?.provider).toBe('openai');
+    expect(preset?.baseUrl).toBe('https://api.iteracompute.com/v1');
   });
 
   it('LiteLLM preset targets the default local proxy over the OpenAI wire', () => {
