@@ -508,6 +508,7 @@ export {
   CommentRect,
   CommentRowV1,
   CommentStatus,
+  CommentVideoAnchor,
   DesignFileV1,
   DesignMessageV1,
   DesignSnapshotV1,

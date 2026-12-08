@@ -982,4 +982,93 @@ describe('FilesTab source edit integration', () => {
       }),
     );
   });
+
+  it('mounts VideoTransportBar in WorkspaceFilePreview for video App.jsx and attaches videoAnchor on comment click', async () => {
+    read.mockResolvedValue({
+      content:
+        'const VIDEO_CONFIG = { width: 1280, height: 720, fps: 30, durationInFrames: 240 };\nfunction App() { const f = useFrame(); return <h2>Frame {f}</h2>; }',
+      path: 'App.jsx',
+    } satisfies WorkspacePreviewReadResult);
+
+    await mount('App.jsx');
+    const frame = container.querySelector('iframe');
+    if (!frame) throw new Error('No iframe');
+    expect(container.querySelector('[data-video-transport]')).toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'VIDEO_META',
+            meta: {
+              width: 1280,
+              height: 720,
+              fps: 30,
+              durationInFrames: 240,
+              loop: true,
+              scenes: [
+                { name: 'Intro', from: 0, durationInFrames: 90 },
+                { name: 'System Metrics', from: 90, durationInFrames: 150 },
+              ],
+            },
+          },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'VIDEO_STATE',
+            frame: 145,
+            playing: false,
+            rate: 1,
+            loop: true,
+          },
+        }),
+      );
+    });
+
+    const transport = container.querySelector('[data-video-transport]');
+    expect(transport).not.toBeNull();
+    expect(transport?.textContent).toContain('02 System Metrics');
+    expect(transport?.textContent).toContain('F145/240');
+
+    useCodesignStore.setState({ interactionMode: 'comment' });
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'ELEMENT_SELECTED',
+            selector: '/div[1]/h2[1]',
+            tag: 'h2',
+            outerHTML: '<h2>Frame 145</h2>',
+            sequenceName: 'System Metrics',
+            sequenceFrom: 90,
+            sequenceDurationInFrames: 150,
+            rect: { top: 60, left: 100, width: 280, height: 48 },
+          },
+        }),
+      );
+    });
+
+    expect(openCommentBubble).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: 'App.jsx',
+        selector: '/div[1]/h2[1]',
+        videoAnchor: {
+          frame: 145,
+          fps: 30,
+          durationInFrames: 240,
+          sceneName: 'System Metrics',
+          sceneFrom: 90,
+          sceneDurationInFrames: 150,
+        },
+      }),
+    );
+  });
 });

@@ -1,6 +1,7 @@
 import { i18n } from '@open-codesign/i18n';
 import type {
   CommentScope,
+  CommentVideoAnchor,
   LocalInputFile,
   OnboardingState,
   ReasoningLevel,
@@ -322,6 +323,33 @@ export interface PendingEditEnrichment {
   scope?: CommentScope | undefined;
   parentOuterHTML?: string | null | undefined;
   astContext?: SourceEditAstHandoffContext | undefined;
+  videoAnchor?: CommentVideoAnchor | undefined;
+}
+
+function formatPromptVideoTimecode(frame: number, fps: number): string {
+  const safeFps = Math.max(1, fps);
+  const totalSec = Math.max(0, frame) / safeFps;
+  const minutes = Math.floor(totalSec / 60);
+  const seconds = (totalSec - minutes * 60).toFixed(1);
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(4, '0')}`;
+}
+
+function formatVideoAnchorTargetLine(anchor: CommentVideoAnchor): string {
+  const timecode = formatPromptVideoTimecode(anchor.frame, anchor.fps);
+  const framePart =
+    anchor.durationInFrames !== undefined
+      ? `frame ${anchor.frame} / ${anchor.durationInFrames}`
+      : `frame ${anchor.frame}`;
+  const base = `${framePart} (${timecode} @ ${anchor.fps}fps)`;
+  if (!anchor.sceneName) {
+    return `Video timeline: ${base}`;
+  }
+  if (anchor.sceneFrom !== undefined && anchor.sceneDurationInFrames !== undefined) {
+    const endFrame = anchor.sceneFrom + anchor.sceneDurationInFrames - 1;
+    const localFrame = Math.max(0, anchor.frame - anchor.sceneFrom);
+    return `Video timeline: ${base}, scene "${anchor.sceneName}" [frames ${anchor.sceneFrom}..${endFrame}, local frame ${localFrame}]`;
+  }
+  return `Video timeline: ${base}, scene "${anchor.sceneName}"`;
 }
 
 function escapeUntrustedXml(text: string): string {
@@ -337,8 +365,11 @@ function formatPendingEditTarget(
     `Edit ${index + 1} target`,
     `Source file: ${edit.sourcePath ?? 'Unknown; inspect workspace sources before editing'}`,
     `Target: <${edit.tag}> at ${edit.selector}`,
-    `Current HTML:\n${truncate(edit.outerHTML)}`,
   ];
+  if (edit.videoAnchor) {
+    lines.push(formatVideoAnchorTargetLine(edit.videoAnchor));
+  }
+  lines.push(`Current HTML:\n${truncate(edit.outerHTML)}`);
   if (typeof edit.parentOuterHTML === 'string' && edit.parentOuterHTML.length > 0) {
     lines.push(`Parent context:\n${truncate(edit.parentOuterHTML)}`);
   }
@@ -395,11 +426,17 @@ export function buildEnrichedPrompt(
   const MAX_HTML = 600;
   const truncate = (s: string) => (s.length > MAX_HTML ? `${s.slice(0, MAX_HTML)}…` : s);
 
+  const hasVideoAnchors = pendingEdits.some((edit) => edit.videoAnchor !== undefined);
   const lines: string[] = [
     '## REQUIRED EDITS — apply every edit below to its identified source file',
     '',
     'Each edit targets a specific element identified by its selector and outerHTML.',
     'Use `read` and `edit` to inspect the identified source and modify the intended element. DOM selectors are not source-code locations; resolve rendered markup against the source before editing and preserve unrelated siblings. If the source imports the component, follow that import. Do NOT assume every edit belongs in App.jsx.',
+    ...(hasVideoAnchors
+      ? [
+          'For video edits that include `Video timeline:` metadata, locate the matching `<Sequence>` or frame window (`useFrame()` returns local frame inside `<Sequence>`) and scope visual or motion changes to that scene/beat without breaking neighboring scenes.',
+        ]
+      : []),
     '',
   ];
 

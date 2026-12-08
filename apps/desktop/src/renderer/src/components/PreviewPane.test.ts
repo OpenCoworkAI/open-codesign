@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { useCodesignStore } from '../store';
 import {
+  buildCommentVideoAnchor,
   computeFitPreviewZoom,
   findReusablePendingCommentForSelector,
   handlePreviewMessage,
+  isCommentPinVisibleAtVideoFrame,
   isPreviewPaneWelcomeState,
   isTrustedPreviewMessageSource,
   postClearPinToPreviewWindow,
@@ -456,5 +458,150 @@ describe('video preview protocol & custom aspect-ratio fit', () => {
     const win = { postMessage: post } as unknown as Window;
     expect(postVideoCommandToPreviewWindow(win, { type: 'VIDEO_SEEK', frame: 120 })).toBe(true);
     expect(post).toHaveBeenCalledWith({ __codesign: true, type: 'VIDEO_SEEK', frame: 120 }, '*');
+    expect(
+      postVideoCommandToPreviewWindow(win, {
+        type: 'VIDEO_SET_LOOP_RANGE',
+        range: { from: 120, to: 239 },
+      }),
+    ).toBe(true);
+    expect(post).toHaveBeenCalledWith(
+      { __codesign: true, type: 'VIDEO_SET_LOOP_RANGE', range: { from: 120, to: 239 } },
+      '*',
+    );
+  });
+
+  it('builds frame-accurate CommentVideoAnchor and filters PinOverlay visibility across frames & scenes', () => {
+    const meta = {
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      durationInFrames: 300,
+      loop: true,
+      scenes: [
+        { name: 'Intro', from: 0, durationInFrames: 90 },
+        { name: 'System Metrics', from: 90, durationInFrames: 120 },
+        { name: 'Outro', from: 210, durationInFrames: 90 },
+      ],
+    };
+
+    // Resolves scene bounds from VIDEO_CONFIG.scenes when DOM sequence attributes are absent
+    const inferredAnchor = buildCommentVideoAnchor({ meta, frame: 145 });
+    expect(inferredAnchor).toEqual({
+      frame: 145,
+      fps: 30,
+      durationInFrames: 300,
+      sceneName: 'System Metrics',
+      sceneFrom: 90,
+      sceneDurationInFrames: 120,
+    });
+
+    // Prefers nested <Sequence> DOM bounds when present so local frame stays exact
+    const nestedAnchor = buildCommentVideoAnchor({
+      meta,
+      frame: 145,
+      sequenceName: 'Metric Counter Card',
+      sequenceFrom: 110,
+      sequenceDurationInFrames: 60,
+    });
+    expect(nestedAnchor).toEqual({
+      frame: 145,
+      fps: 30,
+      durationInFrames: 300,
+      sceneName: 'Metric Counter Card',
+      sceneFrom: 110,
+      sceneDurationInFrames: 60,
+    });
+
+    const scene1EndComment = {
+      ...COMMENT_BASE,
+      id: 'c-scene1-cut',
+      selector: '/div[1]/h1[1]',
+      videoAnchor: {
+        frame: 88,
+        fps: 30,
+        durationInFrames: 300,
+        sceneName: 'Intro',
+        sceneFrom: 0,
+        sceneDurationInFrames: 90,
+      },
+    };
+    const scene2Comment = {
+      ...COMMENT_BASE,
+      id: 'c-scene2',
+      selector: '/div[1]/h1[1]',
+      videoAnchor: inferredAnchor,
+    };
+
+    // Do not reuse Scene 1's comment when clicking the same XPath selector in Scene 2
+    expect(
+      findReusablePendingCommentForSelector({
+        comments: [scene1EndComment],
+        currentSnapshotId: 'snapshot-1',
+        selector: '/div[1]/h1[1]',
+        videoAnchor: inferredAnchor,
+      }),
+    ).toBeNull();
+    expect(
+      findReusablePendingCommentForSelector({
+        comments: [scene1EndComment, scene2Comment],
+        currentSnapshotId: 'snapshot-1',
+        selector: '/div[1]/h1[1]',
+        videoAnchor: inferredAnchor,
+      }),
+    ).toBe(scene2Comment);
+
+    const liveRectsWithSelector = {
+      '/div[1]/h1[1]': { top: 20, left: 40, width: 400, height: 60 },
+    };
+
+    // Exact frame is always visible even before liveRects arrives
+    expect(
+      isCommentPinVisibleAtVideoFrame({
+        comment: scene2Comment,
+        currentFrame: 145,
+        liveRects: {},
+        hasLiveRectsMeasurement: false,
+      }),
+    ).toBe(true);
+
+    // Stepping +4 frames inside the same scene while selector is mounted stays visible
+    expect(
+      isCommentPinVisibleAtVideoFrame({
+        comment: scene2Comment,
+        currentFrame: 149,
+        liveRects: liveRectsWithSelector,
+        hasLiveRectsMeasurement: true,
+      }),
+    ).toBe(true);
+
+    // Hides when element unmounts mid-scene on another frame
+    expect(
+      isCommentPinVisibleAtVideoFrame({
+        comment: scene2Comment,
+        currentFrame: 149,
+        liveRects: { '#other': { top: 0, left: 0, width: 10, height: 10 } },
+        hasLiveRectsMeasurement: true,
+      }),
+    ).toBe(false);
+
+    // Immediately hides across scene cut (F88 in [0..89] must not bleed into F90 even though |90-88|=2)
+    expect(
+      isCommentPinVisibleAtVideoFrame({
+        comment: scene1EndComment,
+        currentFrame: 90,
+        liveRects: liveRectsWithSelector,
+        hasLiveRectsMeasurement: true,
+      }),
+    ).toBe(false);
+
+    // Hides far away within the same scene (|195 - 145| = 50 > 15 frames)
+    expect(
+      isCommentPinVisibleAtVideoFrame({
+        comment: scene2Comment,
+        currentFrame: 195,
+        liveRects: liveRectsWithSelector,
+        hasLiveRectsMeasurement: true,
+      }),
+    ).toBe(false);
   });
 });

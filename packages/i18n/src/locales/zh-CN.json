@@ -286,10 +286,16 @@
     "video": {
       "play": "播放",
       "pause": "暂停",
+      "firstFrame": "跳至首帧",
+      "prevFrame": "上一帧 (-1F)",
+      "nextFrame": "下一帧 (+1F)",
+      "lastFrame": "跳至末帧",
       "timeline": "视频时间轴",
       "loop": "循环",
+      "loopScene": "单镜循环",
       "speed": "播放倍速",
-      "exportHtml": "导出可播放 HTML"
+      "exportHtml": "导出可播放 HTML",
+      "commentMarker": "评论 #{{index}}（第 {{frame}} 帧）"
     }
   },
   "tweaks": {

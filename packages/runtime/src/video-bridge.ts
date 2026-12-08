@@ -18,6 +18,11 @@ export interface VideoSceneMeta {
   durationInFrames: number;
 }
 
+export interface VideoLoopRange {
+  from: number;
+  to: number;
+}
+
 export interface VideoConfigMeta {
   width: number;
   height: number;
@@ -40,6 +45,7 @@ export interface VideoStateMessage {
   playing: boolean;
   rate: number;
   loop: boolean;
+  loopRange?: VideoLoopRange | null;
 }
 
 export type VideoCommandMessage =
@@ -48,6 +54,7 @@ export type VideoCommandMessage =
   | { __codesign: true; type: 'VIDEO_SEEK'; frame: number }
   | { __codesign: true; type: 'VIDEO_SET_RATE'; rate: number }
   | { __codesign: true; type: 'VIDEO_SET_LOOP'; loop: boolean }
+  | { __codesign: true; type: 'VIDEO_SET_LOOP_RANGE'; range: VideoLoopRange | null }
   | { __codesign: true; type: 'VIDEO_QUERY' };
 
 export type ExtrapolateMode = 'clamp' | 'extend' | 'identity';
@@ -76,7 +83,7 @@ export interface SpringOptions {
 }
 
 const VIDEO_SIGNAL_RE =
-  /\b(?:VIDEO_CONFIG|defineVideoConfig|useFrame|useVideoConfig|CoDesignVideo)\b|<Sequence\b[^>]*\bdurationInFrames\b/;
+  /\b(?:VIDEO_CONFIG|defineVideoConfig|useFrame|useGlobalFrame|useVideoConfig|CoDesignVideo)\b|<Sequence\b/;
 
 export function needsVideoRuntime(source: string): boolean {
   return VIDEO_SIGNAL_RE.test(source);
@@ -128,6 +135,19 @@ export function isVideoMetaMessage(data: unknown): data is VideoMetaMessage {
   return d['__codesign'] === true && d['type'] === 'VIDEO_META' && isVideoConfigMeta(d['meta']);
 }
 
+export function isVideoLoopRange(value: unknown): value is VideoLoopRange {
+  if (typeof value !== 'object' || value === null) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    typeof r['from'] === 'number' &&
+    Number.isFinite(r['from']) &&
+    r['from'] >= 0 &&
+    typeof r['to'] === 'number' &&
+    Number.isFinite(r['to']) &&
+    r['to'] >= r['from']
+  );
+}
+
 export function isVideoStateMessage(data: unknown): data is VideoStateMessage {
   if (typeof data !== 'object' || data === null) return false;
   const d = data as Record<string, unknown>;
@@ -141,7 +161,8 @@ export function isVideoStateMessage(data: unknown): data is VideoStateMessage {
     typeof d['rate'] === 'number' &&
     Number.isFinite(d['rate']) &&
     d['rate'] > 0 &&
-    typeof d['loop'] === 'boolean'
+    typeof d['loop'] === 'boolean' &&
+    (d['loopRange'] === undefined || d['loopRange'] === null || isVideoLoopRange(d['loopRange']))
   );
 }
 
@@ -322,6 +343,7 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     frame: hasInitialFrame ? Math.max(0, Math.floor(Number(initialFrameParam))) : 0,
     playing: defaultAutoplay,
     rate: 1,
+    loopRange: null,
     rafId: null,
     lastTimestamp: 0,
     accumulatedMs: 0,
@@ -335,6 +357,14 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     var n = Number(val);
     if (!Number.isFinite(n)) return fallback;
     return Math.min(max, Math.max(min, n));
+  }
+
+  function normalizeLoopRange(rawRange, durationInFrames) {
+    if (!rawRange || typeof rawRange !== 'object') return null;
+    var maxFrame = Math.max(0, (durationInFrames || state.meta.durationInFrames) - 1);
+    var from = Math.round(clampNum(rawRange.from, 0, maxFrame, 0));
+    var to = Math.round(clampNum(rawRange.to, from, maxFrame, maxFrame));
+    return { from: from, to: to };
   }
 
   function normalizeScenes(rawScenes, durationInFrames) {
@@ -416,7 +446,8 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       frame: state.frame,
       playing: state.playing,
       rate: state.rate,
-      loop: state.meta.loop
+      loop: state.meta.loop,
+      loopRange: state.loopRange
     });
     state.stageListeners.forEach(function(fn) {
       try { fn(state.meta, getSnapshot()); } catch (_e) {}
@@ -506,7 +537,14 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       state.accumulatedMs -= steps * frameDurationMs;
       var next = state.frame + steps;
       var maxFrame = Math.max(0, state.meta.durationInFrames - 1);
-      if (next > maxFrame) {
+      if (state.loopRange) {
+        var rangeFrom = state.loopRange.from;
+        var rangeTo = state.loopRange.to;
+        var span = Math.max(1, rangeTo - rangeFrom + 1);
+        if (next > rangeTo || next < rangeFrom) {
+          next = rangeFrom + (((next - rangeFrom) % span) + span) % span;
+        }
+      } else if (next > maxFrame) {
         if (state.meta.loop) {
           next = next % state.meta.durationInFrames;
         } else {
@@ -540,7 +578,8 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       frame: state.frame,
       playing: state.playing,
       rate: state.rate,
-      loop: state.meta.loop
+      loop: state.meta.loop,
+      loopRange: state.loopRange
     };
   }
 
@@ -549,6 +588,9 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     var changed = !state.configured || !metaEqual(state.meta, next);
     state.meta = next;
     state.configured = true;
+    if (state.loopRange) {
+      state.loopRange = normalizeLoopRange(state.loopRange, next.durationInFrames);
+    }
     if (state.frame >= next.durationInFrames) {
       state.frame = Math.max(0, next.durationInFrames - 1);
       notifyFrame();
@@ -568,7 +610,12 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
   function play() {
     if (headless) return;
     var maxFrame = Math.max(0, state.meta.durationInFrames - 1);
-    if (state.frame >= maxFrame && !state.meta.loop) {
+    if (state.loopRange) {
+      if (state.frame < state.loopRange.from || state.frame > state.loopRange.to) {
+        state.frame = state.loopRange.from;
+        notifyFrame();
+      }
+    } else if (state.frame >= maxFrame && !state.meta.loop) {
       state.frame = 0;
       notifyFrame();
     }
@@ -583,12 +630,27 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     emitState(true);
   }
 
+  function commitFrameSync(clamped) {
+    var applyFrame = function() {
+      state.frame = clamped;
+      notifyFrame();
+    };
+    if (ReactDOM && typeof ReactDOM.flushSync === 'function') {
+      try {
+        ReactDOM.flushSync(applyFrame);
+      } catch (_e) {
+        applyFrame();
+      }
+    } else {
+      applyFrame();
+    }
+  }
+
   function seek(targetFrame) {
     var maxFrame = Math.max(0, state.meta.durationInFrames - 1);
     var clamped = Math.round(clampNum(targetFrame, 0, maxFrame, 0));
     if (clamped !== state.frame) {
-      state.frame = clamped;
-      notifyFrame();
+      commitFrameSync(clamped);
     }
     syncWebAnimations(clamped);
     emitState(true);
@@ -605,6 +667,16 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     notifyMeta();
     emitMeta();
     emitState(true);
+  }
+
+  function setLoopRange(rawRange) {
+    state.loopRange = normalizeLoopRange(rawRange, state.meta.durationInFrames);
+    if (state.loopRange && (state.frame < state.loopRange.from || state.frame > state.loopRange.to)) {
+      commitFrameSync(state.loopRange.from);
+      syncWebAnimations(state.loopRange.from);
+    }
+    emitState(true);
+    return state.loopRange;
   }
 
   function seekAndFlush(targetFrame) {
@@ -838,6 +910,8 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       'div',
       {
         'data-codesign-sequence': (props && props.name) ? String(props.name) : undefined,
+        'data-codesign-sequence-from': String(absStart),
+        'data-codesign-sequence-duration': dur !== null ? String(dur) : undefined,
         className: props && props.className ? props.className : undefined,
         style: mergedStyle
       },
@@ -867,6 +941,9 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       case 'VIDEO_SET_LOOP':
         setLoop(d.loop);
         break;
+      case 'VIDEO_SET_LOOP_RANGE':
+        setLoopRange(d.range);
+        break;
       case 'VIDEO_QUERY':
         emitMeta();
         emitState(true);
@@ -889,6 +966,7 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     seekAndFlush: seekAndFlush,
     setRate: setRate,
     setLoop: setLoop,
+    setLoopRange: setLoopRange,
     getMeta: function() { return state.meta; },
     getState: getSnapshot,
     subscribeStage: function(fn) {

@@ -582,6 +582,7 @@ export function appendSessionComment(
     ...(input.scope !== undefined ? { scope: input.scope } : {}),
     ...(input.parentOuterHTML !== undefined ? { parentOuterHTML: input.parentOuterHTML } : {}),
     ...(input.sourcePath !== undefined ? { sourcePath: input.sourcePath } : {}),
+    ...(input.videoAnchor !== undefined ? { videoAnchor: input.videoAnchor } : {}),
   });
   appendCommentEvent(opts, input.designId, {
     schemaVersion: 1,

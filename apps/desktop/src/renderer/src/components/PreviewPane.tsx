@@ -5,7 +5,7 @@ import {
   needsVideoRuntime,
   type VideoConfigMeta,
 } from '@open-codesign/runtime';
-import type { CommentRow } from '@open-codesign/shared';
+import type { CommentRow, CommentVideoAnchor } from '@open-codesign/shared';
 import {
   type CSSProperties,
   type DragEvent,
@@ -35,7 +35,7 @@ import {
   stablePreviewSourceKey,
 } from '../preview/helpers';
 import { inferPreviewSourcePath } from '../preview/workspace-source';
-import { useCodesignStore } from '../store';
+import { sameCommentVideoTarget, useCodesignStore } from '../store';
 import type { CanvasTab } from '../store/slices/tabs';
 import { CanvasErrorBar } from './CanvasErrorBar';
 import { CanvasTabBar } from './CanvasTabBar';
@@ -45,8 +45,11 @@ import { FilesTabView, WorkspaceFilePreview } from './FilesTabView';
 import { PhoneFrame } from './PhoneFrame';
 import { PreviewToolbar } from './PreviewToolbar';
 import {
+  buildCommentVideoAnchor,
+  isCommentPinVisibleAtVideoFrame,
   nextPlaybackRate,
   type VideoPlaybackSnapshot,
+  type VideoTimelineCommentMarker,
   VideoTransportBar,
 } from './VideoTransportBar';
 
@@ -67,6 +70,7 @@ export {
   scaleRectForZoom,
   stablePreviewSourceKey,
 } from '../preview/helpers';
+export { buildCommentVideoAnchor, isCommentPinVisibleAtVideoFrame };
 
 export interface PreviewPaneProps {
   onPickStarter: (prompt: string) => void;
@@ -149,6 +153,7 @@ export function findReusablePendingCommentForSelector(input: {
   comments: CommentRow[];
   currentSnapshotId: string | null;
   selector: string;
+  videoAnchor?: CommentVideoAnchor | undefined;
 }): CommentRow | null {
   let fallback: CommentRow | null = null;
   for (let index = input.comments.length - 1; index >= 0; index--) {
@@ -157,7 +162,8 @@ export function findReusablePendingCommentForSelector(input: {
       comment?.kind === 'edit' &&
       comment.status === 'pending' &&
       comment.selector === input.selector &&
-      comment.sourcePath === undefined
+      comment.sourcePath === undefined &&
+      sameCommentVideoTarget(comment.videoAnchor, input.videoAnchor)
     ) {
       if (input.currentSnapshotId !== null && comment.snapshotId === input.currentSnapshotId) {
         return comment;
@@ -435,6 +441,14 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
   const [iframeLoadTick, setIframeLoadTick] = useState(0);
   const activeVideoWidth = activeVideoMeta?.width;
   const activeVideoHeight = activeVideoMeta?.height;
+  const latestVideoContextRef = useRef<{ meta: VideoConfigMeta | undefined; frame: number }>({
+    meta: activeVideoMeta,
+    frame: activeVideoState.frame,
+  });
+  latestVideoContextRef.current = {
+    meta: activeVideoMeta,
+    frame: activeVideoState.frame,
+  };
 
   useEffect(() => {
     if (previewZoomMode !== 'fit') return;
@@ -569,6 +583,16 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
         onSelectionCleared: () => useCodesignStore.getState().clearCanvasElement(),
         onElementSelected: (msg) => {
           if (useCodesignStore.getState().interactionMode !== 'comment') return;
+          const videoCtx = latestVideoContextRef.current;
+          const videoAnchor = videoCtx.meta
+            ? buildCommentVideoAnchor({
+                meta: videoCtx.meta,
+                frame: videoCtx.frame,
+                sequenceName: msg.sequenceName,
+                sequenceFrom: msg.sequenceFrom,
+                sequenceDurationInFrames: msg.sequenceDurationInFrames,
+              })
+            : undefined;
           selectCanvasElement({
             selector: msg.selector,
             tag: msg.tag,
@@ -579,6 +603,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
             comments,
             currentSnapshotId,
             selector: msg.selector,
+            videoAnchor,
           });
           openCommentBubble({
             selector: msg.selector,
@@ -591,6 +616,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
             ...(typeof msg.parentOuterHTML === 'string' && msg.parentOuterHTML.length > 0
               ? { parentOuterHTML: msg.parentOuterHTML }
               : {}),
+            ...(videoAnchor ? { videoAnchor } : {}),
           });
         },
         onIframeError: (msg) =>
@@ -601,11 +627,19 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
         onVideoMeta: (msg) => {
           const activeId = useCodesignStore.getState().currentDesignId;
           if (!activeId) return;
+          latestVideoContextRef.current = {
+            ...latestVideoContextRef.current,
+            meta: msg.meta,
+          };
           setVideoMetaByDesign((prev) => ({ ...prev, [activeId]: msg.meta }));
         },
         onVideoState: (msg) => {
           const activeId = useCodesignStore.getState().currentDesignId;
           if (!activeId) return;
+          latestVideoContextRef.current = {
+            ...latestVideoContextRef.current,
+            frame: msg.frame,
+          };
           setVideoStateByDesign((prev) => ({
             ...prev,
             [activeId]: {
@@ -613,6 +647,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
               playing: msg.playing,
               rate: msg.rate,
               loop: msg.loop,
+              ...(msg.loopRange !== undefined ? { loopRange: msg.loopRange } : {}),
             },
           }));
         },
@@ -664,6 +699,12 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
   useEffect(() => {
     if (activeTab?.kind === 'files' || activeTab?.kind === 'file') return;
     if (commentBubble && interactionMode === 'comment') {
+      if (activeIsVideoSource && commentBubble.videoAnchor !== undefined) {
+        postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+          type: 'VIDEO_SEEK',
+          frame: commentBubble.videoAnchor.frame,
+        });
+      }
       postPinSelectorToPreviewWindow(
         iframeRef.current?.contentWindow,
         commentBubble.selector,
@@ -672,29 +713,84 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
       return;
     }
     postClearPinToPreviewWindow(iframeRef.current?.contentWindow, pushIframeError);
-  }, [activeTab?.kind, commentBubble, interactionMode, pushIframeError]);
+  }, [activeTab?.kind, activeIsVideoSource, commentBubble, interactionMode, pushIframeError]);
 
   const showCommentUi = interactionMode === 'comment';
+  const panelCommentIndices = useMemo(() => {
+    const map = new Map<string, number>();
+    let displayIndex = 0;
+    for (const c of comments) {
+      const visibleInPanel =
+        c.kind === 'edit' && c.status === 'pending' ? c.snapshotId === currentSnapshotId : true;
+      if (visibleInPanel) {
+        displayIndex += 1;
+        map.set(c.id, displayIndex);
+      }
+    }
+    return map;
+  }, [comments, currentSnapshotId]);
+
   const snapshotComments = currentSnapshotId
     ? comments.filter((c) => c.snapshotId === currentSnapshotId && c.sourcePath === undefined)
     : [];
+  const hasLiveRectsMeasurement = Object.keys(liveRects).length > 0;
+  const visiblePinComments = activeVideoMeta
+    ? snapshotComments.filter((c) =>
+        isCommentPinVisibleAtVideoFrame({
+          comment: c,
+          currentFrame: activeVideoState.frame,
+          liveRects,
+          hasLiveRectsMeasurement,
+        }),
+      )
+    : snapshotComments;
+  const videoCommentMarkers: VideoTimelineCommentMarker[] = useMemo(() => {
+    if (!activeVideoMeta) return [];
+    return snapshotComments
+      .filter((c) => c.videoAnchor !== undefined)
+      .map((c, idx) => ({
+        id: c.id,
+        index: panelCommentIndices.get(c.id) ?? idx + 1,
+        frame: c.videoAnchor?.frame ?? 0,
+        text: c.text,
+        tag: c.tag,
+        sceneName: c.videoAnchor?.sceneName,
+        kind: c.kind,
+        status: c.status,
+      }));
+  }, [activeVideoMeta, snapshotComments, panelCommentIndices]);
+
+  const openSavedCommentOnStage = useCallback(
+    (c: CommentRow) => {
+      const live = liveRects[c.selector] ?? c.rect;
+      selectCanvasElement({
+        selector: c.selector,
+        tag: c.tag,
+        outerHTML: c.outerHTML,
+        rect: live,
+      });
+      openCommentBubble({
+        selector: c.selector,
+        tag: c.tag,
+        outerHTML: c.outerHTML,
+        rect: live,
+        ...(c.sourcePath ? { sourcePath: c.sourcePath } : {}),
+        ...(c.parentOuterHTML ? { parentOuterHTML: c.parentOuterHTML } : {}),
+        ...(c.videoAnchor ? { videoAnchor: c.videoAnchor } : {}),
+        existingCommentId: c.id,
+        initialText: c.text,
+      });
+    },
+    [liveRects, openCommentBubble, selectCanvasElement],
+  );
+
   const pinOverlay = (
     <PinOverlay
-      comments={snapshotComments}
+      comments={visiblePinComments}
       zoom={100}
       liveRects={liveRects}
-      onPinClick={(c) => {
-        const live = liveRects[c.selector] ?? c.rect;
-        openCommentBubble({
-          selector: c.selector,
-          tag: c.tag,
-          outerHTML: c.outerHTML,
-          rect: live,
-          ...(c.sourcePath ? { sourcePath: c.sourcePath } : {}),
-          existingCommentId: c.id,
-          initialText: c.text,
-        });
-      }}
+      displayIndices={panelCommentIndices}
+      onPinClick={openSavedCommentOnStage}
     />
   );
 
@@ -837,6 +933,9 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
           <VideoTransportBar
             meta={activeVideoMeta}
             state={activeVideoState}
+            commentMarkers={videoCommentMarkers}
+            activeCommentId={commentBubble?.existingCommentId ?? null}
+            keyboardShortcutsEnabled={view === 'workspace' && commentBubble === null}
             onTogglePlay={() => {
               postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                 type: activeVideoState.playing ? 'VIDEO_PAUSE' : 'VIDEO_PLAY',
@@ -860,6 +959,22 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
                 loop: !activeVideoState.loop,
               });
             }}
+            onSetLoopRange={(range) => {
+              postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                type: 'VIDEO_SET_LOOP_RANGE',
+                range,
+              });
+            }}
+            onSelectCommentMarker={(commentId, frame) => {
+              postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                type: 'VIDEO_SEEK',
+                frame,
+              });
+              const target = snapshotComments.find((c) => c.id === commentId);
+              if (target) {
+                openSavedCommentOnStage(target);
+              }
+            }}
             onExportHtml={() => {
               void exportActive('html');
             }}
@@ -871,12 +986,16 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
               const bubbleFrame =
                 iframeRef.current ?? canvasHostRef.current?.querySelector('iframe') ?? null;
               const existingId = commentBubble.existingCommentId;
-              // Keying by comment id (when editing) rather than selector alone
-              // means two comments on the same element each get their own draft
-              // state and don't stomp each other on reopen.
+              // Keying by comment id (when editing) or frame-qualified anchor
+              // means two comments on the same element across different frames
+              // each get their own draft state and don't stomp each other.
+              const frameKeySuffix =
+                commentBubble.videoAnchor !== undefined
+                  ? `:f${commentBubble.videoAnchor.frame}`
+                  : '';
               const bubbleKey = existingId
                 ? `edit:${existingId}`
-                : `new:${currentDesignId}:${commentBubble.sourcePath ?? ''}:${commentBubble.selector}`;
+                : `new:${currentDesignId}:${commentBubble.sourcePath ?? ''}:${commentBubble.selector}${frameKeySuffix}`;
               // Draft precedence: prior unsent draft for this anchor > DB text
               // on a reopened chip > empty. This preserves mid-typing context
               // when the user clicks another chip and comes back.
@@ -906,6 +1025,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
                     ? { parentOuterHTML: commentBubble.parentOuterHTML }
                     : {}),
                   ...(commentBubble.sourcePath ? { sourcePath: commentBubble.sourcePath } : {}),
+                  ...(commentBubble.videoAnchor ? { videoAnchor: commentBubble.videoAnchor } : {}),
                 });
                 const current = useCodesignStore.getState();
                 if (
@@ -926,6 +1046,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
                   outerHTML={commentBubble.outerHTML}
                   rect={liveForBubble ?? commentBubble.rect}
                   {...(initialText !== undefined ? { initialText } : {})}
+                  {...(commentBubble.videoAnchor ? { videoAnchor: commentBubble.videoAnchor } : {})}
                   onDraftChange={(text) => {
                     if (text.length === 0) bubbleDraftsRef.current.delete(bubbleKey);
                     else bubbleDraftsRef.current.set(bubbleKey, text);
