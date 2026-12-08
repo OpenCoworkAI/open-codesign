@@ -59,6 +59,23 @@ function endpoint(provider: SupportedOnboardingProvider, baseUrl?: string): Prov
         headers: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
       };
     }
+    case 'iteracompute': {
+      // GET /v1/models is public (returns 200 without auth), so validate with a minimal chat request.
+      const root = normalizeValidateBaseUrl(baseUrl ?? BUILTIN_PROVIDERS.iteracompute.baseUrl);
+      return {
+        url: `${root}/v1/chat/completions`,
+        method: 'POST',
+        headers: (apiKey) => ({
+          authorization: `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+        }),
+        body: JSON.stringify({
+          model: BUILTIN_PROVIDERS.iteracompute.defaultModel,
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 128,
+        }),
+      };
+    }
     case 'llmtr': {
       // GET /v1/models answers 200 for any key, so validation is a one-token chat.
       const root = normalizeValidateBaseUrl(baseUrl ?? BUILTIN_PROVIDERS.llmtr.baseUrl);
@@ -123,7 +140,7 @@ export async function pingProvider(
 ): Promise<ValidateResult> {
   if (!isSupportedOnboardingProvider(provider)) {
     throw new CodesignError(
-      `Provider "${provider}" is not supported by the first-run provider shortcut. Supported: anthropic, openai, atlascloud, llmtr, openrouter, ollama. Add custom providers in Settings, or use ChatGPT subscription sign-in for chatgpt-codex.`,
+      `Provider "${provider}" is not supported by the first-run provider shortcut. Supported: anthropic, openai, atlascloud, iteracompute, llmtr, openrouter, ollama. Add custom providers in Settings, or use ChatGPT subscription sign-in for chatgpt-codex.`,
       ERROR_CODES.PROVIDER_NOT_SUPPORTED,
     );
   }

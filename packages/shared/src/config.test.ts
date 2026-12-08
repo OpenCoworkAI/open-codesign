@@ -15,27 +15,25 @@ import {
 } from './config';
 
 describe('config v3 schema', () => {
-  it.each([
-    true,
-    false,
-    undefined,
-  ])('preserves optional image response preferences (%s)', (requestBase64) => {
-    const settings = ImageGenerationSettingsSchema.parse({
-      schemaVersion: 1,
-      ...(requestBase64 === undefined ? {} : { requestBase64 }),
-    });
-    expect(settings.requestBase64).toBe(requestBase64);
-  });
+  it.each([true, false, undefined])(
+    'preserves optional image response preferences (%s)',
+    (requestBase64) => {
+      const settings = ImageGenerationSettingsSchema.parse({
+        schemaVersion: 1,
+        ...(requestBase64 === undefined ? {} : { requestBase64 }),
+      });
+      expect(settings.requestBase64).toBe(requestBase64);
+    },
+  );
 
-  it.each([
-    'true',
-    1,
-    null,
-  ])('rejects malformed image response preferences (%s)', (requestBase64) => {
-    expect(() =>
-      ImageGenerationSettingsSchema.parse({ schemaVersion: 1, requestBase64 }),
-    ).toThrow();
-  });
+  it.each(['true', 1, null])(
+    'rejects malformed image response preferences (%s)',
+    (requestBase64) => {
+      expect(() =>
+        ImageGenerationSettingsSchema.parse({ schemaVersion: 1, requestBase64 }),
+      ).toThrow();
+    },
+  );
   it('parses a minimal v3 config', () => {
     const raw = {
       version: 3,
@@ -152,6 +150,30 @@ describe('config v3 schema', () => {
       defaultPrimary: 'qwen/qwen3.5-flash',
     });
     expect(PROVIDER_SHORTLIST.atlascloud.primary).toContain('deepseek-ai/deepseek-v4-pro');
+  });
+
+  it('includes IteraCompute as an OpenAI-compatible builtin provider', () => {
+    expect(SUPPORTED_ONBOARDING_PROVIDERS).toContain('iteracompute');
+    expect(BUILTIN_PROVIDERS.iteracompute).toMatchObject({
+      id: 'iteracompute',
+      name: 'IteraCompute',
+      wire: 'openai-chat',
+      baseUrl: 'https://api.iteracompute.com/v1',
+      envKey: 'ITERACOMPUTE_API_KEY',
+      defaultModel: 'deepseek/deepseek-v4.1-flash',
+      capabilities: {
+        supportsKeyless: false,
+        supportsModelsEndpoint: true,
+        modelDiscoveryMode: 'models',
+      },
+    });
+    expect(PROVIDER_SHORTLIST.iteracompute).toMatchObject({
+      provider: 'iteracompute',
+      label: 'IteraCompute',
+      keyHelpUrl: 'https://iteracompute.com/api-keys',
+      defaultPrimary: 'deepseek/deepseek-v4.1-flash',
+    });
+    expect(PROVIDER_SHORTLIST.iteracompute.primary).toContain('anthropic/claude-sonnet-5-5');
   });
 
   it('includes LLMTR as an OpenAI-compatible builtin provider', () => {

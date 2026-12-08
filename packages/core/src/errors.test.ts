@@ -44,6 +44,11 @@ describe('rewriteUpstreamMessage', () => {
     expect(result.message).toContain('llmtr.com/docs/en/api-keys/');
   });
 
+  it('includes IteraCompute API key help URL on auth failures', () => {
+    const result = rewriteUpstreamMessage(LEAKED, 'iteracompute', 401);
+    expect(result.message).toContain('iteracompute.com/api-keys');
+  });
+
   it('rewrites to deepseek URL even though it is not in the typed enum', () => {
     const result = rewriteUpstreamMessage(LEAKED, 'deepseek', 401);
     expect(result.message).toContain('platform.deepseek.com/api_keys');

@@ -32,6 +32,13 @@ export const PROXY_PRESETS = [
     notes: 'OpenAI compatible relay',
   },
   {
+    id: 'iteracompute',
+    label: 'IteraCompute',
+    provider: 'openai',
+    baseUrl: 'https://api.iteracompute.com/v1',
+    notes: 'Multi-model gateway',
+  },
+  {
     id: 'openrouter',
     label: 'OpenRouter',
     provider: 'openai',

@@ -8,6 +8,7 @@ const ProviderIdEnum = z.enum([
   'openai',
   'atlascloud',
   'llmtr',
+  'iteracompute',
   'google',
   'openrouter',
   'groq',
@@ -24,6 +25,7 @@ export const SUPPORTED_ONBOARDING_PROVIDERS = [
   'openai',
   'atlascloud',
   'llmtr',
+  'iteracompute',
   'openrouter',
   'ollama',
 ] as const;
@@ -369,6 +371,22 @@ export const BUILTIN_PROVIDERS: Readonly<Record<SupportedOnboardingProvider, Pro
       modelDiscoveryMode: 'models',
     },
   },
+  iteracompute: {
+    id: 'iteracompute',
+    name: 'IteraCompute',
+    builtin: true,
+    wire: 'openai-chat',
+    baseUrl: 'https://api.iteracompute.com/v1',
+    envKey: 'ITERACOMPUTE_API_KEY',
+    defaultModel: 'deepseek/deepseek-v4.1-flash',
+    capabilities: {
+      supportsKeyless: false,
+      supportsModelsEndpoint: true,
+      supportsReasoning: false,
+      requiresClaudeCodeIdentity: false,
+      modelDiscoveryMode: 'models',
+    },
+  },
   llmtr: {
     id: 'llmtr',
     name: 'LLMTR',
@@ -649,6 +667,13 @@ export const PROVIDER_SHORTLIST: Record<SupportedOnboardingProvider, ProviderSho
     keyHelpUrl: 'https://atlascloud.ai/',
     primary: ['qwen/qwen3.5-flash', 'deepseek-ai/deepseek-v4-pro'],
     defaultPrimary: 'qwen/qwen3.5-flash',
+  },
+  iteracompute: {
+    provider: 'iteracompute',
+    label: 'IteraCompute',
+    keyHelpUrl: 'https://iteracompute.com/api-keys',
+    primary: ['deepseek/deepseek-v4.1-flash', 'anthropic/claude-sonnet-5-5', 'openai/gpt-6.1-sol'],
+    defaultPrimary: 'deepseek/deepseek-v4.1-flash',
   },
   llmtr: {
     provider: 'llmtr',

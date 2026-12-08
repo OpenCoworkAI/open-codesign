@@ -123,6 +123,7 @@ const LISTING_CAPABLE_OFFICIAL_HOSTS: ReadonlySet<string> = new Set([
   'api.deepseek.com',
   'api.fireworks.ai',
   'api.groq.com',
+  'api.iteracompute.com',
   'api.mistral.ai',
   'api.openai.com',
   'api.together.xyz',
