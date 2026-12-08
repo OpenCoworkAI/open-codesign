@@ -15,7 +15,10 @@ export function modelRef(provider: string, modelId: string): ModelRef {
 
 export function normalizeReferenceUrl(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+  if (!trimmed) return undefined;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  return `https://${trimmed}`;
 }
 
 export function uniqueFiles(files: LocalInputFile[]): LocalInputFile[] {
