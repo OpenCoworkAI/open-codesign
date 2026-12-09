@@ -1053,7 +1053,8 @@
       "langEn": "English",
       "langZhCN": "中文 (简体)",
       "langPtBR": "Português (BR)",
-      "langEs": "Español"
+      "langEs": "Español",
+      "langArEG": "العربية"
     },
     "language": {
       "label": "Language",

@@ -15,12 +15,13 @@
 import i18next from 'i18next';
 import { useCallback } from 'react';
 import { initReactI18next, useTranslation } from 'react-i18next';
+import arEG from './locales/ar-EG.json';
 import en from './locales/en.json';
 import es from './locales/es.json';
 import ptBR from './locales/pt-BR.json';
 import zhCN from './locales/zh-CN.json';
 
-export const availableLocales = ['en', 'es', 'pt-BR', 'zh-CN'] as const;
+export const availableLocales = ['en', 'es', 'pt-BR', 'zh-CN', 'ar-EG'] as const;
 export type Locale = (typeof availableLocales)[number];
 
 const DEFAULT_LOCALE: Locale = 'en';
@@ -30,6 +31,7 @@ const resources = {
   es: { translation: es },
   'pt-BR': { translation: ptBR },
   'zh-CN': { translation: zhCN },
+  'ar-EG': { translation: arEG },
 } as const;
 
 export function isSupportedLocale(value: string | undefined | null): value is Locale {
@@ -51,6 +53,9 @@ export function normalizeLocale(value: string | undefined | null): Locale {
     return 'es';
   }
   if (lower.startsWith('en')) return 'en';
+  if (lower === 'ar' || lower.startsWith('ar-') || lower.startsWith('ar_')) {
+    return 'ar-EG';
+  }
   console.warn(
     `[i18n] unsupported locale "${value}", falling back to "${DEFAULT_LOCALE}". ` +
       `Supported: ${availableLocales.join(', ')}`,

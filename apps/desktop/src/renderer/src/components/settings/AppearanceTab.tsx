@@ -119,6 +119,7 @@ export function AppearanceTab() {
               { value: 'es', label: t('settings.appearance.langEs') },
               { value: 'pt-BR', label: t('settings.appearance.langPtBR') },
               { value: 'zh-CN', label: t('settings.appearance.langZhCN') },
+              { value: 'ar-EG', label: t('settings.appearance.langArEG') },
             ]}
           />
         </Row>
