@@ -86,7 +86,10 @@ export function registerLocaleIpc(): void {
       lower === 'pt_br' ||
       lower === 'es' ||
       lower.startsWith('es-') ||
-      lower === 'es_';
+      lower === 'es_' ||
+      lower === 'ar' ||
+      lower.startsWith('ar-') ||
+      lower.startsWith('ar_');
     if (!recognized) {
       throw new Error(
         `locale:set received unsupported locale "${raw}"; expected one of: ${availableLocales.join(', ')}`,

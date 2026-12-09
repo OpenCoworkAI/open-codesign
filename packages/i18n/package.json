@@ -10,7 +10,8 @@
     "./locales/en": "./src/locales/en.json",
     "./locales/es": "./src/locales/es.json",
     "./locales/pt-BR": "./src/locales/pt-BR.json",
-    "./locales/zh-CN": "./src/locales/zh-CN.json"
+    "./locales/zh-CN": "./src/locales/zh-CN.json",
+    "./locales/ar-EG": "./src/locales/ar-EG.json"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

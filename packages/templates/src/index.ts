@@ -37,6 +37,8 @@ const REGISTRY: Record<Locale, DemoTemplate[]> = {
   es: esDemos,
   'pt-BR': ptBRDemos,
   'zh-CN': zhCNDemos,
+  // Demo prompts are not translated yet; Arabic UI uses the English set.
+  'ar-EG': enDemos,
 };
 
 export function getDemos(locale: string | undefined): DemoTemplate[] {
