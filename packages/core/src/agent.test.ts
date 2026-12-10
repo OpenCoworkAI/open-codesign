@@ -865,6 +865,10 @@ describe('generateViaAgent()', () => {
 
     expect(result.artifacts).toHaveLength(1);
     expect(agentCalls).toHaveLength(2);
+    expect(agentCalls[0]?.options.initialState?.model?.headers).toEqual({
+      'HTTP-Referer': 'https://github.com/OpenCoworkAI/open-codesign',
+      'X-Title': 'Open CoDesign',
+    });
     expect(agentCalls[1]?.options.initialState?.thinkingLevel).toBe('off');
     expect(agentCalls[1]?.continues).toBe(1);
     expect(agentCalls[1]?.prompts).toHaveLength(0);
