@@ -41,6 +41,7 @@ import {
   createNativeSearchStream,
   expandThinkingLevelMap,
   inferReasoning,
+  isOpenRouterTarget,
   isProviderAbortedTransportError,
   isTransportLevelError,
   looksLikeClaudeOAuthToken,
@@ -48,6 +49,7 @@ import {
   normalizeGeminiModelId,
   shouldForceClaudeCodeIdentity,
   withBackoff,
+  withOpenRouterAttribution,
 } from '@open-codesign/providers';
 import type { ResearchHost } from '@open-codesign/shared';
 import {
@@ -353,6 +355,9 @@ function buildPiModel(
     (apiKey === undefined || !looksLikeClaudeOAuthToken(apiKey))
   ) {
     out.headers = { ...claudeCodeIdentityHeaders(), ...(out.headers ?? {}) };
+  }
+  if (isOpenRouterTarget(model.provider, canonicalBase)) {
+    out.headers = withOpenRouterAttribution(model.provider, canonicalBase, out.headers);
   }
   return out;
 }

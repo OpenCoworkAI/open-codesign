@@ -224,6 +224,42 @@ describe('complete', () => {
     expect(result.content).toBe('ok');
   });
 
+  it('injects OpenRouter attribution headers in complete() and preserves caller overrides', async () => {
+    getModelMock.mockReturnValue(undefined);
+    let seenHeaders: Record<string, string> | undefined;
+    completeSimpleMock.mockImplementationOnce(async (_model, _context, opts) => {
+      seenHeaders = opts.headers;
+      return {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'ok' }],
+        api: 'openai-completions',
+        provider: 'openrouter',
+        model: 'xiaomi/mimo-v2-flash:free',
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'stop',
+        timestamp: Date.now(),
+      };
+    });
+
+    await complete(
+      { provider: 'openrouter', modelId: 'xiaomi/mimo-v2-flash:free' },
+      [{ role: 'user', content: 'hi' }],
+      { apiKey: 'sk-or-test', httpHeaders: { 'x-title': 'Custom App' } },
+    );
+
+    expect(seenHeaders).toEqual({
+      'HTTP-Referer': 'https://github.com/OpenCoworkAI/open-codesign',
+      'x-title': 'Custom App',
+    });
+  });
+
   it('throws PROVIDER_MODEL_UNKNOWN for non-openrouter providers when registry misses', async () => {
     getModelMock.mockReturnValue(undefined);
 
