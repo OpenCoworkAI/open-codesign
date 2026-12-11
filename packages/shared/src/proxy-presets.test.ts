@@ -35,6 +35,7 @@ describe('PROXY_PRESETS', () => {
     expect(ids).toContain('openrouter');
     expect(ids).toContain('requesty');
     expect(ids).toContain('opper');
+    expect(ids).toContain('impact-relay');
     expect(ids).toContain('siliconflow');
     expect(ids).toContain('one-api');
     expect(ids).toContain('litellm');
@@ -50,6 +51,12 @@ describe('PROXY_PRESETS', () => {
   it('official-openai uses the correct baseUrl', () => {
     const preset = PROXY_PRESETS.find((p) => p.id === 'official-openai');
     expect(preset?.baseUrl).toBe('https://api.openai.com/v1');
+  });
+
+  it('Impact Relay preset uses the OpenAI wire with a /v1 baseUrl', () => {
+    const preset = PROXY_PRESETS.find((p) => p.id === 'impact-relay');
+    expect(preset?.provider).toBe('openai');
+    expect(preset?.baseUrl).toBe('https://api.impact-relay.com/v1');
   });
 
   it('LiteLLM preset targets the default local proxy over the OpenAI wire', () => {
