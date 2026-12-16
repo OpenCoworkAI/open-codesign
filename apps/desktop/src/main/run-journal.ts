@@ -318,7 +318,10 @@ export class RunJournal {
     run.seq = event.seq;
     run.bytes += bytes.length;
     run.settled = event.type === 'run_settled';
-    if (event.type === 'run_settled') {
+    if (event.type === 'turn_end' && event.usage !== undefined) {
+      const usage = usageFromResponse(event.usage);
+      if (usage) run.usage = usage;
+    } else if (event.type === 'run_settled') {
       const usage = usageFromResponse(event.response);
       if (usage) run.usage = usage;
     }
@@ -363,7 +366,10 @@ export class RunJournal {
             const event = validateEvent(record, run, run.seq + 1);
             run.seq = event.seq;
             run.settled = event.type === 'run_settled';
-            if (event.type === 'run_settled') {
+            if (event.type === 'turn_end' && event.usage !== undefined) {
+              const usage = usageFromResponse(event.usage);
+              if (usage) run.usage = usage;
+            } else if (event.type === 'run_settled') {
               const usage = usageFromResponse(event.response);
               if (usage) run.usage = usage;
             }

@@ -134,6 +134,9 @@ export function useAgentStream(): void {
 
     const handleTurnEnd = (event: AgentStreamEvent) => {
       markGenerationRunning(event.designId, event.generationId, 'thinking');
+      if (event.usage) {
+        useCodesignStore.setState({ lastUsage: event.usage });
+      }
       const current = inFlight.current.get(event.generationId);
       // TODO: replace with rendererLogger once renderer-logger lands
       console.debug('[agent] turn_end', {

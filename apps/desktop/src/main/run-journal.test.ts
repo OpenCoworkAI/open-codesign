@@ -347,4 +347,34 @@ describe('RunJournal', () => {
       { designId: 'design-a', startedAt: 10, inputTokens: 12, outputTokens: 8, costUsd: 0.03 },
     ]);
   });
+
+  it('tracks cumulative turn_end usage in flight and preserves it if the run fails or cancels', async () => {
+    const journal = new RunJournal(directory);
+    await start(journal, 'run-cancel', 'design-a', 20);
+    await journal.append(
+      event('run-cancel', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: { inputTokens: 1000, outputTokens: 250, costUsd: 0.01 },
+      }),
+    );
+    await journal.append(
+      event('run-cancel', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: { inputTokens: 2500, outputTokens: 600, costUsd: 0.025 },
+      }),
+    );
+    await expect(journal.usageRecords()).resolves.toEqual([
+      { designId: 'design-a', startedAt: 20, inputTokens: 2500, outputTokens: 600, costUsd: 0.025 },
+    ]);
+
+    await journal.append(
+      event('run-cancel', 'design-a', { type: 'run_settled', outcome: 'cancelled' }),
+    );
+    const reopened = new RunJournal(directory);
+    await expect(reopened.usageRecords()).resolves.toEqual([
+      { designId: 'design-a', startedAt: 20, inputTokens: 2500, outputTokens: 600, costUsd: 0.025 },
+    ]);
+  });
 });
