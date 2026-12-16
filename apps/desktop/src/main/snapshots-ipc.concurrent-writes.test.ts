@@ -490,4 +490,56 @@ describe('coordinated workspace publication', () => {
       name: 'AbortError',
     });
   });
+
+  it('serializes parallel same-file strReplace calls without self-inflicted IPC_CONFLICT', async () => {
+    const { db, first } = await setup(false);
+    const initial = 'const title = "Old Title";\nconst color = "#000000";\n';
+    await writeFile(path.join(root, 'App.jsx'), initial, 'utf8');
+    const logger = { error: vi.fn() };
+    const { fs } = createRuntimeTextEditorFs({
+      db,
+      designId: first.id,
+      generationId: 'parallel-edits',
+      previousSource: null,
+      initialFiles: [{ file: 'App.jsx', contents: initial }],
+      sendEvent: vi.fn(),
+      logger,
+    });
+
+    await Promise.all([
+      fs.strReplace('App.jsx', 'Old Title', 'New Title'),
+      fs.strReplace('App.jsx', '#000000', '#163a5f'),
+    ]);
+
+    const expected = 'const title = "New Title";\nconst color = "#163a5f";\n';
+    expect(fs.view('App.jsx')?.content).toBe(expected);
+    expect(await readFile(path.join(root, 'App.jsx'), 'utf8')).toBe(expected);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('serializes parallel strReplace and insert on the same file cleanly', async () => {
+    const { db, first } = await setup(false);
+    const initial = 'line1\nline2';
+    await writeFile(path.join(root, 'App.jsx'), initial, 'utf8');
+    const logger = { error: vi.fn() };
+    const { fs } = createRuntimeTextEditorFs({
+      db,
+      designId: first.id,
+      generationId: 'parallel-replace-insert',
+      previousSource: null,
+      initialFiles: [{ file: 'App.jsx', contents: initial }],
+      sendEvent: vi.fn(),
+      logger,
+    });
+
+    await Promise.all([
+      fs.strReplace('App.jsx', 'line1', 'LINE_ONE'),
+      fs.insert('App.jsx', 2, 'line3'),
+    ]);
+
+    const expected = 'LINE_ONE\nline2\nline3';
+    expect(fs.view('App.jsx')?.content).toBe(expected);
+    expect(await readFile(path.join(root, 'App.jsx'), 'utf8')).toBe(expected);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
 });

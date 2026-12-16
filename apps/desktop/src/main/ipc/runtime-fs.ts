@@ -279,46 +279,69 @@ export function createRuntimeTextEditorFs({
     return { path: normalizedPath, content };
   }
 
+  const mutationQueues = new Map<string, Promise<void>>();
+
+  function withFileMutation<T>(filePath: string, operation: () => Promise<T>): Promise<T> {
+    const key = normalizeDesignFilePath(filePath);
+    const previous = mutationQueues.get(key) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    mutationQueues.set(key, tail);
+    void tail.finally(() => {
+      if (mutationQueues.get(key) === tail) mutationQueues.delete(key);
+    });
+    return result;
+  }
+
   const fs = {
     view(path: string) {
       const content = fsMap.get(path);
       if (content === undefined) return null;
       return { content, numLines: content.split('\n').length };
     },
-    async create(path: string, content: string) {
-      const persisted = await persistMutation(path, content);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+    create(path: string, content: string) {
+      return withFileMutation(path, async () => {
+        const persisted = await persistMutation(path, content);
+        fsMap.set(path, persisted);
+        emitFsUpdated(path, persisted);
+        emitSourceIfAssetChanged(path);
+        return { path };
+      });
     },
-    async strReplace(path: string, oldStr: string, newStr: string) {
-      const current = fsMap.get(path);
-      if (current === undefined) throw new Error(`File not found: ${path}`);
-      const idx = current.indexOf(oldStr);
-      if (idx === -1) throw new Error(`old_str not found in ${path}`);
-      if (current.indexOf(oldStr, idx + oldStr.length) !== -1) {
-        throw new Error(`old_str is ambiguous in ${path}; provide more context`);
-      }
-      const next = current.slice(0, idx) + newStr + current.slice(idx + oldStr.length);
-      const persisted = await persistMutation(path, next, current);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+    strReplace(path: string, oldStr: string, newStr: string) {
+      return withFileMutation(path, async () => {
+        const current = fsMap.get(path);
+        if (current === undefined) throw new Error(`File not found: ${path}`);
+        const idx = current.indexOf(oldStr);
+        if (idx === -1) throw new Error(`old_str not found in ${path}`);
+        if (current.indexOf(oldStr, idx + oldStr.length) !== -1) {
+          throw new Error(`old_str is ambiguous in ${path}; provide more context`);
+        }
+        const next = current.slice(0, idx) + newStr + current.slice(idx + oldStr.length);
+        const persisted = await persistMutation(path, next, current);
+        fsMap.set(path, persisted);
+        emitFsUpdated(path, persisted);
+        emitSourceIfAssetChanged(path);
+        return { path };
+      });
     },
-    async insert(path: string, line: number, text: string) {
-      const current = fsMap.get(path);
-      if (current === undefined) throw new Error(`File not found: ${path}`);
-      const lines = current.split('\n');
-      const clamped = Math.max(0, Math.min(line, lines.length));
-      lines.splice(clamped, 0, text);
-      const next = lines.join('\n');
-      const persisted = await persistMutation(path, next, current);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+    insert(path: string, line: number, text: string) {
+      return withFileMutation(path, async () => {
+        const current = fsMap.get(path);
+        if (current === undefined) throw new Error(`File not found: ${path}`);
+        const lines = current.split('\n');
+        const clamped = Math.max(0, Math.min(line, lines.length));
+        lines.splice(clamped, 0, text);
+        const next = lines.join('\n');
+        const persisted = await persistMutation(path, next, current);
+        fsMap.set(path, persisted);
+        emitFsUpdated(path, persisted);
+        emitSourceIfAssetChanged(path);
+        return { path };
+      });
     },
     listDir(dir: string) {
       const prefix = dir.length === 0 || dir === '.' ? '' : `${dir.replace(/\/+$/, '')}/`;
