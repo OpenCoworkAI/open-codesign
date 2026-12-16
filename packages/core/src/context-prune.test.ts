@@ -232,4 +232,50 @@ describe('buildTransformContext — size-based block compaction with recent-turn
       }),
     );
   });
+
+  it('drops aged-out toolResult base64 image blocks while keeping recent preview images intact', async () => {
+    const log = mockLogger();
+    const transform = buildTransformContext(log);
+    const bigImage = 'A'.repeat(30_000);
+    const recentImage = 'B'.repeat(30_000);
+    const imageResult = (id: string, data: string): AgentMessage =>
+      ({
+        role: 'toolResult',
+        toolCallId: id,
+        content: [
+          { type: 'text', text: 'preview ok' },
+          { type: 'image', mimeType: 'image/png', data },
+        ],
+      }) as unknown as AgentMessage;
+
+    const messages: AgentMessage[] = [
+      userMsg('build'),
+      assistantWithToolCall('p1', 'old'),
+      imageResult('p1', bigImage),
+      assistantWithToolCall('p2', 'mid'),
+      toolResult('p2', 'ok'),
+      assistantWithToolCall('p3', 'latest'),
+      imageResult('p3', recentImage),
+    ];
+
+    const out = await transform(messages);
+    const oldContent = (
+      out[2] as { content: Array<{ type: string; text?: string; data?: string }> }
+    ).content;
+    expect(oldContent[1]?.type).toBe('text');
+    expect(oldContent[1]?.text).toContain('prior tool image dropped');
+    expect(oldContent[1]?.text).toContain('30000B');
+
+    const latestContent = (
+      out[6] as { content: Array<{ type: string; text?: string; data?: string }> }
+    ).content;
+    expect(latestContent[1]?.type).toBe('image');
+    expect(latestContent[1]?.data).toBe(recentImage);
+    expect(log.info).toHaveBeenCalledWith(
+      '[context-prune] step=caps',
+      expect.objectContaining({
+        reason: expect.stringContaining('tool_result_image'),
+      }),
+    );
+  });
 });

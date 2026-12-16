@@ -20,6 +20,8 @@ import { Value } from '@sinclair/typebox/value';
 const Selector = Type.String({ minLength: 1, maxLength: 256 });
 const BoundedText = Type.String({ maxLength: 2000 });
 export const MAX_PREVIEW_STEPS = 16;
+export const DEFAULT_PREVIEW_WARN_CALLS = 6;
+export const DEFAULT_PREVIEW_MAX_CALLS = 10;
 const STEP_BUDGET_GUIDANCE =
   `HARD LIMIT: ${MAX_PREVIEW_STEPS} steps per call, counting every action AND assertion. ` +
   'Count before calling. Check one short journey from the initial screen, including setup and outcome assertions. ' +
@@ -244,9 +246,12 @@ export type RunPreviewFn = (opts: RunPreviewOptions) => Promise<PreviewResult>;
 
 export function makePreviewTool(
   runPreview: RunPreviewFn,
-  opts: { vision?: boolean } = {},
+  opts: { vision?: boolean; maxCalls?: number; warnAtCalls?: number } = {},
 ): AgentTool<typeof PreviewInput, PreviewResult> {
   const defaultVision = opts.vision ?? false;
+  const maxCalls = opts.maxCalls ?? DEFAULT_PREVIEW_MAX_CALLS;
+  const warnAtCalls = opts.warnAtCalls ?? DEFAULT_PREVIEW_WARN_CALLS;
+  let callCount = 0;
   return {
     name: 'preview',
     label: 'Preview — render and inspect',
@@ -270,6 +275,25 @@ export function makePreviewTool(
       const vision = params.vision ?? defaultVision;
       try {
         validatePreviewInput(params);
+        if (callCount >= maxCalls) {
+          const budgetResult: PreviewResult = {
+            ok: false,
+            reason: `preview call budget reached (${callCount}/${maxCalls})`,
+            consoleErrors: [],
+            assetErrors: [],
+            metrics: { nodes: 0, width: 0, height: 0, loadMs: 0 },
+          };
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Preview call budget reached (${callCount}/${maxCalls}). Stop making incremental visual micro-tweaks and call done() now to finalize and deliver the design.`,
+              },
+            ],
+            details: budgetResult,
+          };
+        }
+        callCount += 1;
         const raw = await runPreview({ ...params, vision, ...(signal ? { signal } : {}) });
         const result = trimPreviewResult(raw);
         const layoutCount = result.layoutIssues?.length ?? 0;
@@ -277,9 +301,14 @@ export function makePreviewTool(
           layoutCount > 0
             ? `, ${layoutCount} layout ${layoutCount === 1 ? 'issue' : 'issues'}`
             : '';
-        const summary = result.ok
+        const baseSummary = result.ok
           ? `preview ok: ${result.metrics.nodes} nodes, ${result.consoleErrors.length} console errors, ${result.assetErrors.length} asset errors${layout}`
           : `preview failed${result.reason ? `: ${result.reason}` : ''} (${result.consoleErrors.length} console errors, ${result.assetErrors.length} asset errors)`;
+        const budgetNote =
+          callCount >= warnAtCalls
+            ? ` [Preview budget: ${callCount}/${maxCalls} — if no blocking errors remain, stop polishing and call done() soon.]`
+            : '';
+        const summary = `${baseSummary}${budgetNote}`;
         return {
           content: previewContent(summary, result),
           details: result,
