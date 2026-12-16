@@ -436,4 +436,32 @@ describe('makePreviewTool', () => {
     await makePreviewTool(runPreview).execute('call', input);
     expect(runPreview).toHaveBeenCalledWith({ ...input, vision: false });
   });
+
+  it('adds a convergence hint at warnAtCalls and caps further preview calls at maxCalls', async () => {
+    const runPreview = vi.fn().mockResolvedValue(cannedResult());
+    const tool = makePreviewTool(runPreview, { warnAtCalls: 2, maxCalls: 3 });
+
+    const r1 = await tool.execute('c1', { path: 'App.jsx' });
+    expect(r1.content[0]).toMatchObject({
+      type: 'text',
+      text: expect.not.stringContaining('Preview budget'),
+    });
+
+    const r2 = await tool.execute('c2', { path: 'App.jsx' });
+    expect(r2.content[0]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('Preview budget: 2/3'),
+    });
+
+    await tool.execute('c3', { path: 'App.jsx' });
+    expect(runPreview).toHaveBeenCalledTimes(3);
+
+    const r4 = await tool.execute('c4', { path: 'App.jsx' });
+    expect(runPreview).toHaveBeenCalledTimes(3);
+    expect(r4.details.ok).toBe(false);
+    expect(r4.content[0]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('Preview call budget reached (3/3)'),
+    });
+  });
 });

@@ -63,7 +63,7 @@ function createCompactionStats(): CompactionStats {
 
 function recordCompaction(
   stats: CompactionStats,
-  reason: 'assistant_text' | 'tool_call_input' | 'tool_result_text',
+  reason: 'assistant_text' | 'tool_call_input' | 'tool_result_text' | 'tool_result_image',
   beforeBytes: number,
   afterBytes: number,
 ): void {
@@ -180,11 +180,19 @@ function compactToolResult(
   if (limit === null) return m;
   const original = m as unknown as {
     role: 'toolResult';
-    content?: Array<{ type: string; text?: string }>;
+    content?: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
   };
   if (!Array.isArray(original.content)) return m;
   let changed = false;
   const nextContent = original.content.map((block) => {
+    if (block?.type === 'image') {
+      const data = typeof block.data === 'string' ? block.data : '';
+      if (data.length <= limit) return block;
+      changed = true;
+      const nextText = `[prior tool image dropped — ${data.length}B, call preview() for current render]`;
+      recordCompaction(stats, 'tool_result_image', data.length, nextText.length);
+      return { type: 'text', text: nextText };
+    }
     if (block?.type !== 'text') return block;
     const text = typeof block.text === 'string' ? block.text : '';
     if (text.length <= limit) return block;
