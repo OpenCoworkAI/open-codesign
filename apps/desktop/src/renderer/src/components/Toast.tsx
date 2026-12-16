@@ -127,7 +127,8 @@ function ToastItem({ toast }: { toast: ToastModel }) {
 
 export function ToastViewport() {
   const toasts = useCodesignStore((s) => s.toasts);
-  if (toasts.length === 0) return null;
+  const previewFullscreen = useCodesignStore((s) => s.previewFullscreen);
+  if (toasts.length === 0 || previewFullscreen) return null;
   return (
     <div
       className={`pointer-events-none fixed bottom-4 left-4 ${LAYER_CLASS.toast} flex flex-col gap-2 items-start`}

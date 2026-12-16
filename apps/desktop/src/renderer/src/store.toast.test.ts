@@ -47,6 +47,24 @@ describe('pushToast error cap', () => {
     }
     expect(useCodesignStore.getState().toasts).toHaveLength(6);
   });
+
+  it('deduplicates identical sticky error toasts by replacing in place', () => {
+    const { pushToast } = useCodesignStore.getState();
+    const firstId = pushToast({
+      variant: 'error',
+      title: 'Generation failed',
+      description: 'Connection error.',
+    });
+    const secondId = pushToast({
+      variant: 'error',
+      title: 'Generation failed',
+      description: 'Connection error.',
+    });
+    const toasts = useCodesignStore.getState().toasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.id).toBe(secondId);
+    expect(toasts[0]?.id).not.toBe(firstId);
+  });
 });
 
 describe('reportableErrorToast', () => {

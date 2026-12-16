@@ -47,6 +47,17 @@ export function makeDiagnosticsSlice(set: SetState, get: GetState): DiagnosticsS
         // pile up and cover the preview during a retry storm. Keep them sticky
         // but cap visible errors at 3 by dropping the oldest on overflow.
         if (toast.variant === 'error') {
+          // Deduplicate identical sticky error toasts (same title + description)
+          // so repeated failures (e.g. retries / network drops) replace in place
+          // instead of stacking duplicate banners over the composer.
+          toasts = toasts.filter(
+            (t) =>
+              !(
+                t.variant === 'error' &&
+                t.title === next.title &&
+                (t.description ?? '') === (next.description ?? '')
+              ),
+          );
           const errors = toasts.filter((t) => t.variant === 'error');
           if (errors.length >= 3) {
             const oldestId = errors[0]?.id;
