@@ -7,6 +7,7 @@ import {
   extractGenerationTimeoutError,
   generationRequestTimeoutMs,
   listInFlightGenerations,
+  shouldRecordDiagnosticError,
   withInFlightGeneration,
   withInFlightGenerationForDesign,
 } from './generation-ipc';
@@ -544,5 +545,25 @@ describe('extractGenerationTimeoutError', () => {
     const controller = new AbortController();
     controller.abort(new CodesignError('something else', 'PROVIDER_ABORTED'));
     expect(extractGenerationTimeoutError(controller.signal)).toBeNull();
+  });
+});
+
+describe('shouldRecordDiagnosticError', () => {
+  it('returns false for user-initiated PROVIDER_ABORTED cancellations', () => {
+    expect(
+      shouldRecordDiagnosticError(new CodesignError('Generation cancelled', 'PROVIDER_ABORTED')),
+    ).toBe(false);
+  });
+
+  it('returns true for generation timeouts, provider errors, and generic errors', () => {
+    expect(
+      shouldRecordDiagnosticError(
+        new CodesignError('Generation aborted after 30s', 'GENERATION_TIMEOUT'),
+      ),
+    ).toBe(true);
+    expect(
+      shouldRecordDiagnosticError(new CodesignError('Connection error.', 'PROVIDER_ERROR')),
+    ).toBe(true);
+    expect(shouldRecordDiagnosticError(new Error('unexpected'))).toBe(true);
   });
 });

@@ -56,6 +56,7 @@ import {
   extractGenerationTimeoutError,
   generationRequestTimeoutMs,
   listInFlightGenerations,
+  shouldRecordDiagnosticError,
   withInFlightGenerationForDesign,
 } from '../generation-ipc';
 import { resolveGenerationWorkspaceRoot } from '../generation-workspace';
@@ -564,11 +565,11 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
     err: unknown,
     normalized?: Record<string, unknown>,
   ): void => {
-    if (db === null) return;
+    const remembered = providerContext.consume(runId);
+    if (db === null || !shouldRecordDiagnosticError(err)) return;
     const code = err instanceof CodesignError ? (err.code as string) : 'PROVIDER_UPSTREAM_ERROR';
     const stack = err instanceof Error ? err.stack : undefined;
     const message = err instanceof Error ? err.message : String(err);
-    const remembered = providerContext.consume(runId);
     const context = mergeFinalProviderContext(normalized, remembered);
     recordDiagnosticEvent(db, {
       level: 'error',

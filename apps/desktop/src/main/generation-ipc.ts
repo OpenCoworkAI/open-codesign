@@ -191,3 +191,12 @@ export function extractGenerationTimeoutError(signal: AbortSignal): CodesignErro
   }
   return null;
 }
+
+/**
+ * Intentional user cancellations reject with `PROVIDER_ABORTED` and should not
+ * pollute the diagnostics table or trigger the top-bar error badge. Timeouts
+ * (`GENERATION_TIMEOUT`) and all upstream/runtime errors remain recorded.
+ */
+export function shouldRecordDiagnosticError(err: unknown): boolean {
+  return !(err instanceof CodesignError && err.code === ERROR_CODES.PROVIDER_ABORTED);
+}
