@@ -138,6 +138,16 @@ interface PiContext {
   messages: Array<PiUserMessage | PiAssistantMessage>;
 }
 
+export interface OpenAIChatCompat {
+  supportsDeveloperRole?: boolean;
+  supportsReasoningEffort?: boolean;
+  supportsStore?: boolean;
+  supportsStrictMode?: boolean;
+  maxTokensField?: 'max_completion_tokens' | 'max_tokens';
+  requiresReasoningContentOnAssistantMessages?: boolean;
+  thinkingFormat?: 'openai' | 'deepseek' | 'zai' | 'qwen' | 'qwen-chat-template' | 'openrouter';
+}
+
 interface PiModel {
   id: string;
   api: string;
@@ -146,13 +156,7 @@ interface PiModel {
   baseUrl?: string;
   reasoning?: boolean;
   thinkingLevelMap?: Partial<Record<SharedReasoningLevel, string | null>>;
-  compat?: {
-    supportsDeveloperRole?: boolean;
-    supportsReasoningEffort?: boolean;
-    supportsStore?: boolean;
-    supportsStrictMode?: boolean;
-    maxTokensField?: 'max_completion_tokens' | 'max_tokens';
-  };
+  compat?: OpenAIChatCompat;
   input?: string[];
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow?: number;
@@ -240,18 +244,27 @@ function isKnownOpenAIChatNonReasoningModelId(modelId: string): boolean {
   return OPENAI_CHAT_NON_REASONING_MODEL_PATTERN.test(modelId);
 }
 
+const DEEPSEEK_REASONING_MODEL_ID_PATTERN = /(?:^|\/)deepseek-(?:r\d|reasoner|v[34](?:[.-]|$))/i;
+
+/**
+ * Matches DeepSeek reasoning-capable model IDs (e.g. `deepseek-r1`,
+ * `deepseek-reasoner`, `deepseek-v3.2`, `deepseek-v4.1-flash`,
+ * `deepseek-ai/deepseek-v4-pro`) regardless of gateway prefix.
+ */
+export function isDeepSeekReasoningModelId(modelId: string): boolean {
+  return DEEPSEEK_REASONING_MODEL_ID_PATTERN.test(modelId.trim());
+}
+
 /**
  * Matches reasoning-capable model IDs commonly proxied through OpenAI-compatible
- * gateways (OpenRouter, univibe, sub2api, etc). This pattern matches the same
- * set that OPENROUTER_REASONING_MODEL_RE uses for OpenRouter, but applies to
- * custom openai-chat wire endpoints as well.
+ * gateways (OpenRouter, univibe, sub2api, OpenCode Go, AtlasCloud, etc).
  */
 const REASONING_MODEL_ID_PATTERN = new RegExp(
   [
     ':thinking$',
     '(^|/)claude-(?:opus|sonnet)-4',
     '^(?:openai/)?(?:o1|o3|o4|gpt-[56])(?:[-.].*)?$',
-    '^deepseek/deepseek-r\\d',
+    '(?:^|/)deepseek-(?:r\\d|reasoner|v[34](?:[.-]|$))',
     '^qwen/qwq',
   ].join('|'),
   'i',
@@ -325,16 +338,26 @@ function supportsOpenAIDeveloperRole(
   return host === 'api.openai.com' || host.endsWith('.openai.com') || host === 'openrouter.ai';
 }
 
-function openAIChatCompatForBaseUrl(
+export function openAIChatCompatForModel(
   wire: GenerateOptions['wire'],
   baseUrl: string | undefined,
-): PiModel['compat'] | undefined {
+  modelId: string,
+): OpenAIChatCompat | undefined {
   if (wire !== 'openai-chat' || baseUrl === undefined) return undefined;
+  const deepseekModel = isDeepSeekReasoningModelId(modelId);
   let host = '';
   try {
     host = new URL(baseUrl).hostname.toLowerCase();
   } catch {
-    return { supportsDeveloperRole: false };
+    return deepseekModel
+      ? {
+          supportsDeveloperRole: false,
+          supportsReasoningEffort: true,
+          maxTokensField: 'max_tokens',
+          requiresReasoningContentOnAssistantMessages: true,
+          thinkingFormat: 'deepseek',
+        }
+      : { supportsDeveloperRole: false };
   }
   if (host === 'api.deepinfra.com' || host.endsWith('.deepinfra.com')) {
     return {
@@ -346,6 +369,20 @@ function openAIChatCompatForBaseUrl(
     };
   }
   if (!supportsOpenAIDeveloperRole(wire, baseUrl)) {
+    // pi-ai only auto-detects DeepSeek when provider === "deepseek" or
+    // baseUrl includes "deepseek.com". Third-party OpenAI-compatible gateways
+    // (OpenCode Go, AtlasCloud, OneAPI, SiliconFlow, etc.) proxying DeepSeek
+    // models still need DeepSeek's thinking/max_tokens/reasoning_content wire
+    // profile so reasoningLevel (off/low/medium/high) and output caps work.
+    if (deepseekModel) {
+      return {
+        supportsDeveloperRole: false,
+        supportsReasoningEffort: true,
+        maxTokensField: 'max_tokens',
+        requiresReasoningContentOnAssistantMessages: true,
+        thinkingFormat: 'deepseek',
+      };
+    }
     return { supportsDeveloperRole: false };
   }
   return undefined;
@@ -388,7 +425,7 @@ function synthesizeWireModel(
     maxTokens: 131072,
   };
   if (baseUrl !== undefined) base.baseUrl = baseUrl;
-  const compat = openAIChatCompatForBaseUrl(wire, baseUrl);
+  const compat = openAIChatCompatForModel(wire, baseUrl, modelId);
   if (compat !== undefined) base.compat = compat;
   // A configured map is an explicit declaration that the endpoint reasons and
   // which levels it accepts, so it takes precedence over the id heuristic.
