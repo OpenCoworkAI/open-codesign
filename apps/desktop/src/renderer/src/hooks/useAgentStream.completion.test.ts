@@ -775,4 +775,22 @@ describe('durable run refresh recovery', () => {
     listener?.(durable('turn_start', 5));
     expect(useCodesignStore.getState().isGenerating).toBe(false);
   });
+
+  it('does not leak lastUsage from a background design settlement into the viewed design', () => {
+    useCodesignStore.setState({ lastUsage: null });
+    listener?.({
+      ...durable('run_settled', 11, {
+        outcome: 'completed',
+        response: {
+          message: 'Done',
+          artifacts: [],
+          inputTokens: 888,
+          outputTokens: 222,
+          costUsd: 0.04,
+        },
+      }),
+      designId: 'other-design',
+    });
+    expect(useCodesignStore.getState().lastUsage).toBeNull();
+  });
 });

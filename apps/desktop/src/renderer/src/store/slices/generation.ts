@@ -527,7 +527,7 @@ function applyGenerateSuccess(
         generationByDesign,
         isCurrentDesign ? 'done' : state.generationStage,
       ),
-      lastUsage: usage,
+      ...(isCurrentDesign ? { lastUsage: usage } : {}),
     };
   });
 

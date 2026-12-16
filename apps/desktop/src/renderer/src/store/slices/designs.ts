@@ -1,5 +1,5 @@
-import { DEFAULT_SOURCE_ENTRY } from '@open-codesign/shared';
 import {
+  inferPreviewSourcePath,
   resolveDesignPreviewSource,
   type WorkspacePreviewReadResult,
 } from '../../preview/workspace-source.js';
@@ -67,6 +67,7 @@ function buildSelectedDesignState(
     iframeErrors: [],
     selectedElement: null,
     lastPromptInput: null,
+    lastUsage: null,
     designsViewOpen: false,
     chatMessages: [],
     chatViewEpoch: state.chatViewEpoch + 1,
@@ -101,6 +102,7 @@ function buildFreshDesignState(state: CodesignState, designId: string): Partial<
     iframeErrors: [],
     selectedElement: null,
     lastPromptInput: null,
+    lastUsage: null,
     designsViewOpen: false,
     chatMessages: [],
     chatViewEpoch: state.chatViewEpoch + 1,
@@ -268,12 +270,13 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
           id,
           cachedSource,
         );
+        const cachedSourcePath = inferPreviewSourcePath(cachedSource);
         set((s) =>
           buildSelectedDesignState(s, {
             designId: id,
             previewSource: cachedSource,
             pool: incomingPool,
-            sourcePath: DEFAULT_SOURCE_ENTRY,
+            sourcePath: cachedSourcePath,
           }),
         );
         void get().loadChatForCurrentDesign();
@@ -288,18 +291,38 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
               latest ? latest.artifactSource : null,
               Boolean(get().designs.find((d) => d.id === id)?.designSystemId),
             );
-            if (fresh !== null && fresh.content !== get().previewSource) {
-              const refreshed = recordPreviewSourceInPool(
-                get().previewSourceByDesign,
-                get().recentDesignIds,
-                id,
-                fresh.content,
-              );
-              set({
-                previewSource: fresh.content,
-                previewSourceByDesign: refreshed.cache,
-                recentDesignIds: refreshed.recent,
-              });
+            if (get().currentDesignId !== id) return;
+            if (fresh !== null) {
+              const contentChanged = fresh.content !== get().previewSource;
+              const currentTabs = get().canvasTabs;
+              const needsTabPathFix =
+                currentTabs.length === 2 &&
+                currentTabs[0]?.kind === 'files' &&
+                currentTabs[1]?.kind === 'file' &&
+                currentTabs[1].path === cachedSourcePath &&
+                fresh.path !== cachedSourcePath;
+              if (contentChanged || needsTabPathFix) {
+                const refreshed = contentChanged
+                  ? recordPreviewSourceInPool(
+                      get().previewSourceByDesign,
+                      get().recentDesignIds,
+                      id,
+                      fresh.content,
+                    )
+                  : null;
+                set({
+                  ...(refreshed
+                    ? {
+                        previewSource: fresh.content,
+                        previewSourceByDesign: refreshed.cache,
+                        recentDesignIds: refreshed.recent,
+                      }
+                    : {}),
+                  ...(needsTabPathFix
+                    ? { canvasTabs: [...DEFAULT_CANVAS_TABS, { kind: 'file', path: fresh.path }] }
+                    : {}),
+                });
+              }
             }
           } catch {
             // Background refresh failure is harmless — cached preview remains.
@@ -452,6 +475,7 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
           set({
             currentDesignId: null,
             previewSource: null,
+            lastUsage: null,
             canvasTabs: DEFAULT_CANVAS_TABS,
             activeCanvasTab: 0,
           });
