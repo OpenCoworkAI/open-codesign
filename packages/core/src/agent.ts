@@ -106,6 +106,12 @@ import {
   recordScaffold,
 } from './resource-state.js';
 import { buildRunProtocolPreflight, type RunProtocolState } from './run-protocol.js';
+import {
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  isRunawayThinkingError,
+  type SimpleStreamFn,
+  wrapStreamWithIdleWatchdog,
+} from './stream-idle-watchdog.js';
 import { createToolLoopGuard } from './tool-loop-guard.js';
 import { availableToolNames } from './tool-manifest.js';
 import { makeAskTool } from './tools/ask.js';
@@ -1485,15 +1491,35 @@ async function generateViaAgentInternal(
             return initialApiKey || 'open-codesign-keyless';
           },
       ...(onPayload !== undefined ? { onPayload } : {}),
-      ...(requestTimeoutMs !== undefined || nativeStream !== undefined
-        ? {
-            streamFn: (model, context, options) =>
-              (nativeStream ?? streamSimple)(model, context, {
-                ...options,
-                ...(requestTimeoutMs !== undefined ? { timeoutMs: requestTimeoutMs } : {}),
-              }),
-          }
-        : {}),
+      streamFn: wrapStreamWithIdleWatchdog(
+        ((model, context, options) =>
+          (nativeStream ?? streamSimple)(model, context, {
+            ...options,
+            ...(requestTimeoutMs !== undefined ? { timeoutMs: requestTimeoutMs } : {}),
+          })) as SimpleStreamFn,
+        {
+          idleTimeoutMs:
+            requestTimeoutMs !== undefined
+              ? Math.min(DEFAULT_STREAM_IDLE_TIMEOUT_MS, requestTimeoutMs)
+              : DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+          onStall: ({ idleTimeoutMs, eventCount }) => {
+            log.warn('[generate] step=stream_idle_timeout', {
+              ...ctx,
+              idleTimeoutMs,
+              eventCount,
+            });
+          },
+          onRunawayThinking: ({ thinkingChars, limit, headSample, tailSample }) => {
+            log.warn('[generate] step=runaway_thinking_guard', {
+              ...ctx,
+              thinkingChars,
+              limit,
+              headSample,
+              tailSample,
+            });
+          },
+        },
+      ),
     });
     retryAgent.subscribe((event) => {
       if (event.type === 'agent_end') agentsWithEndEvent.add(retryAgent);
@@ -1645,8 +1671,9 @@ async function generateViaAgentInternal(
     const shouldRetryWithoutReasoning =
       !reasoningFallbackUsed &&
       thinkingLevel !== 'off' &&
-      checkMsg.stopReason === 'error' &&
-      isReasoningContentRoundTripError(checkMsg.errorMessage);
+      ((checkMsg.stopReason === 'error' &&
+        isReasoningContentRoundTripError(checkMsg.errorMessage)) ||
+        (checkMsg.stopReason === 'aborted' && isRunawayThinkingError(checkMsg.errorMessage)));
     if (shouldRetryWithoutReasoning) {
       reasoningFallbackUsed = true;
       log.warn('[generate] step=reasoning_retry', {
