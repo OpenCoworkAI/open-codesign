@@ -130,6 +130,13 @@ describe('classifyError', () => {
     const d = classifyError(err);
     expect(d.retry).toBe(true);
   });
+  it('marks OpenAI SDK Connection error. and socket hang up as retryable transport errors', () => {
+    expect(classifyError(new Error('Connection error.'))).toMatchObject({ retry: true });
+    expect(classifyError(new Error('socket hang up'))).toMatchObject({ retry: true });
+    expect(
+      classifyError(new Error('Stream read timeout: no events received for 90s')),
+    ).toMatchObject({ retry: true });
+  });
   it('recognizes provider-side aborted transport messages for agent replay only', () => {
     expect(isProviderAbortedTransportError('Request was aborted')).toBe(true);
     expect(isProviderAbortedTransportError('Generation aborted by provider')).toBe(true);

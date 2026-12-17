@@ -128,7 +128,13 @@ export function isTransportLevelError(errorMessage: string | undefined): boolean
     message.includes('premature close') ||
     message.includes('stream ended') ||
     message.includes('stream closed') ||
-    message.includes('econnreset')
+    message.includes('econnreset') ||
+    message.includes('etimedout') ||
+    message.includes('connection error') ||
+    message.includes('connection reset') ||
+    message.includes('socket hang up') ||
+    message.includes('read timeout') ||
+    message.includes('readtimeout')
   );
 }
 

@@ -2591,6 +2591,35 @@ describe('generateViaAgent() — transport-level retry', () => {
     // 1 original + 2 retries = 3 agent calls
     expect(agentCalls.length).toBe(3);
     expect(onRetry).toHaveBeenCalledTimes(2);
+    expect(onRetry.mock.calls[0]?.[0].delayMs).toBeGreaterThan(0);
+    expect(onRetry.mock.calls[1]?.[0].delayMs).toBeGreaterThan(onRetry.mock.calls[0]?.[0].delayMs);
+  });
+
+  it('retries OpenAI SDK Connection error. from the last clean boundary', async () => {
+    scriptedAgent = {
+      assistantText: '',
+      stopReason: 'error',
+      errorMessage: 'Connection error.',
+      overrideScriptForCallIndex: 1,
+      overrideScript: {
+        assistantText: RESPONSE_WITH_ARTIFACT,
+        stopReason: 'stop',
+      },
+    };
+    const onRetry = vi.fn();
+    const res = await generateViaAgent(
+      {
+        prompt: 'design a dashboard',
+        history: [],
+        model: MODEL,
+        apiKey: 'sk-test',
+      },
+      { onRetry, fs: makeStubFs({ 'App.jsx': SAMPLE_HTML }) },
+    );
+    expect(res.artifacts).toHaveLength(1);
+    expect(agentCalls.length).toBe(2);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry.mock.calls[0]?.[0].reason).toMatch(/Connection error/);
   });
 
   it('skips transport retry when signal is aborted', async () => {
