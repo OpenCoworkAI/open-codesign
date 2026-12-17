@@ -94,7 +94,16 @@ function estimateBytes(messages: AgentMessage[]): number {
   let total = 0;
   for (const m of messages) {
     try {
-      total += JSON.stringify(m).length;
+      // `toolResult.details` is local UI/debug metadata (e.g. preview.ts keeps a
+      // duplicate `details.screenshot` data URL) and is never sent on the wire by
+      // pi-ai. Counting it inflates `before` by megabytes and falsely trips
+      // `step=aggressive` on every turn after a preview call.
+      if (m.role === 'toolResult' && 'details' in (m as object)) {
+        const { details: _details, ...wireMessage } = m as unknown as Record<string, unknown>;
+        total += JSON.stringify(wireMessage).length;
+      } else {
+        total += JSON.stringify(m).length;
+      }
     } catch {
       /* circular or unserializable — ignore */
     }
@@ -135,7 +144,11 @@ function compactAssistant(
       return { ...block, text: nextText };
     }
     if (type === 'toolCall' && toolLimit !== null) {
-      const input = block['input'];
+      // pi-ai's canonical ToolCall stores payload under `arguments`; keep
+      // `input` fallback for legacy/Anthropic-shaped test fixtures.
+      const payloadKey =
+        'arguments' in block && block['arguments'] !== undefined ? 'arguments' : 'input';
+      const input = block[payloadKey];
       let origBytes = 0;
       let preview = '';
       try {
@@ -157,7 +170,7 @@ function compactAssistant(
       recordCompaction(stats, 'tool_call_input', origBytes, nextBytes);
       return {
         ...block,
-        input: nextInput,
+        [payloadKey]: nextInput,
       };
     }
     return block;
