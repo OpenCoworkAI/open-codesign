@@ -53,7 +53,7 @@ export function Wordmark({ badge, size = 'md' }: WordmarkProps) {
               fontFamily: 'var(--font-mono)',
               fontSize: metrics.badgeSize,
               letterSpacing: '0.12em',
-              color: 'var(--color-text-muted, #9a8a7c)',
+              color: 'var(--color-text-secondary, oklch(0.5 0.02 55))',
               marginTop: metrics.badgeMarginTop,
             }}
           >
