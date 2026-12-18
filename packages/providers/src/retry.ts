@@ -27,6 +27,9 @@ import { complete, type GenerateOptions, type GenerateResult } from './index';
 export interface RetryReason {
   attempt: number;
   totalAttempts: number;
+  /** Run-wide transport retry counts. The consecutive attempt resets on progress. */
+  totalAttempt?: number;
+  maxTotalAttempts?: number;
   delayMs: number;
   reason: string;
   retryAfterMs?: number;
@@ -120,31 +123,56 @@ function isWordChar(ch: string): boolean {
   return (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || ch === '_';
 }
 
+function isPermanentProviderFailure(message: string): boolean {
+  const { upstream_status: status, recovery_category: category } = normalizeProviderError(
+    { message },
+    '',
+    0,
+  );
+  return (
+    (status !== undefined && status >= 400 && status < 500 && status !== 429) ||
+    category === 'billing' ||
+    category === 'region_restricted' ||
+    /\b(?:invalid[ _-](?:api[ _-]?)?key|unauthorized|forbidden|billing)\b/.test(message)
+  );
+}
+
+function hasReadOrSocketFailure(message: string): boolean {
+  return (
+    /\bread[ _-]?timeout\b/.test(message) ||
+    includesWord(message, 'connection reset') ||
+    includesWord(message, 'socket hang up')
+  );
+}
+
 export function isTransportLevelError(errorMessage: string | undefined): boolean {
   if (!errorMessage) return false;
-  const message = normalizeErrorText(errorMessage);
+  const message = normalizeErrorText(errorMessage).trim();
+  if (isPermanentProviderFailure(message)) return false;
   return (
     includesWord(message, 'terminated') ||
-    message.includes('premature close') ||
-    message.includes('stream ended') ||
-    message.includes('stream closed') ||
-    message.includes('econnreset')
+    includesWord(message, 'premature close') ||
+    includesWord(message, 'stream ended') ||
+    includesWord(message, 'stream closed') ||
+    includesWord(message, 'other side closed') ||
+    includesWord(message, 'econnreset') ||
+    includesWord(message, 'etimedout') ||
+    includesWord(message, 'connection error') ||
+    hasReadOrSocketFailure(message)
   );
 }
 
 export function isProviderAbortedTransportError(errorMessage: string | undefined): boolean {
   if (!errorMessage) return false;
-  const message = normalizeErrorText(errorMessage);
+  const message = normalizeErrorText(errorMessage).trim();
+  if (isPermanentProviderFailure(message)) return false;
   return (
     (message.includes('fetch failed') && message.includes('aborted')) ||
     message.includes('request was aborted') ||
     message.includes('generation aborted by provider') ||
     message.includes('provider aborted') ||
     message.includes('upstream aborted') ||
-    message.includes('read timeout') ||
-    message.includes('readtimeout') ||
-    message.includes('connection reset') ||
-    message.includes('socket hang up')
+    hasReadOrSocketFailure(message)
   );
 }
 
