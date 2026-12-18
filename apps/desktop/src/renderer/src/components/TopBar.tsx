@@ -46,7 +46,7 @@ export function TopBar() {
       style={{
         ...dragStyle,
         paddingLeft: 'var(--size-titlebar-pad-left)',
-        borderBottom: '1px solid oklch(0.22 0.025 50 / 0.08)',
+        borderBottom: '1px solid var(--color-border-subtle)',
         background: 'var(--color-background)',
       }}
     >
@@ -64,7 +64,7 @@ export function TopBar() {
       <div className="codesign-topbar-navigation min-w-0 h-full">
         {view === 'settings' ? (
           <div className="flex items-center gap-[var(--space-2)] min-w-0">
-            <span style={{ color: 'oklch(0.22 0.025 50 / 0.2)' }}>/</span>
+            <span style={{ color: 'var(--color-text-muted)' }}>/</span>
             <button
               type="button"
               onClick={() => setView(previousView === 'settings' ? 'hub' : previousView)}
@@ -118,7 +118,7 @@ export function TopBar() {
           </nav>
         ) : (
           <div className="flex items-center gap-[var(--space-2)] min-w-0">
-            <span style={{ color: 'oklch(0.22 0.025 50 / 0.2)' }}>/</span>
+            <span style={{ color: 'var(--color-text-muted)' }}>/</span>
             <button
               type="button"
               onClick={() => setView('hub')}
