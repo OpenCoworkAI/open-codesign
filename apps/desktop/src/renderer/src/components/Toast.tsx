@@ -127,9 +127,12 @@ function ToastItem({ toast }: { toast: ToastModel }) {
 
 export function ToastViewport() {
   const toasts = useCodesignStore((s) => s.toasts);
+  const previewFullscreen = useCodesignStore((s) => s.previewFullscreen);
   if (toasts.length === 0) return null;
+  // Keep ToastItem mounted so transient notices still expire during fullscreen.
   return (
     <div
+      hidden={previewFullscreen}
       className={`pointer-events-none fixed bottom-4 left-4 ${LAYER_CLASS.toast} flex flex-col gap-2 items-start`}
     >
       {toasts.map((t) => (
