@@ -110,6 +110,7 @@ import { createWebResearchRun } from '../web-research-run';
 import { withStableWorkspacePath } from '../workspace-path-lock';
 import { listWorkspaceFilesAt, readWorkspaceFilesAt } from '../workspace-reader';
 import { finalAssistantTextForTurn } from './assistant-text';
+import { accumulateTurnUsage, reconcileRunUsage } from './run-usage';
 import { allocateAssetPath, createRuntimeTextEditorFs, resolveLocalAssetRefs } from './runtime-fs';
 import { summarizeToolResultForStream, toolExecutionStatusForStream } from './tool-log';
 
@@ -1106,29 +1107,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
               content?: Array<{ type: string; text?: string }>;
               usage?: { input?: unknown; output?: unknown; cost?: { total?: unknown } };
             };
-            const turnInput =
-              typeof msg.usage?.input === 'number' &&
-              Number.isFinite(msg.usage.input) &&
-              msg.usage.input > 0
-                ? msg.usage.input
-                : 0;
-            const turnOutput =
-              typeof msg.usage?.output === 'number' &&
-              Number.isFinite(msg.usage.output) &&
-              msg.usage.output > 0
-                ? msg.usage.output
-                : 0;
-            const turnCost =
-              typeof msg.usage?.cost?.total === 'number' &&
-              Number.isFinite(msg.usage.cost.total) &&
-              msg.usage.cost.total > 0
-                ? msg.usage.cost.total
-                : 0;
-            runUsage.inputTokens += turnInput;
-            runUsage.outputTokens += turnOutput;
-            runUsage.costUsd += turnCost;
-            const hasUsage =
-              runUsage.inputTokens > 0 || runUsage.outputTokens > 0 || runUsage.costUsd > 0;
+            const hasUsage = accumulateTurnUsage(runUsage, msg.usage);
             const rawText = (msg.content ?? [])
               .filter(
                 (c): c is { type: 'text'; text: string } =>
@@ -1172,13 +1151,19 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
           activeMessageRuns.delete(id);
         }
       })
-      .then((result) => ({
-        ...result,
-        artifacts: result.artifacts.map((artifact) => ({
-          ...artifact,
-          content: resolveLocalAssetRefs(artifact.content, fsMap),
-        })),
-      }));
+      .then((result) => {
+        const finalUsage = reconcileRunUsage(runUsage, result);
+        return {
+          ...result,
+          inputTokens: finalUsage.inputTokens,
+          outputTokens: finalUsage.outputTokens,
+          costUsd: finalUsage.costUsd,
+          artifacts: result.artifacts.map((artifact) => ({
+            ...artifact,
+            content: resolveLocalAssetRefs(artifact.content, fsMap),
+          })),
+        };
+      });
   };
 
   /** In-flight requests: generationId → AbortController */

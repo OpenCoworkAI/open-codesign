@@ -96,17 +96,49 @@ function validateEvent(value: unknown, run: RunState, seq: number): JournalEvent
   return record as unknown as JournalEvent;
 }
 
+function isFiniteUsageNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
 function finiteUsage(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  return isFiniteUsageNumber(value) ? value : 0;
+}
+
+function parseTurnUsage(value: unknown): RunUsage | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    !isFiniteUsageNumber(record['inputTokens']) ||
+    !isFiniteUsageNumber(record['outputTokens']) ||
+    !isFiniteUsageNumber(record['costUsd'])
+  ) {
+    return undefined;
+  }
+  return {
+    inputTokens: record['inputTokens'],
+    outputTokens: record['outputTokens'],
+    costUsd: record['costUsd'],
+  };
 }
 
 function usageFromResponse(response: unknown): RunUsage | undefined {
-  if (response === null || typeof response !== 'object') return undefined;
+  if (response === null || typeof response !== 'object' || Array.isArray(response)) {
+    return undefined;
+  }
   const record = response as Record<string, unknown>;
   return {
     inputTokens: finiteUsage(record['inputTokens']),
     outputTokens: finiteUsage(record['outputTokens']),
     costUsd: finiteUsage(record['costUsd']),
+  };
+}
+
+function mergeSettledUsage(previous: RunUsage | undefined, settled: RunUsage): RunUsage {
+  if (!previous) return settled;
+  return {
+    inputTokens: Math.max(previous.inputTokens, settled.inputTokens),
+    outputTokens: Math.max(previous.outputTokens, settled.outputTokens),
+    costUsd: Math.max(previous.costUsd, settled.costUsd),
   };
 }
 
@@ -194,7 +226,7 @@ export class RunJournal {
     });
   }
 
-  /** Settled runs that recorded a provider response. Totals are derived from these rows. */
+  /** Runs that recorded provider usage (active or settled). Totals are derived from these rows. */
   usageRecords(): Promise<Array<{ designId: string; startedAt: number } & RunUsage>> {
     return this.serialize(async () => {
       await this.initialize();
@@ -319,11 +351,11 @@ export class RunJournal {
     run.bytes += bytes.length;
     run.settled = event.type === 'run_settled';
     if (event.type === 'turn_end' && event.usage !== undefined) {
-      const usage = usageFromResponse(event.usage);
+      const usage = parseTurnUsage(event.usage);
       if (usage) run.usage = usage;
     } else if (event.type === 'run_settled') {
       const usage = usageFromResponse(event.response);
-      if (usage) run.usage = usage;
+      if (usage) run.usage = mergeSettledUsage(run.usage, usage);
     }
     return committed;
   }
@@ -366,14 +398,20 @@ export class RunJournal {
             const event = validateEvent(record, run, run.seq + 1);
             run.seq = event.seq;
             run.settled = event.type === 'run_settled';
+            let replayedEvent = event;
             if (event.type === 'turn_end' && event.usage !== undefined) {
-              const usage = usageFromResponse(event.usage);
-              if (usage) run.usage = usage;
+              const usage = parseTurnUsage(event.usage);
+              if (usage) {
+                run.usage = usage;
+              } else {
+                const { usage: _ignored, ...sanitized } = event;
+                replayedEvent = sanitized;
+              }
             } else if (event.type === 'run_settled') {
               const usage = usageFromResponse(event.response);
-              if (usage) run.usage = usage;
+              if (usage) run.usage = mergeSettledUsage(run.usage, usage);
             }
-            if (events && event.seq > after) events.push(event);
+            if (events && event.seq > after) events.push(replayedEvent);
           }
           run.bytes += newline + 1;
           remaining = remaining.subarray(newline + 1);

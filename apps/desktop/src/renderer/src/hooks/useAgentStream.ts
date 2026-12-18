@@ -22,7 +22,7 @@ import type { AgentStreamEvent } from '../../../preload/index';
 import { notifyDesignInBackground } from '../lib/system-notifications';
 import { resolveReferencedWorkspacePreviewPath } from '../preview/workspace-source';
 import { useCodesignStore } from '../store';
-import { coerceUsageSnapshot } from '../store/slices/usage';
+import { coerceUsageSnapshot, isFiniteUsageNumber } from '../store/slices/usage';
 import { createAgentFsUpdateScheduler } from './agent-stream-fs-scheduler';
 import { attachRunEvents } from './run-event-attachment';
 
@@ -134,8 +134,25 @@ export function useAgentStream(): void {
 
     const handleTurnEnd = (event: AgentStreamEvent) => {
       markGenerationRunning(event.designId, event.generationId, 'thinking');
-      if (event.usage) {
-        useCodesignStore.setState({ lastUsage: event.usage });
+      if (
+        event.usage &&
+        typeof event.usage === 'object' &&
+        !Array.isArray(event.usage) &&
+        isFiniteUsageNumber(event.usage.inputTokens) &&
+        isFiniteUsageNumber(event.usage.outputTokens) &&
+        isFiniteUsageNumber(event.usage.costUsd)
+      ) {
+        const state = useCodesignStore.getState();
+        const active = state.generationByDesign[event.designId];
+        if (
+          state.currentDesignId === event.designId &&
+          active?.generationId === event.generationId
+        ) {
+          const { usage, rejected } = coerceUsageSnapshot(event.usage);
+          if (rejected.length === 0) {
+            useCodesignStore.setState({ lastUsage: usage });
+          }
+        }
       }
       const current = inFlight.current.get(event.generationId);
       // TODO: replace with rendererLogger once renderer-logger lands

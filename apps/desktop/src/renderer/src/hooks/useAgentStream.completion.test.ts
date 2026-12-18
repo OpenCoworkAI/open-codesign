@@ -775,4 +775,49 @@ describe('durable run refresh recovery', () => {
     listener?.(durable('turn_start', 5));
     expect(useCodesignStore.getState().isGenerating).toBe(false);
   });
+
+  it('updates live lastUsage on turn_end only for the visible design and ignores malformed payloads', () => {
+    const initialVisibleUsage = { inputTokens: 100, outputTokens: 20, costUsd: 0.005 };
+    useCodesignStore.setState({ lastUsage: initialVisibleUsage });
+
+    // Background design turn_end must not leak into the currently viewed design.
+    listener?.({
+      ...durable('turn_end', 10, {
+        finalText: '',
+        usage: { inputTokens: 888, outputTokens: 222, costUsd: 0.04 },
+      }),
+      designId: 'other-design',
+    });
+    expect(useCodesignStore.getState().lastUsage).toEqual(initialVisibleUsage);
+
+    // Visible design valid turn_end updates lastUsage live.
+    listener?.(
+      durable('turn_end', 11, {
+        finalText: '',
+        usage: { inputTokens: 500, outputTokens: 150, costUsd: 0.02 },
+      }),
+    );
+    expect(useCodesignStore.getState().lastUsage).toEqual({
+      inputTokens: 500,
+      outputTokens: 150,
+      costUsd: 0.02,
+    });
+
+    // Malformed payload on visible design must not clobber valid lastUsage.
+    listener?.(
+      durable('turn_end', 12, {
+        finalText: '',
+        usage: { inputTokens: 'bad', outputTokens: 10, costUsd: 0 } as unknown as {
+          inputTokens: number;
+          outputTokens: number;
+          costUsd: number;
+        },
+      }),
+    );
+    expect(useCodesignStore.getState().lastUsage).toEqual({
+      inputTokens: 500,
+      outputTokens: 150,
+      costUsd: 0.02,
+    });
+  });
 });
