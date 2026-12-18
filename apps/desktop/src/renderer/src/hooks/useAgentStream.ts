@@ -480,7 +480,9 @@ export function useAgentStream(): void {
                 ? 'idle'
                 : 'error'
             : state.generationStage),
-        ...(event.response ? { lastUsage: coerceUsageSnapshot(event.response).usage } : {}),
+        ...(visible && event.response
+          ? { lastUsage: coerceUsageSnapshot(event.response).usage }
+          : {}),
         ...(visible && event.message && event.outcome !== 'cancelled'
           ? { errorMessage: event.message, lastError: event.message }
           : {}),
