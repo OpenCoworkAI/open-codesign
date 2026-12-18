@@ -20,17 +20,16 @@
  *          This is the regression guard: the one class of block that must
  *          never be allowed to balloon, because a bad prompt interaction
  *          can resurrect the `<artifact>` dump.
- *        · `assistant.content[*].toolCall.input` and
- *          `toolResult.content[*].text` are capped only outside a small
- *          recent-turn window. Inside the window they stay verbatim so the
- *          model reads its own just-written section and the latest view()
- *          output in full fidelity. Outside the window, large payloads
- *          collapse to a one-line stub.
+ *        · pi-ai stores tool call payloads in `toolCall.arguments`.
+ *          `toolCall.input` is a fallback for legacy messages and fixtures.
+ *          The first pass caps these payloads and `toolResult.content[*].text`
+ *          only outside the recent window so the model can read its latest
+ *          edits and view() output in full.
  *
  * Block-level caps:
  *   - TEXT_BLOCK_LIMIT     — assistant prose, ALL turns.
- *   - TOOL_INPUT_LIMIT     — assistant.toolCall.input, older turns only.
- *   - TOOL_RESULT_LIMIT    — toolResult.text, older turns only.
+ *   - TOOL_INPUT_LIMIT     — toolCall.arguments (input fallback), older messages only.
+ *   - TOOL_RESULT_LIMIT    — toolResult.content[*].text, older messages only.
  *
  * Stub format carries bytes + a short preview so the model can tell what
  * got dropped, and (for tool calls) keeps tool NAME + id so pi-ai's shape
@@ -81,12 +80,10 @@ function statsForLog(stats: CompactionStats): Record<string, unknown> {
 }
 
 /**
- * Number of most-recent non-user messages whose tool payloads (toolCall.input
- * and toolResult.text) stay verbatim. Assistant TEXT is still capped inside
- * this window — see TEXT_BLOCK_LIMIT rationale above.
- *
- * 3 covers "current turn is reading the previous turn's str_replace + its
- * toolResult" in the typical one-section-per-turn polish cadence.
+ * Count backwards from the end of the history. Each assistant or toolResult
+ * message takes one slot, so a call and its result take two. User messages
+ * take none. The first pass preserves tool payloads in these slots but still
+ * caps assistant prose. The aggressive pass ignores the window.
  */
 const RECENT_WINDOW = 3;
 

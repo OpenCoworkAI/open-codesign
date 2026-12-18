@@ -250,9 +250,10 @@ describe('buildTransformContext — size-based block compaction with recent-turn
         ],
       }) as unknown as AgentMessage;
 
+    const original = assistantWithArgs('call-args-old', bulk);
     const messages: AgentMessage[] = [
       userMsg('build'),
-      assistantWithArgs('call-args-old', bulk),
+      original,
       toolResult('call-args-old', 'ok'),
       assistantWithArgs('t1', 'small'),
       toolResult('t1', 'ok'),
@@ -271,6 +272,8 @@ describe('buildTransformContext — size-based block compaction with recent-turn
     expect(tc?.id).toBe('call-args-old');
     expect(tc?.arguments?._summarized).toBe(true);
     expect(tc?.arguments?._origBytes ?? 0).toBeGreaterThan(30_000);
+    expect(messages[1]).toBe(original);
+    expect(original).toStrictEqual(assistantWithArgs('call-args-old', bulk));
     expect(log.info).toHaveBeenCalledWith(
       '[context-prune] step=caps',
       expect.objectContaining({
