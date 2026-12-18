@@ -527,7 +527,7 @@ function applyGenerateSuccess(
         generationByDesign,
         isCurrentDesign ? 'done' : state.generationStage,
       ),
-      ...(isCurrentDesign ? { lastUsage: usage } : {}),
+      ...(isCurrentDesign ? { usageRefreshVersion: state.usageRefreshVersion + 1 } : {}),
     };
   });
 
@@ -555,6 +555,8 @@ function applyGenerateSuccess(
   // Background chat rows are intentionally absent from the active design's
   // state, so dedupe against this run's stream rather than only visible rows.
   const streamedAssistantText = stateBefore.generationByDesign[designId]?.streamedAssistantText;
+  const hasUsage = usage.inputTokens + usage.outputTokens > 0 || usage.costUsd > 0;
+  const attachUsageToAssistant = hasUsage && !deliveredPath;
   if (
     !result.chatPersisted &&
     !agentRuntimeActive &&
@@ -564,14 +566,23 @@ function applyGenerateSuccess(
     void get().appendChatMessage({
       designId,
       kind: 'assistant_text',
-      payload: { text: assistantMessage },
+      payload: {
+        text: assistantMessage,
+        runId: generationId,
+        ...(attachUsageToAssistant ? { usage } : {}),
+      },
     });
   }
   if (deliveredPath && !result.chatPersisted) {
     void get().appendChatMessage({
       designId,
       kind: 'artifact_delivered',
-      payload: { filename: deliveredPath, createdAt: new Date().toISOString() },
+      payload: {
+        filename: deliveredPath,
+        createdAt: new Date().toISOString(),
+        runId: generationId,
+        ...(hasUsage ? { usage } : {}),
+      },
     });
   }
   if (rejectedUsageFields.length > 0) {

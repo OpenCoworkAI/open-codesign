@@ -9,6 +9,7 @@ import type {
   CommentRow,
   CommentUpdateInput,
   DesignRunPreferencesV1,
+  UsageTotals,
 } from '@open-codesign/shared';
 import {
   ActiveRunMessageV1,
@@ -26,6 +27,7 @@ import { normalizeWorkspacePath } from './workspace-path';
 
 export const CHAT_MESSAGE_CUSTOM_TYPE = 'open-codesign.chat.message';
 export const CHAT_TOOL_STATUS_CUSTOM_TYPE = 'open-codesign.chat.tool_status';
+export const CHAT_RUN_USAGE_CUSTOM_TYPE = 'open-codesign.chat.run_usage';
 export const COMMENT_CUSTOM_TYPE = 'open-codesign.comment.v1';
 export const CONTEXT_BRIEF_CUSTOM_TYPE = 'open-codesign.context.brief.v1';
 export const RUN_PREFERENCES_CUSTOM_TYPE = 'open-codesign.context.run_preferences.v1';
@@ -92,6 +94,13 @@ export interface ChatToolStatusUpdate {
   runResultEventKey?: string;
 }
 
+export interface ChatRunUsageUpdate {
+  designId: string;
+  runId: string;
+  usage: UsageTotals;
+  runEventKey?: string;
+}
+
 interface StoredChatMessage {
   schemaVersion: 1;
   id: number;
@@ -109,6 +118,13 @@ interface StoredToolStatusUpdate {
   durationMs?: number;
   errorMessage?: string;
   runResultEventKey?: string;
+}
+
+interface StoredRunUsageUpdate {
+  schemaVersion: 1;
+  runId: string;
+  usage: UsageTotals;
+  runEventKey?: string;
 }
 
 type StoredCommentPatch = CommentUpdateInput & { appliedInSnapshotId?: null };
@@ -353,6 +369,70 @@ function applyStatusUpdate(row: ChatMessageRow, update: StoredToolStatusUpdate):
   return { ...row, payload: nextPayload };
 }
 
+function isFiniteNonNegative(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function parseUsageTotals(value: unknown): UsageTotals | null {
+  if (!isRecord(value) || Array.isArray(value)) return null;
+  if (
+    !isFiniteNonNegative(value['inputTokens']) ||
+    !isFiniteNonNegative(value['outputTokens']) ||
+    !isFiniteNonNegative(value['costUsd'])
+  ) {
+    return null;
+  }
+  return {
+    inputTokens: value['inputTokens'],
+    outputTokens: value['outputTokens'],
+    costUsd: value['costUsd'],
+  };
+}
+
+function parseRunUsageUpdate(value: unknown): StoredRunUsageUpdate | null {
+  if (!isRecord(value)) return null;
+  if (value['schemaVersion'] !== 1) return null;
+  if (typeof value['runId'] !== 'string' || value['runId'].length === 0) return null;
+  const usage = parseUsageTotals(value['usage']);
+  if (!usage) return null;
+  return {
+    schemaVersion: 1,
+    runId: value['runId'],
+    usage,
+    ...(typeof value['runEventKey'] === 'string' ? { runEventKey: value['runEventKey'] } : {}),
+  };
+}
+
+function mergeUsageTotals(previous: UsageTotals | undefined, next: UsageTotals): UsageTotals {
+  if (!previous) return { ...next };
+  return {
+    inputTokens: Math.max(previous.inputTokens, next.inputTokens),
+    outputTokens: Math.max(previous.outputTokens, next.outputTokens),
+    costUsd: Math.max(previous.costUsd, next.costUsd),
+  };
+}
+
+function rowWithoutUsage(row: ChatMessageRow): ChatMessageRow {
+  if (!isRecord(row.payload) || !Object.hasOwn(row.payload, 'usage')) return row;
+  const { usage: _removed, ...rest } = row.payload;
+  return { ...row, payload: rest };
+}
+
+function rowWithUsage(row: ChatMessageRow, usage: UsageTotals): ChatMessageRow {
+  const prev = isRecord(row.payload) ? row.payload : {};
+  return { ...row, payload: { ...prev, usage: { ...usage } } };
+}
+
+function applyRunUsageToLatestRow(index: SessionChatIndex, runId: string): void {
+  const usage = index.runUsage.get(runId);
+  if (!usage) return;
+  const position = index.runLastRow.get(runId);
+  if (position === undefined) return;
+  const row = index.rows[position];
+  if (!row) return;
+  index.rows[position] = rowWithUsage(row, usage);
+}
+
 interface SessionChatIndex {
   designId: string;
   rows: ChatMessageRow[];
@@ -361,6 +441,8 @@ interface SessionChatIndex {
   tools: Map<string, number>;
   assistantRuns: Set<string>;
   runningTools: Map<string, Set<number>>;
+  runLastRow: Map<string, number>;
+  runUsage: Map<string, UsageTotals>;
   activeMessages: Map<string, ActiveRunMessageV1>;
   deliveredIds: Set<string>;
 }
@@ -374,6 +456,8 @@ function emptyChatIndex(designId: string): SessionChatIndex {
     tools: new Map(),
     assistantRuns: new Set(),
     runningTools: new Map(),
+    runLastRow: new Map(),
+    runUsage: new Map(),
     activeMessages: new Map(),
     deliveredIds: new Set(),
   };
@@ -391,6 +475,19 @@ function indexRow(index: SessionChatIndex, row: ChatMessageRow): void {
   if (typeof data['runEventKey'] === 'string') index.eventKeys.add(data['runEventKey']);
   const run = data['runId'];
   if (typeof run !== 'string') return;
+  if (row.kind !== 'user') {
+    const previousPos = index.runLastRow.get(run);
+    if (previousPos !== undefined) {
+      const previousRow = index.rows[previousPos];
+      if (previousRow) index.rows[previousPos] = rowWithoutUsage(previousRow);
+    }
+    index.runLastRow.set(run, position);
+    const inlineUsage = parseUsageTotals(data['usage']);
+    if (inlineUsage) {
+      index.runUsage.set(run, mergeUsageTotals(index.runUsage.get(run), inlineUsage));
+    }
+    applyRunUsageToLatestRow(index, run);
+  }
   if (row.kind === 'assistant_text') index.assistantRuns.add(run);
   if (row.kind !== 'tool_call') return;
   const key = toolKey(run, data['toolCallId']);
@@ -450,6 +547,15 @@ function applyChatEntry(index: SessionChatIndex, raw: unknown): void {
     const data = isRecord(row.payload) ? row.payload : {};
     if (typeof data['runId'] === 'string' && data['status'] !== 'running')
       index.runningTools.get(data['runId'])?.delete(position);
+  } else if (entry.customType === CHAT_RUN_USAGE_CUSTOM_TYPE) {
+    const update = parseRunUsageUpdate(entry.data);
+    if (!update) throw new CodesignError('Malformed stored chat run-usage entry', 'IPC_DB_ERROR');
+    if (update.runEventKey !== undefined) index.eventKeys.add(update.runEventKey);
+    index.runUsage.set(
+      update.runId,
+      mergeUsageTotals(index.runUsage.get(update.runId), update.usage),
+    );
+    applyRunUsageToLatestRow(index, update.runId);
   }
 }
 
@@ -729,6 +835,23 @@ export function appendSessionToolStatus(
   };
   const entry = cacheFor(opts).append(session, CHAT_TOOL_STATUS_CUSTOM_TYPE, stored);
   touchDesignActivity(opts.db, input.designId, entry?.timestamp ?? new Date().toISOString());
+}
+
+export function appendSessionRunUsage(
+  opts: SessionChatStoreOptions,
+  input: ChatRunUsageUpdate,
+): void {
+  const usage = parseUsageTotals(input.usage);
+  if (!usage || input.runId.length === 0) return;
+  const session = openSession(opts, input.designId, true);
+  if (!session) throw new CodesignError('Session unavailable', 'IPC_DB_ERROR');
+  const stored: StoredRunUsageUpdate = {
+    schemaVersion: 1,
+    runId: input.runId,
+    usage,
+    ...(input.runEventKey !== undefined ? { runEventKey: input.runEventKey } : {}),
+  };
+  cacheFor(opts).append(session, CHAT_RUN_USAGE_CUSTOM_TYPE, stored);
 }
 
 export function readSessionDesignBrief(

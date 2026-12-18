@@ -95,7 +95,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
   const removeInputFile = useCodesignStore((s) => s.removeInputFile);
   const pickDesignSystemDirectory = useCodesignStore((s) => s.pickDesignSystemDirectory);
   const clearDesignSystem = useCodesignStore((s) => s.clearDesignSystem);
-  const lastUsage = useCodesignStore((s) => s.lastUsage);
+  const activeGenerationId = useCodesignStore((s) => s.activeGenerationId);
+  const generationByDesign = useCodesignStore((s) => s.generationByDesign);
   const pushToast = useCodesignStore((s) => s.pushToast);
   const reportUsageError = useCallback(
     (error: unknown) => {
@@ -158,7 +159,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
 
   const _activeModelLine =
     config?.hasKey && config.modelPrimary ? config.modelPrimary : t('sidebar.chat.noModel');
-  const lastTokens = lastUsage ? lastUsage.inputTokens + lastUsage.outputTokens : null;
+  const activeRun = currentDesignId ? generationByDesign[currentDesignId] : undefined;
+  const liveUsage = isGenerating ? (activeRun?.liveUsage ?? null) : null;
 
   return (
     <aside
@@ -175,6 +177,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
           messages={chatMessages}
           loading={!chatLoaded}
           isGenerating={isGenerating}
+          activeGenerationId={activeGenerationId}
+          liveUsage={liveUsage}
           pendingToolCalls={pendingToolCalls}
           streamingText={
             currentDesignId ? (streamingAssistantTextByDesign[currentDesignId] ?? null) : null
@@ -312,16 +316,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
             />
           }
         />
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-[var(--space-2)] px-[2px]">
+        <div className="px-[2px]">
           <ModelSwitcher variant="sidebar" />
-          {lastTokens !== null ? (
-            <span
-              className="shrink-0 tabular-nums text-[var(--text-sm)] text-[var(--color-text-muted)]"
-              style={{ fontFamily: 'var(--font-mono)' }}
-            >
-              {t('sidebar.chat.tokensLine', { count: lastTokens })}
-            </span>
-          ) : null}
         </div>
         {usageBudget ? (
           <p

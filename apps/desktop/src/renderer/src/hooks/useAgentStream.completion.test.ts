@@ -499,10 +499,7 @@ describe('agent stream / IPC completion ordering', () => {
     await useCodesignStore.getState().sendPrompt({ prompt: 'Create an Aurora design' });
 
     expect(useCodesignStore.getState().previewSource).toBe('<main>Aurora</main>');
-    expect(useCodesignStore.getState().lastUsage).toMatchObject({
-      inputTokens: 100,
-      outputTokens: 200,
-    });
+    expect(useCodesignStore.getState().usageRefreshVersion).toBeGreaterThan(0);
     expect(useCodesignStore.getState().isGenerating).toBe(false);
     await vi.advanceTimersByTimeAsync(1500);
     expect(useCodesignStore.getState().tryAutoPolish).toHaveBeenCalledWith(design.id, 'en');
@@ -645,7 +642,7 @@ describe('durable run refresh recovery', () => {
     ]);
     expect(useCodesignStore.getState().isGenerating).toBe(false);
     expect(useCodesignStore.getState().generationStage).toBe('done');
-    expect(useCodesignStore.getState().lastUsage?.inputTokens).toBe(10);
+    expect(useCodesignStore.getState().settledGenerationIds.has('durable')).toBe(true);
     expect(useCodesignStore.getState().previewSource).toBe('Edited after generation');
     expect(append).not.toHaveBeenCalled();
     expect(window.codesign?.chat.updateToolStatus).not.toHaveBeenCalled();
@@ -776,15 +773,22 @@ describe('durable run refresh recovery', () => {
     expect(useCodesignStore.getState().isGenerating).toBe(false);
   });
 
-  it('does not leak lastUsage from a background design settlement into the viewed design', () => {
-    const visibleUsage = { inputTokens: 120, outputTokens: 30, costUsd: 0.01 };
+  it('clears background design generation entry without perturbing viewed design liveUsage or refresh version', () => {
+    const visibleLiveUsage = { inputTokens: 120, outputTokens: 30, costUsd: 0.01 };
     useCodesignStore.setState({
-      lastUsage: visibleUsage,
+      usageRefreshVersion: 3,
       generationByDesign: {
+        [design.id]: {
+          generationId: 'visible-run',
+          stage: 'streaming',
+          awaitingResponse: false,
+          liveUsage: visibleLiveUsage,
+        },
         'other-design': {
           generationId: 'durable',
           stage: 'streaming',
           awaitingResponse: false,
+          liveUsage: { inputTokens: 888, outputTokens: 222, costUsd: 0.04 },
         },
       },
     });
@@ -802,14 +806,16 @@ describe('durable run refresh recovery', () => {
       designId: 'other-design',
     });
     expect(useCodesignStore.getState().generationByDesign['other-design']).toBeUndefined();
-    expect(useCodesignStore.getState().lastUsage).toEqual(visibleUsage);
+    expect(useCodesignStore.getState().generationByDesign[design.id]?.liveUsage).toEqual(
+      visibleLiveUsage,
+    );
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(3);
   });
 
-  it('updates live lastUsage on turn_end only for the visible design and ignores malformed payloads', () => {
-    const initialVisibleUsage = { inputTokens: 100, outputTokens: 20, costUsd: 0.005 };
-    useCodesignStore.setState({ lastUsage: initialVisibleUsage });
+  it('tracks liveUsage per design on turn_end, refreshes visible budget, and ignores malformed payloads', () => {
+    useCodesignStore.setState({ usageRefreshVersion: 0 });
 
-    // Background design turn_end must not leak into the currently viewed design.
+    // Background design turn_end stores its own liveUsage without bumping viewed design refresh version.
     listener?.({
       ...durable('turn_end', 10, {
         finalText: '',
@@ -817,22 +823,29 @@ describe('durable run refresh recovery', () => {
       }),
       designId: 'other-design',
     });
-    expect(useCodesignStore.getState().lastUsage).toEqual(initialVisibleUsage);
+    expect(useCodesignStore.getState().generationByDesign['other-design']?.liveUsage).toEqual({
+      inputTokens: 888,
+      outputTokens: 222,
+      costUsd: 0.04,
+    });
+    expect(useCodesignStore.getState().generationByDesign[design.id]?.liveUsage).toBeUndefined();
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(0);
 
-    // Visible design valid turn_end updates lastUsage live.
+    // Visible design valid turn_end updates its own liveUsage and bumps usageRefreshVersion.
     listener?.(
       durable('turn_end', 11, {
         finalText: '',
         usage: { inputTokens: 500, outputTokens: 150, costUsd: 0.02 },
       }),
     );
-    expect(useCodesignStore.getState().lastUsage).toEqual({
+    expect(useCodesignStore.getState().generationByDesign[design.id]?.liveUsage).toEqual({
       inputTokens: 500,
       outputTokens: 150,
       costUsd: 0.02,
     });
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(1);
 
-    // Malformed payload on visible design must not clobber valid lastUsage.
+    // Malformed payload on visible design must not clobber valid liveUsage.
     listener?.(
       durable('turn_end', 12, {
         finalText: '',
@@ -843,10 +856,11 @@ describe('durable run refresh recovery', () => {
         },
       }),
     );
-    expect(useCodesignStore.getState().lastUsage).toEqual({
+    expect(useCodesignStore.getState().generationByDesign[design.id]?.liveUsage).toEqual({
       inputTokens: 500,
       outputTokens: 150,
       costUsd: 0.02,
     });
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(1);
   });
 });

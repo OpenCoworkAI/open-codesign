@@ -142,16 +142,20 @@ export function useAgentStream(): void {
         isFiniteUsageNumber(event.usage.outputTokens) &&
         isFiniteUsageNumber(event.usage.costUsd)
       ) {
-        const state = useCodesignStore.getState();
-        const active = state.generationByDesign[event.designId];
-        if (
-          state.currentDesignId === event.designId &&
-          active?.generationId === event.generationId
-        ) {
-          const { usage, rejected } = coerceUsageSnapshot(event.usage);
-          if (rejected.length === 0) {
-            useCodesignStore.setState({ lastUsage: usage });
-          }
+        const { usage, rejected } = coerceUsageSnapshot(event.usage);
+        if (rejected.length === 0) {
+          useCodesignStore.setState((state) => {
+            const active = state.generationByDesign[event.designId];
+            if (active?.generationId !== event.generationId) return {};
+            const isCurrentDesign = state.currentDesignId === event.designId;
+            return {
+              generationByDesign: {
+                ...state.generationByDesign,
+                [event.designId]: { ...active, liveUsage: usage },
+              },
+              ...(isCurrentDesign ? { usageRefreshVersion: state.usageRefreshVersion + 1 } : {}),
+            };
+          });
         }
       }
       const current = inFlight.current.get(event.generationId);
@@ -500,9 +504,6 @@ export function useAgentStream(): void {
                 ? 'idle'
                 : 'error'
             : state.generationStage),
-        ...(visible && event.response
-          ? { lastUsage: coerceUsageSnapshot(event.response).usage }
-          : {}),
         ...(visible && event.message && event.outcome !== 'cancelled'
           ? { errorMessage: event.message, lastError: event.message }
           : {}),

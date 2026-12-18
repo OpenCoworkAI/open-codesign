@@ -67,7 +67,6 @@ function buildSelectedDesignState(
     iframeErrors: [],
     selectedElement: null,
     lastPromptInput: null,
-    lastUsage: null,
     designsViewOpen: false,
     chatMessages: [],
     chatViewEpoch: state.chatViewEpoch + 1,
@@ -102,7 +101,6 @@ function buildFreshDesignState(state: CodesignState, designId: string): Partial<
     iframeErrors: [],
     selectedElement: null,
     lastPromptInput: null,
-    lastUsage: null,
     designsViewOpen: false,
     chatMessages: [],
     chatViewEpoch: state.chatViewEpoch + 1,
@@ -484,7 +482,6 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
           set({
             currentDesignId: null,
             previewSource: null,
-            lastUsage: null,
             canvasTabs: DEFAULT_CANVAS_TABS,
             activeCanvasTab: 0,
           });
