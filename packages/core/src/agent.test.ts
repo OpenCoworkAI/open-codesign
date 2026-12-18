@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AgentEvent, AgentMessage, AgentOptions } from '@earendil-works/pi-agent-core';
+import type { RetryReason } from '@open-codesign/providers';
 import type {
   LoadedSkill,
   ModelRef,
@@ -255,6 +256,7 @@ vi.mock('@earendil-works/pi-agent-core', () => {
 
       this.emit({ type: 'agent_start' });
       this.emit({ type: 'turn_start' });
+      this.state.messages.push(...(script.messagesBeforeAssistant ?? []));
       const assistantMsg: AgentMessage = {
         role: 'assistant',
         // biome-ignore lint/suspicious/noExplicitAny: matches pi-ai Api/Provider literal unions in mocks.
@@ -2593,6 +2595,83 @@ describe('generateViaAgent() — transport-level retry', () => {
     expect(onRetry).toHaveBeenCalledTimes(2);
     expect(onRetry.mock.calls[0]?.[0].delayMs).toBeGreaterThan(0);
     expect(onRetry.mock.calls[1]?.[0].delayMs).toBeGreaterThan(onRetry.mock.calls[0]?.[0].delayMs);
+  });
+
+  describe('transport backoff', () => {
+    const input = { prompt: 'design a dashboard', history: [], model: MODEL, apiKey: 'sk-test' };
+
+    function completedToolResult(): AgentMessage {
+      return {
+        role: 'toolResult',
+        toolCallId: `read-${agentCalls.length}`,
+        toolName: 'read',
+        content: [{ type: 'text', text: 'file contents' }],
+        details: {},
+        isError: false,
+        timestamp: Date.now(),
+      };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      scriptedAgent = { assistantText: '', stopReason: 'error', errorMessage: 'Connection error.' };
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('resets consecutive backoff after the resumed agent completes a tool result', async () => {
+      const onRetry = vi.fn<(info: RetryReason) => void>();
+      const result = generateViaAgent(input, {
+        onRetry,
+        fs: makeStubFs({ 'App.jsx': SAMPLE_HTML }),
+      });
+      await vi.advanceTimersByTimeAsync(750);
+      scriptedAgent.messagesBeforeAssistant = [completedToolResult()];
+      await vi.advanceTimersByTimeAsync(1500);
+      scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+      await vi.advanceTimersByTimeAsync(750);
+
+      await expect(result).resolves.toMatchObject({ artifacts: [expect.anything()] });
+      expect(onRetry.mock.calls.map(([info]) => info.delayMs)).toEqual([750, 1500, 750]);
+      expect(onRetry).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          attempt: 1,
+          totalAttempts: 2,
+          totalAttempt: 3,
+          maxTotalAttempts: 6,
+        }),
+      );
+      expect(agentCalls[3]?.options.initialState?.messages?.at(-1)?.role).toBe('toolResult');
+    });
+
+    it('stops after six retries even with progress on every continuation', async () => {
+      const onRetry = vi.fn(() => {
+        scriptedAgent.messagesBeforeAssistant = [completedToolResult()];
+      });
+      const failure = expect(generateViaAgent(input, { onRetry })).rejects.toThrow(
+        'Connection error.',
+      );
+      await vi.advanceTimersByTimeAsync(6 * 750);
+      await failure;
+      expect(agentCalls).toHaveLength(7);
+      expect(onRetry).toHaveBeenCalledTimes(6);
+      expect(onRetry).toHaveBeenLastCalledWith(
+        expect.objectContaining({ attempt: 1, totalAttempt: 6, maxTotalAttempts: 6 }),
+      );
+    });
+
+    it('aborts midway through backoff without constructing a replacement agent', async () => {
+      const controller = new AbortController();
+      const onRetry = vi.fn();
+      const result = generateViaAgent({ ...input, signal: controller.signal }, { onRetry });
+      await vi.advanceTimersByTimeAsync(375);
+      expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ delayMs: 750 }));
+      controller.abort();
+      await expect(result).rejects.toMatchObject({ code: ERROR_CODES.PROVIDER_ABORTED });
+      expect(agentCalls).toHaveLength(1);
+    });
   });
 
   it('retries OpenAI SDK Connection error. from the last clean boundary', async () => {

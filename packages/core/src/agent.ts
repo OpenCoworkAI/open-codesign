@@ -928,8 +928,7 @@ export interface GenerateViaAgentDeps {
   activeMessages?: ActiveRunMessages | undefined;
   /** Optional subscriber for Agent lifecycle + streaming events. */
   onEvent?: ((event: AgentEvent) => void) | undefined;
-  /** Retry callback — invoked with placeholder reasons today; present so the
-   *  IPC layer can reuse the same onRetry signature as the legacy path. */
+  /** Transport retries report both consecutive and run-wide retry counts. */
   onRetry?: ((info: RetryReason) => void) | undefined;
   /** Tools the agent can call. When set, overrides the built-in default toolset.
    * Pass `[]` to explicitly run without tools in focused tests. */
@@ -1718,6 +1717,8 @@ async function generateViaAgentInternal(
     deps.onRetry?.({
       attempt: consecutiveTransportRetries,
       totalAttempts: MAX_TRANSPORT_RETRIES,
+      totalAttempt: totalTransportRetries,
+      maxTotalAttempts: MAX_TOTAL_TRANSPORT_RETRIES,
       delayMs,
       reason: `transport retry: ${checkMsg.errorMessage}`,
     });
@@ -1737,6 +1738,7 @@ async function generateViaAgentInternal(
       };
       input.signal?.addEventListener('abort', onAbort, { once: true });
     });
+    assertNotCancelled();
     if (runHalted()) break;
 
     capturedGetApiKeyError = null;
