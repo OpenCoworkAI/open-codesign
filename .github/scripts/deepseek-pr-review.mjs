@@ -1,53 +1,105 @@
 import {
   assertNonEmptyParsedString,
+  buildCacheFriendlySystemPrompt,
   callDeepSeekJsonWithRetries,
   ensureBotSignature,
+  filterUnifiedDiff,
+  isLowSignalDiffPath,
+  isMainModule,
   listPullRequestFiles,
   loadEventPayload,
   loadPullRequestFileExcerpts,
   loadRepoDocs,
+  loadRepoDocsWithSpecs,
   printUsage,
   readTextFileIfExists,
   requireEnv,
   runGh,
   runGit,
+  serializeDocs,
   truncate,
   writeTempJson,
 } from './deepseek-common.mjs';
 
-function buildSystemPrompt(basePrompt) {
-  return `${basePrompt}
+export const PR_REVIEW_DOC_SPECS = Object.freeze([
+  { fallbackPaths: ['AGENTS.md', 'CLAUDE.md'], maxChars: 7000 },
+  { path: '.github/PULL_REQUEST_TEMPLATE.md', maxChars: 2000 },
+  { path: 'package.json', maxChars: 4000 },
+]);
 
-Implementation note:
-- You are running through DeepSeek chat completions, not Codex tools.
-- Return ONLY valid JSON with the shape {"body":"FULL_MARKDOWN_REVIEW_BODY"}.
-- Put every finding directly in the review body itself.
-- Do not assume inline review comments are available.
-- Keep the markdown body ready to post as a summary-only GitHub PR review.`;
+export function buildSystemPrompt(basePrompt, docs = []) {
+  return buildCacheFriendlySystemPrompt({
+    basePrompt,
+    implementationNotes: [
+      'You are running through DeepSeek chat completions, not Codex tools.',
+      'Return ONLY valid JSON with the shape {"body":"FULL_MARKDOWN_REVIEW_BODY"}.',
+      'Put every finding directly in the review body itself.',
+      'Do not assume inline review comments are available.',
+      'Keep the markdown body ready to post as a summary-only GitHub PR review.',
+    ],
+    docs,
+  });
 }
 
-function serializeDocs(docs) {
-  if (docs.length === 0) {
-    return 'No repo docs were found in this checkout.';
-  }
-  return docs.map((doc) => `## ${doc.path}\n${doc.content}`).join('\n\n');
-}
-
-function serializeFiles(files) {
+export function serializeFiles(files) {
   if (files.length === 0) {
     return 'No changed files metadata available.';
   }
   return files
-    .map((file) =>
-      [
-        `### ${file.filename}`,
-        `status: ${file.status}`,
-        `additions: ${file.additions}`,
-        `deletions: ${file.deletions}`,
-        file.patch ? truncate(file.patch, 6000, `${file.filename} patch`) : '[no patch available]',
-      ].join('\n'),
-    )
-    .join('\n\n');
+    .map((file) => {
+      const rename = file.previous_filename ? ` (renamed from ${file.previous_filename})` : '';
+      const omitted = isLowSignalDiffPath(file.filename)
+        ? ' [diff omitted: low-signal/generated file]'
+        : '';
+      return `- ${file.filename}${rename} | ${file.status} | +${file.additions}/-${file.deletions}${omitted}`;
+    })
+    .join('\n');
+}
+
+function buildFallbackDiffFromFiles(files) {
+  const patches = files
+    .filter((file) => file.patch && !isLowSignalDiffPath(file.filename))
+    .map((file) => `### ${file.filename}\n${truncate(file.patch, 6000, `${file.filename} patch`)}`);
+  return patches.join('\n\n');
+}
+
+export function buildPrReviewUserPrompt({
+  repo,
+  prNumber,
+  currentHeadSha,
+  isFollowUpReview,
+  prMeta,
+  files,
+  excerpts,
+  releaseContext,
+  diff,
+  followUpContext,
+}) {
+  const filteredDiff = filterUnifiedDiff(diff) || buildFallbackDiffFromFiles(files);
+  return [
+    `Repo: ${repo}`,
+    `PR number: ${prNumber}`,
+    `Current head SHA: ${currentHeadSha}`,
+    `Review mode hint: ${isFollowUpReview ? 'follow-up after new commits' : 'initial'}`,
+    '',
+    'PR metadata:',
+    JSON.stringify(prMeta, null, 2),
+    '',
+    'Changed files summary (full unified diff below; per-file patches omitted to avoid duplication):',
+    serializeFiles(files),
+    '',
+    'PR head file excerpts:',
+    serializeExcerpts(excerpts),
+    '',
+    'Release/distribution context:',
+    truncate(releaseContext, 60000, 'release distribution context'),
+    '',
+    'Unified diff:',
+    truncate(filteredDiff, 140000, 'PR diff'),
+    '',
+    'Follow-up context:',
+    followUpContext,
+  ].join('\n');
 }
 
 function serializeExcerpts(excerpts) {
@@ -198,17 +250,7 @@ async function main() {
   );
   const files = listPullRequestFiles(repo, prNumber);
   const diff = loadPullRequestDiff(prNumber, repo, prMeta);
-  const docs = loadRepoDocs(
-    [
-      'CLAUDE.md',
-      'AGENTS.md',
-      'README.md',
-      '.github/PULL_REQUEST_TEMPLATE.md',
-      'package.json',
-      'pnpm-lock.yaml',
-    ],
-    7000,
-  );
+  const docs = loadRepoDocsWithSpecs(PR_REVIEW_DOC_SPECS);
   const excerpts = loadPullRequestFileExcerpts(
     prNumber,
     files.map((file) => file.filename),
@@ -226,12 +268,14 @@ async function main() {
     ]);
     let compareDiff = '';
     if (latestBotReviewCommit && latestBotReviewCommit !== currentHeadSha) {
-      compareDiff = runGh([
-        'api',
-        '-H',
-        'Accept: application/vnd.github.v3.diff',
-        `repos/${repo}/compare/${latestBotReviewCommit}...${currentHeadSha}`,
-      ]);
+      compareDiff = filterUnifiedDiff(
+        runGh([
+          'api',
+          '-H',
+          'Accept: application/vnd.github.v3.diff',
+          `repos/${repo}/compare/${latestBotReviewCommit}...${currentHeadSha}`,
+        ]),
+      );
     }
     followUpContext = [
       'Previous bot review:',
@@ -246,40 +290,26 @@ async function main() {
       .join('\n\n');
   }
 
-  const userPrompt = [
-    `Repo: ${repo}`,
-    `PR number: ${prNumber}`,
-    `Current head SHA: ${currentHeadSha}`,
-    `Review mode hint: ${isFollowUpReview ? 'follow-up after new commits' : 'initial'}`,
-    '',
-    'PR metadata:',
-    JSON.stringify(prMeta, null, 2),
-    '',
-    'Repository docs:',
-    serializeDocs(docs),
-    '',
-    'Changed files and patches:',
-    serializeFiles(files),
-    '',
-    'PR head file excerpts:',
-    serializeExcerpts(excerpts),
-    '',
-    'Release/distribution context:',
-    truncate(releaseContext, 60000, 'release distribution context'),
-    '',
-    'Unified diff:',
-    truncate(diff, 140000, 'PR diff'),
-    '',
-    'Follow-up context:',
+  const systemPrompt = buildSystemPrompt(prompt, docs);
+  const userPrompt = buildPrReviewUserPrompt({
+    repo,
+    prNumber,
+    currentHeadSha,
+    isFollowUpReview,
+    prMeta,
+    files,
+    excerpts,
+    releaseContext,
+    diff,
     followUpContext,
-  ].join('\n');
+  });
 
   const { parsed, usage } = await callDeepSeekJsonWithRetries({
     apiKey,
     baseUrl,
     model,
     effort,
-    systemPrompt: buildSystemPrompt(prompt),
+    systemPrompt,
     userPrompt,
     // Review reasoning and final JSON share the output budget; keep recovery bounded.
     maxTokens: 16_384,
@@ -319,7 +349,9 @@ async function main() {
   printUsage('DeepSeek PR review', usage);
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message);
-  process.exit(1);
-});
+if (isMainModule(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.stack || error.message);
+    process.exit(1);
+  });
+}

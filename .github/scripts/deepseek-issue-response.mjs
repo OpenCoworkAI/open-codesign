@@ -1,9 +1,11 @@
 import {
   assertNonEmptyParsedString,
+  buildCacheFriendlySystemPrompt,
   callDeepSeekJsonWithRetries,
   ensureBotSignature,
+  isMainModule,
   loadEventPayload,
-  loadRepoDocs,
+  loadRepoDocsWithSpecs,
   printUsage,
   readTextFileIfExists,
   requireEnv,
@@ -12,21 +14,47 @@ import {
   writeTempJson,
 } from './deepseek-common.mjs';
 
-function buildSystemPrompt(basePrompt) {
-  return `${basePrompt}
+export const ISSUE_RESPONSE_DOC_SPECS = Object.freeze([
+  { fallbackPaths: ['AGENTS.md', 'CLAUDE.md'], maxChars: 6000 },
+  { path: 'README.md', maxChars: 3500 },
+  { path: 'package.json', maxChars: 4000 },
+]);
 
-Implementation note:
-- You are running through DeepSeek chat completions, not Codex tools.
-- Return ONLY valid JSON with the shape {"body":"FULL_MARKDOWN_ISSUE_COMMENT"}.
-- Keep the comment ready to post directly to GitHub.
-- If you cite code or docs, cite only lines that appear in the supplied repo snippets.`;
+export function buildSystemPrompt(basePrompt, docs = []) {
+  return buildCacheFriendlySystemPrompt({
+    basePrompt,
+    implementationNotes: [
+      'You are running through DeepSeek chat completions, not Codex tools.',
+      'Return ONLY valid JSON with the shape {"body":"FULL_MARKDOWN_ISSUE_COMMENT"}.',
+      'Keep the comment ready to post directly to GitHub.',
+      'If you cite code or docs, cite only lines that appear in the supplied repo snippets.',
+    ],
+    docs,
+  });
 }
 
-function serializeDocs(docs) {
-  if (docs.length === 0) {
-    return 'No repo docs were found in this checkout.';
-  }
-  return docs.map((doc) => `## ${doc.path}\n${doc.content}`).join('\n\n');
+export function buildIssueResponseUserPrompt({
+  repo,
+  issueNumber,
+  eventName,
+  currentComment,
+  issue,
+  searchSnippets,
+}) {
+  return [
+    `Repo: ${repo}`,
+    `Issue number: ${issueNumber}`,
+    `GitHub event: ${eventName}`,
+    currentComment
+      ? `Current human follow-up comment:\n${JSON.stringify(currentComment, null, 2)}`
+      : 'Current human follow-up comment: none; this is an initial issue response.',
+    '',
+    'Issue metadata:',
+    JSON.stringify(issue, null, 2),
+    '',
+    'Repository search snippets:',
+    searchSnippets.length > 0 ? searchSnippets.join('\n') : 'No relevant repo snippets found.',
+  ].join('\n');
 }
 
 async function main() {
@@ -63,37 +91,26 @@ async function main() {
       'number,title,body,labels,author,url,comments',
     ]),
   );
-  const docs = loadRepoDocs(
-    ['CLAUDE.md', 'AGENTS.md', 'README.md', 'package.json', 'pnpm-lock.yaml'],
-    7000,
-  );
+  const docs = loadRepoDocsWithSpecs(ISSUE_RESPONSE_DOC_SPECS);
   const searchInput = [issue.title, issue.body || '', currentComment?.body || ''].join('\n');
   const searchSnippets = searchRepoSnippets(searchInput, 50);
 
-  const userPrompt = [
-    `Repo: ${repo}`,
-    `Issue number: ${issueNumber}`,
-    `GitHub event: ${eventName}`,
-    currentComment
-      ? `Current human follow-up comment:\n${JSON.stringify(currentComment, null, 2)}`
-      : 'Current human follow-up comment: none; this is an initial issue response.',
-    '',
-    'Issue metadata:',
-    JSON.stringify(issue, null, 2),
-    '',
-    'Repository docs:',
-    serializeDocs(docs),
-    '',
-    'Repository search snippets:',
-    searchSnippets.length > 0 ? searchSnippets.join('\n') : 'No relevant repo snippets found.',
-  ].join('\n');
+  const systemPrompt = buildSystemPrompt(prompt, docs);
+  const userPrompt = buildIssueResponseUserPrompt({
+    repo,
+    issueNumber,
+    eventName,
+    currentComment,
+    issue,
+    searchSnippets,
+  });
 
   const { parsed, usage } = await callDeepSeekJsonWithRetries({
     apiKey,
     baseUrl,
     model,
     effort,
-    systemPrompt: buildSystemPrompt(prompt),
+    systemPrompt,
     userPrompt,
   });
 
@@ -110,7 +127,9 @@ async function main() {
   printUsage('DeepSeek issue response', usage);
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message);
-  process.exit(1);
-});
+if (isMainModule(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.stack || error.message);
+    process.exit(1);
+  });
+}
