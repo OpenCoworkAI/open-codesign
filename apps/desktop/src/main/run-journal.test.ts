@@ -347,4 +347,127 @@ describe('RunJournal', () => {
       { designId: 'design-a', startedAt: 10, inputTokens: 12, outputTokens: 8, costUsd: 0.03 },
     ]);
   });
+
+  it('tracks cumulative turn_end usage in flight and preserves it if the run fails or cancels', async () => {
+    const journal = new RunJournal(directory);
+    await start(journal, 'run-cancel', 'design-a', 20);
+    await journal.append(
+      event('run-cancel', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: { inputTokens: 1000, outputTokens: 250, costUsd: 0.01 },
+      }),
+    );
+    await journal.append(
+      event('run-cancel', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: { inputTokens: 2500, outputTokens: 600, costUsd: 0.025 },
+      }),
+    );
+    await expect(journal.usageRecords()).resolves.toEqual([
+      { designId: 'design-a', startedAt: 20, inputTokens: 2500, outputTokens: 600, costUsd: 0.025 },
+    ]);
+
+    await journal.append(
+      event('run-cancel', 'design-a', { type: 'run_settled', outcome: 'cancelled' }),
+    );
+    const reopened = new RunJournal(directory);
+    await expect(reopened.usageRecords()).resolves.toEqual([
+      { designId: 'design-a', startedAt: 20, inputTokens: 2500, outputTokens: 600, costUsd: 0.025 },
+    ]);
+  });
+
+  it('preserves cumulative turn_end usage when a run fails and does not regress on retry settlement', async () => {
+    const journal = new RunJournal(directory);
+    await start(journal, 'run-fail', 'design-a', 30);
+    await journal.append(
+      event('run-fail', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: { inputTokens: 400, outputTokens: 100, costUsd: 0.008 },
+      }),
+    );
+    await journal.append(
+      event('run-fail', 'design-a', { type: 'run_settled', outcome: 'failed', message: 'boom' }),
+    );
+
+    await start(journal, 'run-retry', 'design-b', 40);
+    await journal.append(
+      event('run-retry', 'design-b', {
+        type: 'turn_end',
+        finalText: '',
+        usage: { inputTokens: 80, outputTokens: 7, costUsd: 0.08 },
+      }),
+    );
+    const trimmedResponse: GenerateResponse = {
+      message: 'done after retry',
+      artifacts: [],
+      inputTokens: 50,
+      outputTokens: 4,
+      costUsd: 0.05,
+    };
+    await journal.append(
+      event('run-retry', 'design-b', {
+        type: 'run_settled',
+        outcome: 'completed',
+        response: trimmedResponse,
+      }),
+    );
+
+    const reopened = new RunJournal(directory);
+    await expect(reopened.usageRecords()).resolves.toEqual([
+      { designId: 'design-a', startedAt: 30, inputTokens: 400, outputTokens: 100, costUsd: 0.008 },
+      { designId: 'design-b', startedAt: 40, inputTokens: 80, outputTokens: 7, costUsd: 0.08 },
+    ]);
+  });
+
+  it('ignores malformed turn_end usage on append and replay while keeping valid usage and legacy events', async () => {
+    const journal = new RunJournal(directory);
+    await start(journal, 'run-malformed', 'design-a', 50);
+    // Legacy turn_end without usage stays valid.
+    await journal.append(event('run-malformed', 'design-a', { type: 'turn_end', finalText: 'hi' }));
+    await journal.append(
+      event('run-malformed', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: { inputTokens: 300, outputTokens: 90, costUsd: 0.015 },
+      }),
+    );
+    // Malformed payloads must not wipe the prior valid usage to zeros.
+    await journal.append(
+      event('run-malformed', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: {} as unknown as { inputTokens: number; outputTokens: number; costUsd: number },
+      }),
+    );
+    await journal.append(
+      event('run-malformed', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: {
+          inputTokens: 'bad',
+          outputTokens: 1,
+          costUsd: 0,
+        } as unknown as { inputTokens: number; outputTokens: number; costUsd: number },
+      }),
+    );
+
+    await expect(journal.usageRecords()).resolves.toEqual([
+      { designId: 'design-a', startedAt: 50, inputTokens: 300, outputTokens: 90, costUsd: 0.015 },
+    ]);
+
+    const reopened = new RunJournal(directory);
+    const recovered = await reopened.recover({});
+    await expect(reopened.usageRecords()).resolves.toEqual([
+      { designId: 'design-a', startedAt: 50, inputTokens: 300, outputTokens: 90, costUsd: 0.015 },
+    ]);
+    const turnEnds = recovered.events.filter((item) => item.type === 'turn_end');
+    expect(turnEnds).toHaveLength(4);
+    expect(turnEnds[0]?.usage).toBeUndefined();
+    expect(turnEnds[1]?.usage).toEqual({ inputTokens: 300, outputTokens: 90, costUsd: 0.015 });
+    expect(turnEnds[2]?.usage).toBeUndefined();
+    expect(turnEnds[3]?.usage).toBeUndefined();
+  });
 });

@@ -344,6 +344,12 @@ export interface AgentStreamEvent {
   // turn_end
   finalText?: string;
   chatPersisted?: boolean;
+  /** Cumulative run token/cost usage reported at the end of each turn. */
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+  };
   // tool_call_start
   toolName?: string;
   command?: string;

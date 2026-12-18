@@ -110,6 +110,7 @@ import { createWebResearchRun } from '../web-research-run';
 import { withStableWorkspacePath } from '../workspace-path-lock';
 import { listWorkspaceFilesAt, readWorkspaceFilesAt } from '../workspace-reader';
 import { finalAssistantTextForTurn } from './assistant-text';
+import { accumulateTurnUsage, reconcileRunUsage } from './run-usage';
 import { allocateAssetPath, createRuntimeTextEditorFs, resolveLocalAssetRefs } from './runtime-fs';
 import { summarizeToolResultForStream, toolExecutionStatusForStream } from './tool-log';
 
@@ -862,6 +863,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
     let deltaCount = 0;
     let turnTextBuffer = '';
     let toolCount = 0;
+    const runUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
     const renderUiKit = makeUiKitRenderer();
     const judgeVisualParity = makeJudgeVisualParity(
       async ({ systemPrompt, userText, userImages, maxTokens, signal: judgeSignal }) => {
@@ -1101,7 +1103,11 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             return;
           }
           if (event.type === 'turn_end') {
-            const msg = event.message as { content?: Array<{ type: string; text?: string }> };
+            const msg = event.message as {
+              content?: Array<{ type: string; text?: string }>;
+              usage?: { input?: unknown; output?: unknown; cost?: { total?: unknown } };
+            };
+            const hasUsage = accumulateTurnUsage(runUsage, msg.usage);
             const rawText = (msg.content ?? [])
               .filter(
                 (c): c is { type: 'text'; text: string } =>
@@ -1122,7 +1128,13 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                 payload: { text: finalText },
               });
             }
-            sendEvent({ ...baseCtx, type: 'turn_end', finalText, chatPersisted });
+            sendEvent({
+              ...baseCtx,
+              type: 'turn_end',
+              finalText,
+              chatPersisted,
+              ...(hasUsage ? { usage: { ...runUsage } } : {}),
+            });
             return;
           }
           if (event.type === 'agent_end') {
@@ -1139,13 +1151,19 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
           activeMessageRuns.delete(id);
         }
       })
-      .then((result) => ({
-        ...result,
-        artifacts: result.artifacts.map((artifact) => ({
-          ...artifact,
-          content: resolveLocalAssetRefs(artifact.content, fsMap),
-        })),
-      }));
+      .then((result) => {
+        const finalUsage = reconcileRunUsage(runUsage, result);
+        return {
+          ...result,
+          inputTokens: finalUsage.inputTokens,
+          outputTokens: finalUsage.outputTokens,
+          costUsd: finalUsage.costUsd,
+          artifacts: result.artifacts.map((artifact) => ({
+            ...artifact,
+            content: resolveLocalAssetRefs(artifact.content, fsMap),
+          })),
+        };
+      });
   };
 
   /** In-flight requests: generationId → AbortController */
