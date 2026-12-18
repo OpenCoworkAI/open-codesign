@@ -777,7 +777,17 @@ describe('durable run refresh recovery', () => {
   });
 
   it('does not leak lastUsage from a background design settlement into the viewed design', () => {
-    useCodesignStore.setState({ lastUsage: null });
+    const visibleUsage = { inputTokens: 120, outputTokens: 30, costUsd: 0.01 };
+    useCodesignStore.setState({
+      lastUsage: visibleUsage,
+      generationByDesign: {
+        'other-design': {
+          generationId: 'durable',
+          stage: 'streaming',
+          awaitingResponse: false,
+        },
+      },
+    });
     listener?.({
       ...durable('run_settled', 11, {
         outcome: 'completed',
@@ -791,6 +801,7 @@ describe('durable run refresh recovery', () => {
       }),
       designId: 'other-design',
     });
-    expect(useCodesignStore.getState().lastUsage).toBeNull();
+    expect(useCodesignStore.getState().generationByDesign['other-design']).toBeUndefined();
+    expect(useCodesignStore.getState().lastUsage).toEqual(visibleUsage);
   });
 });
