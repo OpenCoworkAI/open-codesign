@@ -776,6 +776,35 @@ describe('durable run refresh recovery', () => {
     expect(useCodesignStore.getState().isGenerating).toBe(false);
   });
 
+  it('does not leak lastUsage from a background design settlement into the viewed design', () => {
+    const visibleUsage = { inputTokens: 120, outputTokens: 30, costUsd: 0.01 };
+    useCodesignStore.setState({
+      lastUsage: visibleUsage,
+      generationByDesign: {
+        'other-design': {
+          generationId: 'durable',
+          stage: 'streaming',
+          awaitingResponse: false,
+        },
+      },
+    });
+    listener?.({
+      ...durable('run_settled', 11, {
+        outcome: 'completed',
+        response: {
+          message: 'Done',
+          artifacts: [],
+          inputTokens: 888,
+          outputTokens: 222,
+          costUsd: 0.04,
+        },
+      }),
+      designId: 'other-design',
+    });
+    expect(useCodesignStore.getState().generationByDesign['other-design']).toBeUndefined();
+    expect(useCodesignStore.getState().lastUsage).toEqual(visibleUsage);
+  });
+
   it('updates live lastUsage on turn_end only for the visible design and ignores malformed payloads', () => {
     const initialVisibleUsage = { inputTokens: 100, outputTokens: 20, costUsd: 0.005 };
     useCodesignStore.setState({ lastUsage: initialVisibleUsage });

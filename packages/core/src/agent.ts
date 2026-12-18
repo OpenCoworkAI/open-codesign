@@ -928,8 +928,7 @@ export interface GenerateViaAgentDeps {
   activeMessages?: ActiveRunMessages | undefined;
   /** Optional subscriber for Agent lifecycle + streaming events. */
   onEvent?: ((event: AgentEvent) => void) | undefined;
-  /** Retry callback — invoked with placeholder reasons today; present so the
-   *  IPC layer can reuse the same onRetry signature as the legacy path. */
+  /** Transport retries report both consecutive and run-wide retry counts. */
   onRetry?: ((info: RetryReason) => void) | undefined;
   /** Tools the agent can call. When set, overrides the built-in default toolset.
    * Pass `[]` to explicitly run without tools in focused tests. */
@@ -1633,9 +1632,15 @@ async function generateViaAgentInternal(
 
   // Post-agent recovery:
   // - Retry transport-level failures from the interrupted user/tool-result boundary.
+  //   Reset consecutive retries whenever the resumed run completes additional
+  //   messages, bounded by a run-wide total cap so long multi-turn runs survive
+  //   isolated transient gateway hiccups without looping infinitely.
   // - Retry reasoning_content round-trip failures once with thinking off,
   //   preserving the current transcript up to the failed provider response.
-  let transportRetryCount = 0;
+  const MAX_TOTAL_TRANSPORT_RETRIES = 6;
+  let consecutiveTransportRetries = 0;
+  let totalTransportRetries = 0;
+  let lastRetryCleanCount = -1;
   let reasoningFallbackUsed = false;
   while (true) {
     const checkMsg = findFinalAssistantMessage(agent.state.messages);
@@ -1678,7 +1683,16 @@ async function generateViaAgentInternal(
       continue;
     }
 
-    if (transportRetryCount >= MAX_TRANSPORT_RETRIES) break;
+    const cleanMessages = stripTerminalAssistantFailure(agent.state.messages);
+    if (lastRetryCleanCount >= 0 && cleanMessages.length > lastRetryCleanCount) {
+      consecutiveTransportRetries = 0;
+    }
+    if (
+      consecutiveTransportRetries >= MAX_TRANSPORT_RETRIES ||
+      totalTransportRetries >= MAX_TOTAL_TRANSPORT_RETRIES
+    ) {
+      break;
+    }
     const retryableTransportFailure =
       checkMsg.stopReason === 'error'
         ? isTransportLevelError(checkMsg.errorMessage)
@@ -1688,21 +1702,45 @@ async function generateViaAgentInternal(
           );
     if (!retryableTransportFailure) break;
 
-    transportRetryCount++;
+    consecutiveTransportRetries++;
+    totalTransportRetries++;
+    lastRetryCleanCount = cleanMessages.length;
+    const delayMs = 750 * consecutiveTransportRetries;
     log.warn('[generate] step=transport_retry', {
       ...ctx,
-      attempt: transportRetryCount,
+      attempt: consecutiveTransportRetries,
+      totalAttempt: totalTransportRetries,
       maxAttempts: MAX_TRANSPORT_RETRIES,
+      delayMs,
       reason: checkMsg.errorMessage,
     });
     deps.onRetry?.({
-      attempt: transportRetryCount,
+      attempt: consecutiveTransportRetries,
       totalAttempts: MAX_TRANSPORT_RETRIES,
-      delayMs: 0,
+      totalAttempt: totalTransportRetries,
+      maxTotalAttempts: MAX_TOTAL_TRANSPORT_RETRIES,
+      delayMs,
       reason: `transport retry: ${checkMsg.errorMessage}`,
     });
 
-    const cleanMessages = stripTerminalAssistantFailure(agent.state.messages);
+    await new Promise<void>((resolve) => {
+      if (input.signal?.aborted) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        input.signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, delayMs);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      input.signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    assertNotCancelled();
+    if (runHalted()) break;
+
     capturedGetApiKeyError = null;
     agent = createRetryAgent(cleanMessages, reasoningFallbackUsed ? 'off' : thinkingLevel);
 
@@ -1712,7 +1750,8 @@ async function generateViaAgentInternal(
     } catch (err) {
       log.error('[generate] step=transport_retry.fail', {
         ...ctx,
-        attempt: transportRetryCount,
+        attempt: consecutiveTransportRetries,
+        totalAttempt: totalTransportRetries,
         ms: Date.now() - retryStart,
         errorClass: err instanceof Error ? err.constructor.name : typeof err,
       });

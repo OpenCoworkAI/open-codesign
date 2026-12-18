@@ -1,5 +1,5 @@
-import { DEFAULT_SOURCE_ENTRY } from '@open-codesign/shared';
 import {
+  inferPreviewSourcePath,
   resolveDesignPreviewSource,
   type WorkspacePreviewReadResult,
 } from '../../preview/workspace-source.js';
@@ -67,6 +67,7 @@ function buildSelectedDesignState(
     iframeErrors: [],
     selectedElement: null,
     lastPromptInput: null,
+    lastUsage: null,
     designsViewOpen: false,
     chatMessages: [],
     chatViewEpoch: state.chatViewEpoch + 1,
@@ -101,6 +102,7 @@ function buildFreshDesignState(state: CodesignState, designId: string): Partial<
     iframeErrors: [],
     selectedElement: null,
     lastPromptInput: null,
+    lastUsage: null,
     designsViewOpen: false,
     chatMessages: [],
     chatViewEpoch: state.chatViewEpoch + 1,
@@ -118,6 +120,10 @@ function buildFreshDesignState(state: CodesignState, designId: string): Partial<
 
 export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActions {
   let initializingDesign: Promise<void> | null = null;
+  let selectionEpoch = 0;
+
+  const isCurrentSelection = (epoch: number, designId: string): boolean =>
+    selectionEpoch === epoch && get().currentDesignId === designId;
 
   async function initializeCurrentDesign(): Promise<void> {
     await get().loadDesigns();
@@ -187,6 +193,7 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
             : demoInputId === undefined
               ? await window.codesign.snapshots.createDesign(name, workspacePath)
               : await window.codesign.snapshots.createDesign(name, workspacePath, demoInputId);
+        selectionEpoch += 1;
         set((state) => buildFreshDesignState(state, design.id));
         void get().syncActiveMessages(design.id);
         await get().loadDesigns();
@@ -207,19 +214,21 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
     async switchDesign(id: string) {
       if (!window.codesign) return;
       void get().syncActiveMessages(id);
+      const epoch = ++selectionEpoch;
       const state = get();
       if (state.currentDesignId === id) {
         set({ designsViewOpen: false });
         void (async () => {
           try {
             const snapshots = await window.codesign?.snapshots.list(id);
-            if (!snapshots || get().currentDesignId !== id) return;
+            if (!snapshots || !isCurrentSelection(epoch, id)) return;
             const latest = snapshots[0] ?? null;
             const fresh = await resolveDesignPreview(
               id,
               latest ? latest.artifactSource : null,
               Boolean(get().designs.find((d) => d.id === id)?.designSystemId),
             );
+            if (!isCurrentSelection(epoch, id)) return;
             if (fresh !== null && fresh.content !== get().previewSource) {
               const refreshed = recordPreviewSourceInPool(
                 get().previewSourceByDesign,
@@ -234,6 +243,7 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
               });
             }
           } catch (err) {
+            if (!isCurrentSelection(epoch, id)) return;
             const msg = err instanceof Error ? err.message : tr('errors.unknown');
             get().pushToast({
               variant: 'error',
@@ -268,12 +278,13 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
           id,
           cachedSource,
         );
+        const cachedSourcePath = inferPreviewSourcePath(cachedSource);
         set((s) =>
           buildSelectedDesignState(s, {
             designId: id,
             previewSource: cachedSource,
             pool: incomingPool,
-            sourcePath: DEFAULT_SOURCE_ENTRY,
+            sourcePath: cachedSourcePath,
           }),
         );
         void get().loadChatForCurrentDesign();
@@ -281,25 +292,45 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
         void (async () => {
           try {
             const snapshots = await window.codesign?.snapshots.list(id);
-            if (!snapshots || get().currentDesignId !== id) return;
+            if (!snapshots || !isCurrentSelection(epoch, id)) return;
             const latest = snapshots[0] ?? null;
             const fresh = await resolveDesignPreview(
               id,
               latest ? latest.artifactSource : null,
               Boolean(get().designs.find((d) => d.id === id)?.designSystemId),
             );
-            if (fresh !== null && fresh.content !== get().previewSource) {
-              const refreshed = recordPreviewSourceInPool(
-                get().previewSourceByDesign,
-                get().recentDesignIds,
-                id,
-                fresh.content,
-              );
-              set({
-                previewSource: fresh.content,
-                previewSourceByDesign: refreshed.cache,
-                recentDesignIds: refreshed.recent,
-              });
+            if (!isCurrentSelection(epoch, id)) return;
+            if (fresh !== null) {
+              const contentChanged = fresh.content !== get().previewSource;
+              const currentTabs = get().canvasTabs;
+              const needsTabPathFix =
+                currentTabs.length === 2 &&
+                currentTabs[0]?.kind === 'files' &&
+                currentTabs[1]?.kind === 'file' &&
+                currentTabs[1].path === cachedSourcePath &&
+                fresh.path !== cachedSourcePath;
+              if (contentChanged || needsTabPathFix) {
+                const refreshed = contentChanged
+                  ? recordPreviewSourceInPool(
+                      get().previewSourceByDesign,
+                      get().recentDesignIds,
+                      id,
+                      fresh.content,
+                    )
+                  : null;
+                set({
+                  ...(refreshed
+                    ? {
+                        previewSource: fresh.content,
+                        previewSourceByDesign: refreshed.cache,
+                        recentDesignIds: refreshed.recent,
+                      }
+                    : {}),
+                  ...(needsTabPathFix
+                    ? { canvasTabs: [...DEFAULT_CANVAS_TABS, { kind: 'file', path: fresh.path }] }
+                    : {}),
+                });
+              }
             }
           } catch {
             // Background refresh failure is harmless — cached preview remains.
@@ -329,14 +360,14 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
       void (async () => {
         try {
           const snapshots = await window.codesign?.snapshots.list(id);
-          if (!snapshots || get().currentDesignId !== id) return;
+          if (!snapshots || !isCurrentSelection(epoch, id)) return;
           const latest = snapshots[0] ?? null;
           const source = await resolveDesignPreview(
             id,
             latest ? latest.artifactSource : null,
             Boolean(get().designs.find((d) => d.id === id)?.designSystemId),
           );
-          if (get().currentDesignId !== id) return;
+          if (!isCurrentSelection(epoch, id)) return;
           const refreshed = recordPreviewSourceInPool(
             get().previewSourceByDesign,
             get().recentDesignIds,
@@ -353,7 +384,7 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
             activeCanvasTab: 0,
           });
         } catch (err) {
-          if (get().currentDesignId !== id) return;
+          if (!isCurrentSelection(epoch, id)) return;
           const msg = err instanceof Error ? err.message : tr('errors.unknown');
           get().pushToast({
             variant: 'error',
@@ -448,10 +479,12 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
         const wasCurrent = get().currentDesignId === id;
         await get().loadDesigns();
         if (wasCurrent) {
+          selectionEpoch += 1;
           const remaining = get().designs;
           set({
             currentDesignId: null,
             previewSource: null,
+            lastUsage: null,
             canvasTabs: DEFAULT_CANVAS_TABS,
             activeCanvasTab: 0,
           });

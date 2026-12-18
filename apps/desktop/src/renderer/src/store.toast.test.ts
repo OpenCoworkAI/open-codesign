@@ -47,6 +47,36 @@ describe('pushToast error cap', () => {
     }
     expect(useCodesignStore.getState().toasts).toHaveLength(6);
   });
+
+  it('moves a repeated passive error to the newest position', () => {
+    const { pushToast } = useCodesignStore.getState();
+    const error = {
+      variant: 'error' as const,
+      title: 'Generation failed',
+      description: 'Connection error.',
+    };
+    pushToast(error);
+    const other = pushToast({ ...error, description: 'Timeout.' });
+    const newest = pushToast(error);
+
+    expect(useCodesignStore.getState().toasts.map((t) => t.id)).toEqual([other, newest]);
+  });
+
+  it('keeps distinct actions and passive errors with identical text', () => {
+    const { pushToast } = useCodesignStore.getState();
+    const error = { variant: 'error' as const, title: 'Failed', description: 'Missing API key' };
+    const first = vi.fn();
+    const second = vi.fn();
+    pushToast({ ...error, action: { label: 'Fix', onClick: first } });
+    pushToast(error);
+    pushToast({ ...error, action: { label: 'Fix', onClick: second } });
+
+    expect(useCodesignStore.getState().toasts.map((t) => t.action?.onClick)).toEqual([
+      first,
+      undefined,
+      second,
+    ]);
+  });
 });
 
 describe('reportableErrorToast', () => {

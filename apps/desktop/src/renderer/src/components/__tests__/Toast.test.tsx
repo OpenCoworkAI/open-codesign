@@ -1,6 +1,11 @@
+// @vitest-environment happy-dom
+
+import { initI18n } from '@open-codesign/i18n';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCodesignStore } from '../../store';
-import { AUTO_DISMISS_MS, scheduleAutoDismiss } from '../Toast';
+import { AUTO_DISMISS_MS, scheduleAutoDismiss, ToastViewport } from '../Toast';
 
 describe('Toast auto-dismiss', () => {
   beforeEach(() => {
@@ -47,6 +52,51 @@ describe('Toast auto-dismiss', () => {
     expect(AUTO_DISMISS_MS.success).toBe(5000);
     expect(AUTO_DISMISS_MS.info).toBe(5000);
     expect(AUTO_DISMISS_MS.error).toBeNull();
+  });
+});
+
+describe('ToastViewport', () => {
+  it('hides toasts in fullscreen while transient notices expire on schedule', async () => {
+    await initI18n('en');
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const { pushToast, setPreviewFullscreen } = useCodesignStore.getState();
+    const titles = () => useCodesignStore.getState().toasts.map((t) => t.title);
+    const advance = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    try {
+      pushToast({ variant: 'error', title: 'Failed' });
+      pushToast({ variant: 'info', title: 'Starting' });
+      act(() => root.render(<ToastViewport />));
+      expect(container.querySelector('[role="status"]')?.textContent).toContain('Starting');
+
+      advance(2000);
+      act(() => {
+        setPreviewFullscreen(true);
+        pushToast({ variant: 'success', title: 'Saved' });
+      });
+      expect(container.firstElementChild?.hasAttribute('hidden')).toBe(true);
+      advance(2999);
+      expect(titles()).toEqual(['Failed', 'Starting', 'Saved']);
+      advance(1);
+      expect(titles()).toEqual(['Failed', 'Saved']);
+      advance(2000);
+      expect(titles()).toEqual(['Failed']);
+
+      act(() => setPreviewFullscreen(false));
+      expect(container.firstElementChild?.hasAttribute('hidden')).toBe(false);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('Failed');
+    } finally {
+      act(() => root.unmount());
+      useCodesignStore.setState({ previewFullscreen: false, toasts: [], reportableErrors: [] });
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

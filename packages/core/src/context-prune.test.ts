@@ -232,4 +232,79 @@ describe('buildTransformContext — size-based block compaction with recent-turn
       }),
     );
   });
+
+  it('compacts pi-ai canonical toolCall.arguments for older turns outside the window', async () => {
+    const log = mockLogger();
+    const transform = buildTransformContext(log);
+    const bulk = 'z'.repeat(30_000);
+    const assistantWithArgs = (toolCallId: string, fileText: string): AgentMessage =>
+      ({
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: toolCallId,
+            name: 'str_replace_based_edit_tool',
+            arguments: { command: 'create', path: 'index.html', file_text: fileText },
+          },
+        ],
+      }) as unknown as AgentMessage;
+
+    const original = assistantWithArgs('call-args-old', bulk);
+    const messages: AgentMessage[] = [
+      userMsg('build'),
+      original,
+      toolResult('call-args-old', 'ok'),
+      assistantWithArgs('t1', 'small'),
+      toolResult('t1', 'ok'),
+      assistantWithArgs('t2', 'small'),
+      toolResult('t2', 'ok'),
+    ];
+    const out = await transform(messages);
+    const oldAssistant = out[1] as {
+      content: Array<{
+        type?: string;
+        id?: string;
+        arguments?: { _summarized?: boolean; _origBytes?: number };
+      }>;
+    };
+    const tc = oldAssistant.content.find((c) => c.type === 'toolCall');
+    expect(tc?.id).toBe('call-args-old');
+    expect(tc?.arguments?._summarized).toBe(true);
+    expect(tc?.arguments?._origBytes ?? 0).toBeGreaterThan(30_000);
+    expect(messages[1]).toBe(original);
+    expect(original).toStrictEqual(assistantWithArgs('call-args-old', bulk));
+    expect(log.info).toHaveBeenCalledWith(
+      '[context-prune] step=caps',
+      expect.objectContaining({
+        reason: expect.stringContaining('tool_call_input'),
+      }),
+    );
+  });
+
+  it('ignores non-wire toolResult.details when estimating byte cap so preview metadata does not trigger aggressive prune', async () => {
+    const log = mockLogger();
+    const onAggressivePrune = vi.fn();
+    const transform = buildTransformContext(log, onAggressivePrune);
+    const hugeDetailsScreenshot = `data:image/png;base64,${'X'.repeat(400_000)}`;
+    const previewResult: AgentMessage = {
+      role: 'toolResult',
+      toolCallId: 'p1',
+      content: [{ type: 'text', text: 'preview ok' }],
+      details: { screenshot: hugeDetailsScreenshot },
+    } as unknown as AgentMessage;
+
+    const recentBody = 'y'.repeat(12_000);
+    const messages: AgentMessage[] = [
+      userMsg('build'),
+      assistantWithToolCall('p1', 'old'),
+      previewResult,
+      assistantWithToolCall('p2', 'latest'),
+      toolResult('p2', recentBody),
+    ];
+    const out = await transform(messages);
+    expect(onAggressivePrune).not.toHaveBeenCalled();
+    const latest = out[4] as { content: Array<{ text?: string }> };
+    expect(latest.content[0]?.text).toBe(recentBody);
+  });
 });
