@@ -528,11 +528,12 @@ describe('extractGenerationTimeoutError', () => {
     expect(recovered?.code).toBe('GENERATION_TIMEOUT');
     expect(recovered?.message).toContain('3s');
     expect(recovered?.message).toContain('Settings');
+    expect(shouldRecordDiagnosticError(recovered, controller.signal)).toBe(true);
   });
 
-  it('returns null when the controller was aborted by a user-initiated cancel (no reason set)', () => {
+  it('returns null when the controller was cancelled by the user', () => {
     const controller = new AbortController();
-    controller.abort();
+    cancelGenerationRequest('gen-1', new Map([['gen-1', controller]]), { info: vi.fn() });
     expect(extractGenerationTimeoutError(controller.signal)).toBeNull();
   });
 
@@ -549,21 +550,36 @@ describe('extractGenerationTimeoutError', () => {
 });
 
 describe('shouldRecordDiagnosticError', () => {
-  it('returns false for user-initiated PROVIDER_ABORTED cancellations', () => {
-    expect(
-      shouldRecordDiagnosticError(new CodesignError('Generation cancelled', 'PROVIDER_ABORTED')),
-    ).toBe(false);
+  const aborted = new CodesignError('Request was aborted', 'PROVIDER_ABORTED');
+
+  it('skips only PROVIDER_ABORTED after Stop', () => {
+    const controller = new AbortController();
+    cancelGenerationRequest('gen-1', new Map([['gen-1', controller]]), { info: vi.fn() });
+
+    expect(controller.signal.reason).toMatchObject({ name: 'AbortError' });
+    expect(shouldRecordDiagnosticError(aborted, controller.signal)).toBe(false);
+    const failure = new CodesignError('Connection error', 'PROVIDER_ERROR');
+    expect(shouldRecordDiagnosticError(failure, controller.signal)).toBe(true);
+    expect(shouldRecordDiagnosticError(new Error('unexpected'), controller.signal)).toBe(true);
   });
 
-  it('returns true for generation timeouts, provider errors, and generic errors', () => {
-    expect(
-      shouldRecordDiagnosticError(
-        new CodesignError('Generation aborted after 30s', 'GENERATION_TIMEOUT'),
-      ),
-    ).toBe(true);
-    expect(
-      shouldRecordDiagnosticError(new CodesignError('Connection error.', 'PROVIDER_ERROR')),
-    ).toBe(true);
-    expect(shouldRecordDiagnosticError(new Error('unexpected'))).toBe(true);
+  it('records upstream aborts with a live signal or no signal (title generation)', () => {
+    expect(shouldRecordDiagnosticError(aborted, new AbortController().signal)).toBe(true);
+    expect(shouldRecordDiagnosticError(aborted)).toBe(true);
+  });
+
+  it('records an internal abort even if Stop arrives later', () => {
+    const controller = new AbortController();
+    controller.abort(new Error('journal failed'));
+    expect(shouldRecordDiagnosticError(aborted, controller.signal)).toBe(true);
+
+    cancelGenerationRequest('gen-1', new Map([['gen-1', controller]]), { info: vi.fn() });
+    expect(shouldRecordDiagnosticError(aborted, controller.signal)).toBe(true);
+  });
+
+  it('records a shutdown abort with the default AbortError', () => {
+    const controller = new AbortController();
+    controller.abort();
+    expect(shouldRecordDiagnosticError(aborted, controller.signal)).toBe(true);
   });
 });

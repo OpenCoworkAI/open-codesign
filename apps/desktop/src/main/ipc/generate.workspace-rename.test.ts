@@ -96,6 +96,7 @@ vi.mock('@open-codesign/core', async (importOriginal) => {
   return {
     ...actual,
     buildDesignContextPack: vi.fn(actual.buildDesignContextPack),
+    generateTitle: vi.fn(),
     generateViaAgent: vi.fn(async (input: unknown) => {
       coreCalls.generateInputs.push(input);
       generateControl.markStarted();
@@ -201,6 +202,7 @@ import {
   type AskInput,
   type AskResult,
   buildDesignContextPack,
+  generateTitle,
   generateViaAgent,
   makeAskTool,
   makeTextEditorTool,
@@ -547,6 +549,78 @@ describe('generate IPC workspace rename coordination', () => {
       ).toHaveLength(1);
       expect(JSON.stringify(context)).not.toContain('sk-aaaaaaaaaaaaaaaaaaaaa');
       expect(JSON.stringify(context)).not.toContain('authorization');
+    } finally {
+      dispose();
+    }
+  });
+  it.each([
+    {
+      channel: 'codesign:v1:generate',
+      payload: {
+        schemaVersion: 1,
+        prompt: 'Make a heading',
+        history: [],
+        model: { provider: 'mock-provider', modelId: 'mock-model' },
+      },
+    },
+    {
+      channel: 'codesign:apply-comment',
+      payload: {
+        artifactSource: '<h1>Title</h1>',
+        comment: 'Enlarge the heading',
+        selection: {
+          selector: 'h1',
+          tag: 'h1',
+          outerHTML: '<h1>Title</h1>',
+          rect: { top: 0, left: 0, width: 100, height: 20 },
+        },
+      },
+    },
+  ])('records provider aborts but skips explicit Stop for $channel', async ({
+    channel,
+    payload,
+  }) => {
+    const db = initTestDb();
+    const design = createDesign(db, 'Abort diagnostics');
+    updateDesignWorkspace(db, design.id, defaultWorkspaceRoot);
+    const dispose = registerGenerateIpc({ db, getMainWindow: () => null });
+    const run = (generationId: string) =>
+      getHandler(channel)(null, { ...payload, designId: design.id, generationId });
+    try {
+      vi.mocked(generateViaAgent).mockImplementationOnce(async () => {
+        getHandler('codesign:v1:cancel-generation')(null, {
+          schemaVersion: 1,
+          generationId: 'stopped',
+        });
+        throw new CodesignError('Request was aborted', 'PROVIDER_ABORTED');
+      });
+      await expect(run('stopped')).rejects.toMatchObject({ code: 'PROVIDER_ABORTED' });
+      expect(listDiagnosticEvents(db)).toEqual([]);
+
+      vi.mocked(generateViaAgent).mockRejectedValueOnce(
+        new CodesignError('Request was aborted', 'PROVIDER_ABORTED'),
+      );
+      await expect(run('upstream')).rejects.toMatchObject({ code: 'PROVIDER_ABORTED' });
+      expect(listDiagnosticEvents(db)).toMatchObject([
+        { runId: 'upstream', code: 'PROVIDER_ABORTED' },
+      ]);
+    } finally {
+      dispose();
+    }
+  });
+  it('records provider aborts during title generation', async () => {
+    const db = initTestDb();
+    const dispose = registerGenerateIpc({ db, getMainWindow: () => null });
+    try {
+      vi.mocked(generateTitle).mockRejectedValueOnce(
+        new CodesignError('Request was aborted', 'PROVIDER_ABORTED'),
+      );
+      await expect(
+        getHandler('codesign:v1:generate-title')(null, { prompt: 'A heading' }),
+      ).rejects.toMatchObject({ code: 'PROVIDER_ABORTED' });
+      expect(listDiagnosticEvents(db)).toMatchObject([
+        { scope: 'title', code: 'PROVIDER_ABORTED' },
+      ]);
     } finally {
       dispose();
     }
