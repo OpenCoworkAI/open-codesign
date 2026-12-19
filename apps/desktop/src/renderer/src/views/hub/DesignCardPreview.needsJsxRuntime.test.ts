@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   clearPreviewCardCachesForTest,
   hubScrollRootForCard,
+  injectThumbnailStyle,
   needsJsxRuntime,
+  needsThumbnailScripts,
   parseCachedPreview,
   readPreviewSourceForCard,
   workspaceBaseHrefForPreview,
@@ -49,6 +51,23 @@ ReactDOM.createRoot(document.getElementById('root')).render(<App/>);`;
         `function App(){return <p/>;}\nReactDOM.createRoot(document.getElementById('root')).render(<App/>);`,
       ),
     ).toBe(true);
+  });
+
+  it('enables thumbnail scripts for inline-script HTML documents and injects freeze shim', () => {
+    const canvasGame =
+      '<!doctype html><html><head></head><body><canvas></canvas><script>requestAnimationFrame(loop)</script></body></html>';
+    expect(needsJsxRuntime(canvasGame, 'index.html')).toBe(false);
+    expect(needsThumbnailScripts(canvasGame, 'index.html')).toBe(true);
+    expect(
+      needsThumbnailScripts('<!doctype html><html><body>static</body></html>', 'index.html'),
+    ).toBe(false);
+
+    const frozen = injectThumbnailStyle(canvasGame, true);
+    expect(frozen).toContain('window.requestAnimationFrame=function');
+    expect(frozen).toContain('window.AudioContext=noopAc');
+    expect(frozen.indexOf('window.requestAnimationFrame=function')).toBeLessThan(
+      frozen.indexOf('<script>requestAnimationFrame(loop)'),
+    );
   });
 });
 

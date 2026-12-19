@@ -25,15 +25,30 @@ html, body { overflow: hidden !important; margin: 0 !important; }
 video, audio { display: none !important; }
 </style>`;
 
-function injectThumbnailStyle(srcDoc: string): string {
-  if (/<\/head>/i.test(srcDoc)) {
-    return srcDoc.replace(/<\/head>/i, `${THUMBNAIL_STYLE}</head>`);
+// Freeze JS animation loops and audio in Hub thumbnail iframes after the
+// initial paint frames so Canvas/SVG/DOM-hydrated HTML designs render a true
+// first-frame snapshot without running 60fps loops or WebAudio in the Hub.
+const THUMBNAIL_FREEZE_SHIM = `<script>(function(){try{var n=0,origRaf=window.requestAnimationFrame;if(typeof origRaf==='function'){window.requestAnimationFrame=function(cb){if(n>=3)return 0;n++;return origRaf.call(window,cb);};}window.setInterval=function(){return 0;};var noopAc=function(){};window.AudioContext=noopAc;window.webkitAudioContext=noopAc;}catch(_e){}})();</script>`;
+
+export function injectThumbnailStyle(srcDoc: string, freezeScripts = false): string {
+  const headInject = freezeScripts ? `${THUMBNAIL_FREEZE_SHIM}${THUMBNAIL_STYLE}` : THUMBNAIL_STYLE;
+  if (freezeScripts && /<head\b[^>]*>/i.test(srcDoc)) {
+    return srcDoc
+      .replace(/<head\b[^>]*>/i, (m) => `${m}${THUMBNAIL_FREEZE_SHIM}`)
+      .replace(/<\/head>/i, `${THUMBNAIL_STYLE}</head>`);
   }
-  return THUMBNAIL_STYLE + srcDoc;
+  if (/<\/head>/i.test(srcDoc)) {
+    return srcDoc.replace(/<\/head>/i, `${headInject}</head>`);
+  }
+  return headInject + srcDoc;
 }
 
 export function needsJsxRuntime(source: string, path?: string): boolean {
   return requiresPreviewScripts(source, path);
+}
+
+export function needsThumbnailScripts(source: string, path?: string): boolean {
+  return requiresPreviewScripts(source, path) || /<script\b/i.test(source);
 }
 
 export interface DesignCardPreviewProps {
@@ -341,10 +356,12 @@ export function DesignCardPreview({ design }: DesignCardPreviewProps) {
     };
   }, [visible, design.id, design.updatedAt, isGenerating]);
 
-  // JSX sources need the React+Babel runtime wrapper; HTML documents render directly.
+  // JSX sources need React+Babel; script-driven HTML (Canvas, SVG+JS, vanilla
+  // apps) also needs scripts for its initial frame. We pair allow-scripts with
+  // THUMBNAIL_FREEZE_SHIM so animations freeze after initial paint.
   const previewSourcePath = previewSource?.path ?? DEFAULT_SOURCE_ENTRY;
-  const isJsx = useMemo(
-    () => (previewSource ? needsJsxRuntime(previewSource.content, previewSourcePath) : false),
+  const allowThumbnailScripts = useMemo(
+    () => (previewSource ? needsThumbnailScripts(previewSource.content, previewSourcePath) : false),
     [previewSource, previewSourcePath],
   );
   const srcDoc = useMemo(() => {
@@ -353,8 +370,8 @@ export function DesignCardPreview({ design }: DesignCardPreviewProps) {
       path: previewSourcePath,
       baseHref: workspaceBaseHrefForPreview(design, previewSourcePath),
     });
-    return injectThumbnailStyle(base);
-  }, [design, previewSource, previewSourcePath]);
+    return injectThumbnailStyle(base, allowThumbnailScripts);
+  }, [allowThumbnailScripts, design, previewSource, previewSourcePath]);
 
   return (
     <div ref={rootRef} className="absolute inset-0 overflow-hidden bg-white">
@@ -376,7 +393,7 @@ export function DesignCardPreview({ design }: DesignCardPreviewProps) {
           <iframe
             title={design.name}
             srcDoc={srcDoc}
-            sandbox={isJsx ? 'allow-scripts' : ''}
+            sandbox={allowThumbnailScripts ? 'allow-scripts' : ''}
             className="pointer-events-none border-0"
             style={{ width: '1280px', height: '960px' }}
           />
