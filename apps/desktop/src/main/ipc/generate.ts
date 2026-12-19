@@ -38,6 +38,7 @@ import {
   readProviderFailureContext,
   summarizeUsageBudget,
   type UsageTotals,
+  usageCacheHitRate,
 } from '@open-codesign/shared';
 import { computeFingerprint } from '@open-codesign/shared/fingerprint';
 import type { BrowserWindow as ElectronBrowserWindow, WebContents } from 'electron';
@@ -111,7 +112,13 @@ import { createWebResearchRun } from '../web-research-run';
 import { withStableWorkspacePath } from '../workspace-path-lock';
 import { listWorkspaceFilesAt, readWorkspaceFilesAt } from '../workspace-reader';
 import { finalAssistantTextForTurn } from './assistant-text';
-import { accumulateTurnUsage, reconcileRunUsage } from './run-usage';
+import {
+  type AccumulatedRunUsage,
+  accumulateTurnUsage,
+  extractTurnStepUsage,
+  type RawTurnUsage,
+  reconcileRunUsage,
+} from './run-usage';
 import { allocateAssetPath, createRuntimeTextEditorFs, resolveLocalAssetRefs } from './runtime-fs';
 import { summarizeToolResultForStream, toolExecutionStatusForStream } from './tool-log';
 
@@ -865,7 +872,10 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
     let deltaCount = 0;
     let turnTextBuffer = '';
     let toolCount = 0;
-    const runUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    let turnIndex = 0;
+    let turnStartedAt: number | null = null;
+    let firstDeltaAt: number | null = null;
+    const runUsage: AccumulatedRunUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
     const renderUiKit = makeUiKitRenderer();
     const judgeVisualParity = makeJudgeVisualParity(
       async ({ systemPrompt, userText, userImages, maxTokens, signal: judgeSignal }) => {
@@ -1018,20 +1028,39 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
           : {}),
         onEvent: (event: AgentEvent) => {
           if (event.type === 'turn_start') {
+            turnIndex += 1;
+            turnStartedAt = Date.now();
+            firstDeltaAt = null;
             deltaCount = 0;
             turnTextBuffer = '';
             toolCount = 0;
-            logIpc.info('agent.turn_start', { generationId: id });
+            logIpc.info('agent.turn_start', { generationId: id, turn: turnIndex });
           } else if (event.type === 'message_update') {
             const ame = event.assistantMessageEvent;
+            if (
+              firstDeltaAt === null &&
+              (ame.type === 'text_delta' ||
+                ame.type === 'thinking_delta' ||
+                ame.type === 'toolcall_delta')
+            ) {
+              firstDeltaAt = Date.now();
+            }
             if (ame.type === 'text_delta') {
               deltaCount += 1;
               if (typeof ame.delta === 'string') turnTextBuffer += ame.delta;
             }
           } else if (event.type === 'tool_execution_start') {
             toolCount += 1;
-            logIpc.info('agent.tool_start', { generationId: id, tool: event.toolName });
+            toolStartedAt.set(event.toolCallId, Date.now());
+            logIpc.info('agent.tool_start', {
+              generationId: id,
+              turn: turnIndex,
+              tool: event.toolName,
+            });
           } else if (event.type === 'tool_execution_end') {
+            const now = Date.now();
+            const startedAt = toolStartedAt.get(event.toolCallId) ?? now;
+            const durationMs = Math.max(0, now - startedAt);
             const streamedResult = summarizeToolResultForStream(event.toolName, event.result);
             const streamStatus = toolExecutionStatusForStream({
               ...event,
@@ -1039,18 +1068,37 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             });
             logIpc.info('agent.tool_end', {
               generationId: id,
+              turn: turnIndex,
               tool: event.toolName,
+              ms: durationMs,
               isError: streamStatus.status === 'error',
               status: streamStatus.status,
             });
           } else if (event.type === 'turn_end') {
+            const now = Date.now();
+            const msg = event.message as { usage?: RawTurnUsage };
+            const stepUsage = extractTurnStepUsage(msg.usage);
+            const cacheHitRate = usageCacheHitRate(stepUsage);
             logIpc.info('agent.turn_end', {
               generationId: id,
+              turn: turnIndex,
+              ms: turnStartedAt !== null ? Math.max(0, now - turnStartedAt) : 0,
+              ...(turnStartedAt !== null && firstDeltaAt !== null
+                ? { ttftMs: Math.max(0, firstDeltaAt - turnStartedAt) }
+                : {}),
               deltas: deltaCount,
               tools: toolCount,
+              inputTokens: stepUsage.inputTokens,
+              outputTokens: stepUsage.outputTokens,
+              cacheReadTokens: stepUsage.cacheReadTokens,
+              cacheWriteTokens: stepUsage.cacheWriteTokens,
+              ...(cacheHitRate !== null
+                ? { cacheHitRate: Math.round(cacheHitRate * 1000) / 1000 }
+                : {}),
+              costUsd: stepUsage.costUsd,
             });
           } else if (event.type === 'agent_end') {
-            logIpc.info('agent.end', { generationId: id });
+            logIpc.info('agent.end', { generationId: id, turns: turnIndex });
           }
           if (designId === null) return;
           if (event.type === 'turn_start') {
@@ -1065,7 +1113,6 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             return;
           }
           if (event.type === 'tool_execution_start') {
-            toolStartedAt.set(event.toolCallId, Date.now());
             const argsObj =
               typeof event.args === 'object' && event.args !== null
                 ? (event.args as Record<string, unknown>)
@@ -1107,7 +1154,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
           if (event.type === 'turn_end') {
             const msg = event.message as {
               content?: Array<{ type: string; text?: string }>;
-              usage?: { input?: unknown; output?: unknown; cost?: { total?: unknown } };
+              usage?: RawTurnUsage;
             };
             const hasUsage = accumulateTurnUsage(runUsage, msg.usage);
             const rawText = (msg.content ?? [])
@@ -1155,10 +1202,21 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
       })
       .then((result) => {
         const finalUsage = reconcileRunUsage(runUsage, result);
+        const {
+          cacheReadTokens: _rawCacheRead,
+          cacheWriteTokens: _rawCacheWrite,
+          ...restResult
+        } = result;
         return {
-          ...result,
+          ...restResult,
           inputTokens: finalUsage.inputTokens,
           outputTokens: finalUsage.outputTokens,
+          ...(finalUsage.cacheReadTokens !== undefined
+            ? { cacheReadTokens: finalUsage.cacheReadTokens }
+            : {}),
+          ...(finalUsage.cacheWriteTokens !== undefined
+            ? { cacheWriteTokens: finalUsage.cacheWriteTokens }
+            : {}),
           costUsd: finalUsage.costUsd,
           artifacts: result.artifacts.map((artifact) => ({
             ...artifact,

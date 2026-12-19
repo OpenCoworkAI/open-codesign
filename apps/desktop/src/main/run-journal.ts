@@ -19,6 +19,8 @@ type JournalEvent = AgentStreamEvent & { schemaVersion: 1; runId: string; seq: n
 interface RunUsage {
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number;
 }
 
@@ -114,9 +116,17 @@ function parseTurnUsage(value: unknown): RunUsage | undefined {
   ) {
     return undefined;
   }
+  const cacheReadRaw = record['cacheReadTokens'];
+  const cacheWriteRaw = record['cacheWriteTokens'];
+  const cacheReadTokens =
+    isFiniteUsageNumber(cacheReadRaw) && cacheReadRaw > 0 ? cacheReadRaw : undefined;
+  const cacheWriteTokens =
+    isFiniteUsageNumber(cacheWriteRaw) && cacheWriteRaw > 0 ? cacheWriteRaw : undefined;
   return {
     inputTokens: record['inputTokens'],
     outputTokens: record['outputTokens'],
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     costUsd: record['costUsd'],
   };
 }
@@ -126,18 +136,26 @@ function usageFromResponse(response: unknown): RunUsage | undefined {
     return undefined;
   }
   const record = response as Record<string, unknown>;
+  const cacheReadTokens = finiteUsage(record['cacheReadTokens']);
+  const cacheWriteTokens = finiteUsage(record['cacheWriteTokens']);
   return {
     inputTokens: finiteUsage(record['inputTokens']),
     outputTokens: finiteUsage(record['outputTokens']),
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
     costUsd: finiteUsage(record['costUsd']),
   };
 }
 
 function mergeSettledUsage(previous: RunUsage | undefined, settled: RunUsage): RunUsage {
   if (!previous) return settled;
+  const cacheReadTokens = Math.max(previous.cacheReadTokens ?? 0, settled.cacheReadTokens ?? 0);
+  const cacheWriteTokens = Math.max(previous.cacheWriteTokens ?? 0, settled.cacheWriteTokens ?? 0);
   return {
     inputTokens: Math.max(previous.inputTokens, settled.inputTokens),
     outputTokens: Math.max(previous.outputTokens, settled.outputTokens),
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
     costUsd: Math.max(previous.costUsd, settled.costUsd),
   };
 }
@@ -238,6 +256,12 @@ export class RunJournal {
           startedAt: run.startedAt,
           inputTokens: run.usage.inputTokens,
           outputTokens: run.usage.outputTokens,
+          ...(run.usage.cacheReadTokens !== undefined && run.usage.cacheReadTokens > 0
+            ? { cacheReadTokens: run.usage.cacheReadTokens }
+            : {}),
+          ...(run.usage.cacheWriteTokens !== undefined && run.usage.cacheWriteTokens > 0
+            ? { cacheWriteTokens: run.usage.cacheWriteTokens }
+            : {}),
           costUsd: run.usage.costUsd,
         });
       }

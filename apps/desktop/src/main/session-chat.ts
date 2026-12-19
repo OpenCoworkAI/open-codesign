@@ -382,9 +382,17 @@ function parseUsageTotals(value: unknown): UsageTotals | null {
   ) {
     return null;
   }
+  const cacheReadRaw = value['cacheReadTokens'];
+  const cacheWriteRaw = value['cacheWriteTokens'];
+  const cacheReadTokens =
+    isFiniteNonNegative(cacheReadRaw) && cacheReadRaw > 0 ? cacheReadRaw : undefined;
+  const cacheWriteTokens =
+    isFiniteNonNegative(cacheWriteRaw) && cacheWriteRaw > 0 ? cacheWriteRaw : undefined;
   return {
     inputTokens: value['inputTokens'],
     outputTokens: value['outputTokens'],
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     costUsd: value['costUsd'],
   };
 }
@@ -405,9 +413,13 @@ function parseRunUsageUpdate(value: unknown): StoredRunUsageUpdate | null {
 
 function mergeUsageTotals(previous: UsageTotals | undefined, next: UsageTotals): UsageTotals {
   if (!previous) return { ...next };
+  const cacheReadTokens = Math.max(previous.cacheReadTokens ?? 0, next.cacheReadTokens ?? 0);
+  const cacheWriteTokens = Math.max(previous.cacheWriteTokens ?? 0, next.cacheWriteTokens ?? 0);
   return {
     inputTokens: Math.max(previous.inputTokens, next.inputTokens),
     outputTokens: Math.max(previous.outputTokens, next.outputTokens),
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
     costUsd: Math.max(previous.costUsd, next.costUsd),
   };
 }

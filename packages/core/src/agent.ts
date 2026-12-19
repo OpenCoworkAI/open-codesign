@@ -88,6 +88,7 @@ import {
   formatUntrustedContext,
 } from './lib/context-format.js';
 import { NOOP_LOGGER } from './logger.js';
+import { resolveModelCost } from './model-cost.js';
 import type {
   PromptFeatureConfidence,
   PromptFeatureMode,
@@ -144,6 +145,8 @@ interface PiAssistantMessage {
   usage?: {
     input?: number;
     output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
     cost?: { total?: number };
   };
   stopReason: 'stop' | 'length' | 'toolUse' | 'error' | 'aborted';
@@ -326,7 +329,7 @@ function buildPiModel(
     baseUrl: canonicalBase,
     reasoning: inferReasoning(wire, effectiveModelId, canonicalBase),
     input: supportsImageInput(wire, effectiveModelId) ? ['text', 'image'] : ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: resolveModelCost(model, canonicalBase),
     contextWindow: resolveContextWindow(model, canonicalBase, contextWindow),
     maxTokens: 32000,
   };
@@ -725,20 +728,35 @@ function isReasoningContentRoundTripError(errorMessage: string | undefined): boo
 }
 
 function finiteUsageNumber(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-function aggregateAssistantUsage(messages: readonly AgentMessage[]): {
+export function aggregateAssistantUsage(
+  messages: readonly AgentMessage[],
+  startIndex = 0,
+): {
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   costUsd: number;
 } {
-  const totals = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
-  for (const message of messages) {
-    if (message.role !== 'assistant') continue;
+  const totals = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+  };
+  const start = Math.max(0, startIndex);
+  for (let i = start; i < messages.length; i += 1) {
+    const message = messages[i];
+    if (!message || message.role !== 'assistant') continue;
     const usage = (message as PiAssistantMessage).usage;
     totals.inputTokens += finiteUsageNumber(usage?.input);
     totals.outputTokens += finiteUsageNumber(usage?.output);
+    totals.cacheReadTokens += finiteUsageNumber(usage?.cacheRead);
+    totals.cacheWriteTokens += finiteUsageNumber(usage?.cacheWrite);
     totals.costUsd += finiteUsageNumber(usage?.cost?.total);
   }
   return totals;
@@ -1870,12 +1888,14 @@ async function generateViaAgentInternal(
     doneStatus: resourceState.lastDone?.status ?? 'none',
   });
 
-  const usage = aggregateAssistantUsage(agent.state.messages);
+  const usage = aggregateAssistantUsage(agent.state.messages, budgetedHistory.length);
   const output: GenerateOutput = {
     message: stripEmptyFences(collected.text),
     artifacts: collected.artifacts,
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
+    ...(usage.cacheReadTokens > 0 ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+    ...(usage.cacheWriteTokens > 0 ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
     costUsd: usage.costUsd,
     resourceState,
   };

@@ -3,9 +3,12 @@ import {
   type ChatMessageRow,
   type ChatToolCallPayload,
   type ChatUserPayload,
+  formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,
+  totalUsageTokens,
   type UsageTotals,
+  usageCacheHitRate,
 } from '@open-codesign/shared';
 import { FileText } from 'lucide-react';
 import { useEffect, useRef } from 'react';
@@ -46,12 +49,20 @@ function normalizeUsage(value: unknown): UsageTotals | null {
   ) {
     return null;
   }
+  const cacheReadRaw = record['cacheReadTokens'];
+  const cacheWriteRaw = record['cacheWriteTokens'];
+  const cacheReadTokens =
+    isFiniteNonNegative(cacheReadRaw) && cacheReadRaw > 0 ? cacheReadRaw : undefined;
+  const cacheWriteTokens =
+    isFiniteNonNegative(cacheWriteRaw) && cacheWriteRaw > 0 ? cacheWriteRaw : undefined;
   const usage: UsageTotals = {
     inputTokens: record['inputTokens'],
     outputTokens: record['outputTokens'],
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     costUsd: record['costUsd'],
   };
-  return usage.inputTokens + usage.outputTokens > 0 || usage.costUsd > 0 ? usage : null;
+  return totalUsageTokens(usage) > 0 || usage.costUsd > 0 ? usage : null;
 }
 
 function readRunMeta(payload: unknown): { runId?: string; usage?: UsageTotals } {
@@ -68,14 +79,24 @@ function readRunMeta(payload: unknown): { runId?: string; usage?: UsageTotals } 
 
 function TurnUsageLine({ usage, testId }: { usage: UsageTotals; testId: string }) {
   const t = useT();
-  const tokens = formatUsageTokens(usage.inputTokens + usage.outputTokens);
+  const tokens = formatUsageTokens(totalUsageTokens(usage));
+  const hitRate = usageCacheHitRate(usage);
+  const cacheHit = hitRate !== null ? formatUsageCacheHitRate(hitRate) : null;
   const label =
-    usage.costUsd > 0
-      ? t('sidebar.chat.turnUsageWithCost', {
-          tokens,
-          cost: formatUsageCost(usage.costUsd),
-        })
-      : t('sidebar.chat.turnUsage', { tokens });
+    cacheHit !== null
+      ? usage.costUsd > 0
+        ? t('sidebar.chat.turnUsageWithCacheAndCost', {
+            tokens,
+            cacheHit,
+            cost: formatUsageCost(usage.costUsd),
+          })
+        : t('sidebar.chat.turnUsageWithCache', { tokens, cacheHit })
+      : usage.costUsd > 0
+        ? t('sidebar.chat.turnUsageWithCost', {
+            tokens,
+            cost: formatUsageCost(usage.costUsd),
+          })
+        : t('sidebar.chat.turnUsage', { tokens });
   return (
     <p
       data-testid={testId}

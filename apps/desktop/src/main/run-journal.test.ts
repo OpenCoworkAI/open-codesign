@@ -470,4 +470,73 @@ describe('RunJournal', () => {
     expect(turnEnds[2]?.usage).toBeUndefined();
     expect(turnEnds[3]?.usage).toBeUndefined();
   });
+
+  it('persists cacheReadTokens and cacheWriteTokens across turn_end, settlement, and reopen', async () => {
+    const journal = new RunJournal(directory);
+    await start(journal, 'run-cached', 'design-a', 60);
+    await journal.append(
+      event('run-cached', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: {
+          inputTokens: 1200,
+          outputTokens: 300,
+          cacheReadTokens: 8400,
+          cacheWriteTokens: 500,
+          costUsd: 0.02,
+        },
+      }),
+    );
+    await journal.append(
+      event('run-cached', 'design-a', {
+        type: 'run_settled',
+        outcome: 'completed',
+        response: {
+          message: 'done',
+          artifacts: [],
+          inputTokens: 1200,
+          outputTokens: 300,
+          cacheReadTokens: 8400,
+          cacheWriteTokens: 500,
+          costUsd: 0.02,
+        },
+      }),
+    );
+
+    const reopened = new RunJournal(directory);
+    await expect(reopened.usageRecords()).resolves.toEqual([
+      {
+        designId: 'design-a',
+        startedAt: 60,
+        inputTokens: 1200,
+        outputTokens: 300,
+        cacheReadTokens: 8400,
+        cacheWriteTokens: 500,
+        costUsd: 0.02,
+      },
+    ]);
+  });
+
+  it('drops malformed optional cache fields independently without discarding valid turn_end usage', async () => {
+    const journal = new RunJournal(directory);
+    await start(journal, 'run-bad-cache', 'design-a', 70);
+    await journal.append(
+      event('run-bad-cache', 'design-a', {
+        type: 'turn_end',
+        finalText: '',
+        usage: {
+          inputTokens: 500,
+          outputTokens: 120,
+          cacheReadTokens: -10,
+          cacheWriteTokens: null,
+          costUsd: 0.01,
+        } as unknown as { inputTokens: number; outputTokens: number; costUsd: number },
+      }),
+    );
+
+    const reopened = new RunJournal(directory);
+    await expect(reopened.usageRecords()).resolves.toEqual([
+      { designId: 'design-a', startedAt: 70, inputTokens: 500, outputTokens: 120, costUsd: 0.01 },
+    ]);
+  });
 });

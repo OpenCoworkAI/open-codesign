@@ -330,7 +330,11 @@ vi.mock('@earendil-works/pi-ai', () => ({
   getProviders: () => [],
 }));
 
-import { generateViaAgent, sanitizeOpenAIResponsesPayloadForStoreFalse } from './agent.js';
+import {
+  aggregateAssistantUsage,
+  generateViaAgent,
+  sanitizeOpenAIResponsesPayloadForStoreFalse,
+} from './agent.js';
 import { applyComment } from './index.js';
 
 const MODEL: ModelRef = { provider: 'anthropic', modelId: 'claude-sonnet-4-6' };
@@ -1114,6 +1118,8 @@ describe('generateViaAgent()', () => {
     expect(result.message).toContain('Here is your design.');
     expect(result.inputTokens).toBe(42);
     expect(result.outputTokens).toBe(84);
+    expect('cacheReadTokens' in result).toBe(false);
+    expect('cacheWriteTokens' in result).toBe(false);
     expect(result.costUsd).toBeCloseTo(0.0012);
     expect(result.resourceState?.mutationSeq).toBe(0);
   });
@@ -1163,7 +1169,54 @@ describe('generateViaAgent()', () => {
 
     expect(result.inputTokens).toBe(1120);
     expect(result.outputTokens).toBe(340);
+    expect(result.cacheReadTokens).toBe(11);
+    expect(result.cacheWriteTokens).toBe(22);
     expect(result.costUsd).toBeCloseTo(0.0493);
+  });
+
+  it('excludes seeded history usage when startIndex is passed to aggregateAssistantUsage', () => {
+    const historyAssistant = {
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      model: 'mock-model',
+      content: [{ type: 'text', text: 'earlier reply' }],
+      usage: {
+        input: 900,
+        output: 200,
+        cacheRead: 500,
+        cacheWrite: 100,
+        totalTokens: 1700,
+        cost: { input: 0.01, output: 0.02, cacheRead: 0.001, cacheWrite: 0.002, total: 0.033 },
+      },
+      stopReason: 'stop',
+      timestamp: 1,
+    } as unknown as AgentMessage;
+    const currentAssistant = {
+      role: 'assistant',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      model: 'mock-model',
+      content: [{ type: 'text', text: 'new reply' }],
+      usage: {
+        input: 100,
+        output: 50,
+        cacheRead: 800,
+        cacheWrite: -5,
+        totalTokens: 950,
+        cost: { input: 0.001, output: 0.002, cacheRead: 0.0005, cacheWrite: 0, total: 0.0035 },
+      },
+      stopReason: 'stop',
+      timestamp: 2,
+    } as unknown as AgentMessage;
+
+    expect(aggregateAssistantUsage([historyAssistant, currentAssistant], 1)).toEqual({
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 800,
+      cacheWriteTokens: 0,
+      costUsd: 0.0035,
+    });
   });
 
   it('falls back to legacy index.html when App.jsx is absent', async () => {

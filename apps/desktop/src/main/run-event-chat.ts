@@ -27,12 +27,26 @@ function readUsageTotals(value: unknown): UsageTotals | null {
   ) {
     return null;
   }
+  const cacheReadRaw = record['cacheReadTokens'];
+  const cacheWriteRaw = record['cacheWriteTokens'];
+  const cacheReadTokens =
+    isFiniteNonNegative(cacheReadRaw) && cacheReadRaw > 0 ? cacheReadRaw : undefined;
+  const cacheWriteTokens =
+    isFiniteNonNegative(cacheWriteRaw) && cacheWriteRaw > 0 ? cacheWriteRaw : undefined;
   const usage: UsageTotals = {
     inputTokens: record['inputTokens'],
     outputTokens: record['outputTokens'],
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     costUsd: record['costUsd'],
   };
-  return usage.inputTokens + usage.outputTokens > 0 || usage.costUsd > 0 ? usage : null;
+  return usage.inputTokens +
+    usage.outputTokens +
+    (usage.cacheReadTokens ?? 0) +
+    (usage.cacheWriteTokens ?? 0) >
+    0 || usage.costUsd > 0
+    ? usage
+    : null;
 }
 
 /** Repair in bounded batches so launch recovery can service the renderer. */
