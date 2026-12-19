@@ -2,8 +2,9 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeRuntimeVerifier } from './done-verify';
+import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 import { isHarnessDocumentRequest, runPreview } from './preview-runtime';
 
 interface FakeRequest {
@@ -26,37 +27,55 @@ vi.mock('puppeteer-core', async () => {
   return {
     default: {
       launch: async () => {
-        const handlers = new Map<string, (arg: unknown) => void>();
-        const page = {
-          viewport: () => ({ width: 1280, height: 800 }),
-          setViewport: async () => {},
-          setRequestInterception: async () => {},
-          evaluateOnNewDocument: async () => {},
-          on: (event: string, handler: (arg: unknown) => void) => handlers.set(event, handler),
-          goto: async (url: string) => {
-            const request: FakeRequest = {
-              url: () => url,
-              isNavigationRequest: () => true,
-              resourceType: () => 'document',
-              respond: vi.fn(async () => {}),
-              continue: vi.fn(async () => {}),
-              abort: vi.fn(async () => {}),
-            };
-            browser.navigations.push({
-              url,
-              existedOnDisk: existsSync(fileURLToPath(url)),
-              request,
-            });
-            handlers.get('request')?.(request);
-            await vi.waitFor(() => expect(request.respond).toHaveBeenCalled());
-          },
-          evaluate: async (fn: { name: string }) =>
-            fn.name === 'collectLayoutSamples'
-              ? samples({ viewportWidth: 1280, documentWidth: 1280 })
-              : { nodes: 1, width: 1280, height: 800 },
-          close: async () => {},
+        const createPage = () => {
+          const handlers = new Map<string, (arg: unknown) => void>();
+          return {
+            viewport: () => ({ width: 1280, height: 800 }),
+            setViewport: async () => {},
+            setRequestInterception: async () => {},
+            evaluateOnNewDocument: async () => {},
+            on: (event: string, handler: (arg: unknown) => void) => handlers.set(event, handler),
+            goto: async (url: string) => {
+              const request: FakeRequest = {
+                url: () => url,
+                isNavigationRequest: () => true,
+                resourceType: () => 'document',
+                respond: vi.fn(async () => {}),
+                continue: vi.fn(async () => {}),
+                abort: vi.fn(async () => {}),
+              };
+              browser.navigations.push({
+                url,
+                existedOnDisk: existsSync(fileURLToPath(url)),
+                request,
+              });
+              handlers.get('request')?.(request);
+              await vi.waitFor(() => expect(request.respond).toHaveBeenCalled());
+            },
+            evaluate: async (fn: { name: string }) =>
+              fn.name === 'collectLayoutSamples'
+                ? samples({ viewportWidth: 1280, documentWidth: 1280 })
+                : { nodes: 1, width: 1280, height: 800 },
+            close: async () => {},
+          };
         };
-        return { newPage: async () => page, close: async () => {} };
+        let connected = true;
+        return {
+          get connected() {
+            return connected;
+          },
+          once: () => {},
+          off: () => {},
+          process: () => null,
+          createBrowserContext: async () => ({
+            newPage: async () => createPage(),
+            close: async () => {},
+          }),
+          newPage: async () => createPage(),
+          close: async () => {
+            connected = false;
+          },
+        };
       },
     },
   };
@@ -66,6 +85,10 @@ const workspace = mkdtempSync(join(tmpdir(), 'codesign-harness-doc-'));
 
 afterAll(() => {
   rmSync(workspace, { recursive: true, force: true });
+});
+
+afterEach(async () => {
+  await shutdownHeadlessBrowserPool();
 });
 
 beforeEach(() => {

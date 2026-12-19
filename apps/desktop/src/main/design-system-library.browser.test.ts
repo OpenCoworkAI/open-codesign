@@ -4,6 +4,7 @@ import path from 'node:path';
 import { findSystemChrome } from '@open-codesign/exporters';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DesignSystemLibrary } from './design-system-library';
+import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 import { runPreview } from './preview-runtime';
 
 vi.mock('./logger', () => ({
@@ -19,6 +20,7 @@ describe.skipIf(!chromeAvailable)('built-in design systems in the real preview r
     root = await mkdtemp(path.join(tmpdir(), 'systems-browser-'));
   });
   afterAll(async () => {
+    await shutdownHeadlessBrowserPool();
     await rm(root, { recursive: true, force: true });
   });
   it.each([

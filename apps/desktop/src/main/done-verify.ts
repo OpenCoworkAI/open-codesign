@@ -15,14 +15,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL, URL } from 'node:url';
 import type { DoneError, DoneRuntimeResult, DoneRuntimeVerifier } from '@open-codesign/core';
-import { findSystemChrome } from '@open-codesign/exporters';
 import { buildSrcdoc } from '@open-codesign/runtime';
-import type { Browser, ConsoleMessage, HTTPRequest, Page } from 'puppeteer-core';
+import type { ConsoleMessage, HTTPRequest } from 'puppeteer-core';
+import { withHeadlessBrowserPage } from './headless-browser-pool';
 import { inspectLayout, layoutFailureWarning, layoutWarnings } from './layout-probe';
 import { boundedPreview } from './preview-interactions';
 import {
@@ -128,24 +127,6 @@ async function handleVerifierRequest(
   }
 }
 
-async function closePage(page: Page | null): Promise<void> {
-  if (page === null) return;
-  try {
-    await page.close();
-  } catch {
-    /* noop */
-  }
-}
-
-async function closeBrowser(browser: Browser | null): Promise<void> {
-  if (browser === null) return;
-  try {
-    await browser.close();
-  } catch {
-    /* noop */
-  }
-}
-
 function consoleLine(msg: ConsoleMessage): number | undefined {
   const line = msg.location().lineNumber ?? 0;
   return line > 0 ? line : undefined;
@@ -184,76 +165,66 @@ async function verifyWithSystemChrome(
   signal?: AbortSignal,
 ): Promise<DoneRuntimeResult> {
   signal?.throwIfAborted();
-  const executablePath = await findSystemChrome();
-  const puppeteer = (await import('puppeteer-core')).default;
-  const userDataDir = await mkdtemp(join(tmpdir(), 'codesign-done-chrome-'));
   const errors: DoneError[] = [];
   const warnings: DoneError[] = [];
   const seen = new Set<string>();
-  let browser: Browser | null = null;
-  let page: Page | null = null;
 
   try {
-    signal?.throwIfAborted();
-    browser = await puppeteer.launch({
-      executablePath,
-      headless: true,
-      userDataDir,
-      ...(signal ? { signal } : {}),
-      args: [
-        '--headless=new',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        '--no-first-run',
-        '--no-default-browser-check',
-      ],
-    });
-    signal?.throwIfAborted();
-    page = await browser.newPage();
-    await page.setViewport({ width: 1280, height: 800 });
-    await page.setRequestInterception(true);
-    page.on('request', (req: HTTPRequest) => {
-      void handleVerifierRequest(req, verifyPath, html, workspaceRoot);
-    });
-    page.on('console', (msg: ConsoleMessage) => {
-      const source = mapConsoleSource(msg.type());
-      if (source === null) return;
-      const message = msg.text() ?? '';
-      if (isRuntimeVerifierConsoleNoise(message)) return;
-      pushUniqueError(errors, seen, message, source, consoleLine(msg));
-    });
-    page.on('pageerror', (err: unknown) => {
-      pushUniqueError(errors, seen, toErrorMessage(err), 'pageerror');
-    });
-    page.on('requestfailed', (req: HTTPRequest) => {
-      pushUniqueError(
-        errors,
-        seen,
-        formatRuntimeLoadError(
-          'resource failed',
-          req.failure()?.errorText ?? 'unknown failure',
-          req.url(),
-        ),
-        'requestfailed',
-      );
-    });
+    await withHeadlessBrowserPage(
+      {
+        signal,
+        onCleanupWarning: (message) => {
+          warnings.push({ message, source: 'cleanup' });
+        },
+      },
+      async (page) => {
+        signal?.throwIfAborted();
+        await page.setViewport({ width: 1280, height: 800 });
+        await page.setRequestInterception(true);
+        page.on('request', (req: HTTPRequest) => {
+          void handleVerifierRequest(req, verifyPath, html, workspaceRoot);
+        });
+        page.on('console', (msg: ConsoleMessage) => {
+          const source = mapConsoleSource(msg.type());
+          if (source === null) return;
+          const message = msg.text() ?? '';
+          if (isRuntimeVerifierConsoleNoise(message)) return;
+          pushUniqueError(errors, seen, message, source, consoleLine(msg));
+        });
+        page.on('pageerror', (err: unknown) => {
+          pushUniqueError(errors, seen, toErrorMessage(err), 'pageerror');
+        });
+        page.on('requestfailed', (req: HTTPRequest) => {
+          pushUniqueError(
+            errors,
+            seen,
+            formatRuntimeLoadError(
+              'resource failed',
+              req.failure()?.errorText ?? 'unknown failure',
+              req.url(),
+            ),
+            'requestfailed',
+          );
+        });
 
-    await boundedPreview(
-      page.goto(verifyUrl, {
-        waitUntil: 'domcontentloaded',
-        timeout: VERIFY_LOAD_TIMEOUT_MS,
-      }),
-      VERIFY_LOAD_TIMEOUT_MS,
-      signal,
+        await boundedPreview(
+          page.goto(verifyUrl, {
+            waitUntil: 'domcontentloaded',
+            timeout: VERIFY_LOAD_TIMEOUT_MS,
+          }),
+          VERIFY_LOAD_TIMEOUT_MS,
+          signal,
+        );
+        await boundedPreview(settleAfterLoad(), SETTLE_AFTER_LOAD_MS + 100, signal);
+        // Layout findings are advice: a failed measurement is reported, never turned into an error.
+        try {
+          warnings.push(...layoutWarnings(await inspectLayout(page, signal)));
+        } catch (err) {
+          signal?.throwIfAborted();
+          warnings.push(layoutFailureWarning(err));
+        }
+      },
     );
-    await boundedPreview(settleAfterLoad(), SETTLE_AFTER_LOAD_MS + 100, signal);
-    // Layout findings are advice: a failed measurement is reported, never turned into an error.
-    try {
-      warnings.push(...layoutWarnings(await inspectLayout(page, signal)));
-    } catch (err) {
-      signal?.throwIfAborted();
-      warnings.push(layoutFailureWarning(err));
-    }
   } catch (err) {
     signal?.throwIfAborted();
     pushUniqueError(
@@ -262,10 +233,6 @@ async function verifyWithSystemChrome(
       formatRuntimeLoadError('runtime verifier load failed', toErrorMessage(err), verifyUrl),
       'load',
     );
-  } finally {
-    await closePage(page);
-    await closeBrowser(browser);
-    await rm(userDataDir, { recursive: true, force: true });
   }
 
   return { errors, warnings };
