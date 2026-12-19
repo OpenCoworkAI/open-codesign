@@ -21,7 +21,7 @@ import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 
 export const PROVIDER_KEY_HELP_URL: Partial<Record<ProviderId, string>> = {
   openai: 'https://platform.openai.com/account/api-keys',
-  atlascloud: 'https://atlascloud.ai/',
+  atlascloud: 'https://atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=open-codesign',
   llmtr: 'https://llmtr.com/docs/en/api-keys/',
   anthropic: 'https://console.anthropic.com/settings/keys',
   openrouter: 'https://openrouter.ai/settings/keys',
