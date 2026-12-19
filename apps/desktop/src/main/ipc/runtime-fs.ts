@@ -19,6 +19,21 @@ import {
   resolveSafeWorkspaceChildPath,
 } from '../workspace-reader';
 
+function canonicalFilePath(raw: string): string {
+  const normalized = normalizeDesignFilePath(raw);
+  const parts = normalized.split('/');
+  if (!parts.includes('.')) return normalized;
+  // Removing a leading dot can expose a drive path such as ./C:/file.
+  return normalizeDesignFilePath(parts.filter((part) => part !== '.').join('/'));
+}
+
+function workspaceConflict(): CodesignError {
+  return new CodesignError(
+    'Workspace file changed before the edit could be saved. View its current source and retry.',
+    'IPC_CONFLICT',
+  );
+}
+
 function escapeRegExp(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -123,19 +138,20 @@ export function createRuntimeTextEditorFs({
 }: CreateRuntimeTextEditorFsOptions) {
   const baseCtx = { designId: designId ?? '', generationId } as const;
   const fsMap = new Map<string, string>();
+  const externalRevisions = new Map<string, number>();
   for (const [name, content] of frames) {
-    fsMap.set(`frames/${name}`, content);
+    fsMap.set(canonicalFilePath(`frames/${name}`), content);
   }
   for (const [name, content] of designSkills) {
-    fsMap.set(`skills/${name}`, content);
+    fsMap.set(canonicalFilePath(`skills/${name}`), content);
   }
   for (const file of initialFiles) {
-    fsMap.set(normalizeDesignFilePath(file.file), file.contents);
+    fsMap.set(canonicalFilePath(file.file), file.contents);
   }
   for (const attachment of attachments) {
     const content = attachmentViewContent(attachment);
     if (content === null) continue;
-    fsMap.set(normalizeDesignFilePath(attachment.path), content);
+    fsMap.set(canonicalFilePath(attachment.path), content);
   }
   const sourceImageDataUrl = firstImageAttachmentDataUrl(attachments);
   const currentSourcePng = fsMap.get('source.png');
@@ -194,23 +210,20 @@ export function createRuntimeTextEditorFs({
     expectedContent?: string,
   ): Promise<string> {
     signal?.throwIfAborted();
-    const normalizedPath = normalizeDesignFilePath(filePath);
-    assertWorkspacePathVisible(normalizedPath);
-    const writeContent = prepareWorkspaceWriteContent(normalizedPath, content);
+    assertWorkspacePathVisible(filePath);
+    const writeContent = prepareWorkspaceWriteContent(filePath, content);
     if (designId === null || db === null) return writeContent.storedContent;
     try {
-      await withResolvedWorkspace(normalizedPath, async (_workspacePath, destinationPath) => {
+      await withResolvedWorkspace(filePath, async (_workspacePath, destinationPath) => {
         try {
           await withWorkspaceFileWriter(destinationPath, async () => {
             signal?.throwIfAborted();
             if (expectedContent !== undefined) {
               const currentContent = await readFile(destinationPath, 'utf8');
               if (currentContent !== expectedContent) {
-                fsMap.set(normalizedPath, currentContent);
-                throw new CodesignError(
-                  'Workspace file changed before the edit could be saved. View its current source and retry.',
-                  'IPC_CONFLICT',
-                );
+                fsMap.set(filePath, currentContent);
+                externalRevisions.set(filePath, (externalRevisions.get(filePath) ?? 0) + 1);
+                throw workspaceConflict();
               }
             }
             await mkdir(path_module.dirname(destinationPath), { recursive: true });
@@ -251,7 +264,7 @@ export function createRuntimeTextEditorFs({
       throw new Error(`Workspace write-through failed for ${filePath}: ${message}`);
     }
 
-    upsertDesignFile(db, designId, normalizedPath, writeContent.storedContent);
+    upsertDesignFile(db, designId, filePath, writeContent.storedContent);
     return writeContent.storedContent;
   }
 
@@ -259,7 +272,7 @@ export function createRuntimeTextEditorFs({
     filePath: string,
     absolutePath?: string,
   ): Promise<{ path: string; content: string }> {
-    const normalizedPath = normalizeDesignFilePath(filePath);
+    const normalizedPath = canonicalFilePath(filePath);
     assertWorkspacePathVisible(normalizedPath);
     const sourcePath = absolutePath;
     let content: string;
@@ -279,49 +292,78 @@ export function createRuntimeTextEditorFs({
     return { path: normalizedPath, content };
   }
 
+  const mutationQueues = new Map<string, Promise<void>>();
+
+  function withFileMutation<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = mutationQueues.get(key) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    mutationQueues.set(key, tail);
+    void tail.finally(() => {
+      if (mutationQueues.get(key) === tail) mutationQueues.delete(key);
+    });
+    return result;
+  }
+
+  async function saveFile(path: string, content: string, expectedContent?: string) {
+    const persisted = await persistMutation(path, content, expectedContent);
+    fsMap.set(path, persisted);
+    emitFsUpdated(path, persisted);
+    emitSourceIfAssetChanged(path);
+    return { path };
+  }
+
+  async function editFile(filePath: string, edit: (current: string, path: string) => string) {
+    const path = canonicalFilePath(filePath);
+    // Queued edits can build on earlier local edits, but not on a conflict refresh.
+    const revision = externalRevisions.get(path);
+    return withFileMutation(path, async () => {
+      if (externalRevisions.get(path) !== revision) throw workspaceConflict();
+      const current = fsMap.get(path);
+      if (current === undefined) throw new Error(`File not found: ${path}`);
+      return saveFile(path, edit(current, path), current);
+    });
+  }
+
   const fs = {
     view(path: string) {
-      const content = fsMap.get(path);
+      const trimmed = path.trim();
+      if (trimmed === '.' || trimmed === '') return null;
+      const content = fsMap.get(canonicalFilePath(trimmed));
       if (content === undefined) return null;
       return { content, numLines: content.split('\n').length };
     },
-    async create(path: string, content: string) {
-      const persisted = await persistMutation(path, content);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+    async create(filePath: string, content: string) {
+      const path = canonicalFilePath(filePath);
+      return withFileMutation(path, () => saveFile(path, content));
     },
-    async strReplace(path: string, oldStr: string, newStr: string) {
-      const current = fsMap.get(path);
-      if (current === undefined) throw new Error(`File not found: ${path}`);
-      const idx = current.indexOf(oldStr);
-      if (idx === -1) throw new Error(`old_str not found in ${path}`);
-      if (current.indexOf(oldStr, idx + oldStr.length) !== -1) {
-        throw new Error(`old_str is ambiguous in ${path}; provide more context`);
-      }
-      const next = current.slice(0, idx) + newStr + current.slice(idx + oldStr.length);
-      const persisted = await persistMutation(path, next, current);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+    strReplace(filePath: string, oldStr: string, newStr: string) {
+      return editFile(filePath, (current, path) => {
+        const idx = current.indexOf(oldStr);
+        if (idx === -1) throw new Error(`old_str not found in ${path}`);
+        if (current.indexOf(oldStr, idx + oldStr.length) !== -1) {
+          throw new Error(`old_str is ambiguous in ${path}; provide more context`);
+        }
+        return current.slice(0, idx) + newStr + current.slice(idx + oldStr.length);
+      });
     },
-    async insert(path: string, line: number, text: string) {
-      const current = fsMap.get(path);
-      if (current === undefined) throw new Error(`File not found: ${path}`);
-      const lines = current.split('\n');
-      const clamped = Math.max(0, Math.min(line, lines.length));
-      lines.splice(clamped, 0, text);
-      const next = lines.join('\n');
-      const persisted = await persistMutation(path, next, current);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+    insert(path: string, line: number, text: string) {
+      return editFile(path, (current) => {
+        const lines = current.split('\n');
+        const clamped = Math.max(0, Math.min(line, lines.length));
+        lines.splice(clamped, 0, text);
+        return lines.join('\n');
+      });
     },
     listDir(dir: string) {
-      const prefix = dir.length === 0 || dir === '.' ? '' : `${dir.replace(/\/+$/, '')}/`;
+      const trimmed = dir.trim();
+      if (path_module.win32.isAbsolute(trimmed)) throw new Error(`path must be relative: ${dir}`);
+      const directory = trimmed.replace(/[\\/]+$/, '');
+      const prefix =
+        directory === '' || directory === '.' ? '' : `${canonicalFilePath(directory)}/`;
       const entries: string[] = [];
       for (const p of fsMap.keys()) {
         if (isIgnoredWorkspacePath(p)) continue;

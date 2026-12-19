@@ -296,23 +296,115 @@ describe('coordinated workspace publication', () => {
     });
   });
 
-  it('rejects an external edit already visible on disk and refreshes the agent view', async () => {
+  async function setupRuntime(file = 'App.jsx') {
     const { db, first } = await setup(false);
-    const { fs } = createRuntimeTextEditorFs({
+    const sendEvent = vi.fn();
+    const runtime = createRuntimeTextEditorFs({
       db,
       designId: first.id,
       generationId: 'test-generation',
       previousSource: null,
-      initialFiles: [{ file: 'App.jsx', contents: 'original' }],
-      sendEvent: vi.fn(),
+      initialFiles: [{ file, contents: 'original' }],
+      sendEvent,
       logger: { error: vi.fn() },
     });
-    await writeFile(path.join(root, 'App.jsx'), 'external revision');
-    await expect(fs.strReplace('App.jsx', 'original', 'stale edit')).rejects.toThrow(
-      'Workspace file changed',
-    );
-    expect(await readFile(path.join(root, 'App.jsx'), 'utf8')).toBe('external revision');
-    expect(fs.view('App.jsx')?.content).toBe('external revision');
+    return { ...runtime, sendEvent };
+  }
+
+  it('rejects all edits queued before an external conflict and allows a fresh retry', async () => {
+    const { fs, sendEvent } = await setupRuntime();
+    expect(fs.view('App.jsx')?.content).toBe('original');
+    const target = path.join(root, 'App.jsx');
+    await writeFile(target, 'editor revision');
+    control.resolved = vi.fn();
+
+    const results = await Promise.allSettled([
+      fs.strReplace('App.jsx', 'original', 'stale edit'),
+      fs.insert('App.jsx', 1, 'stale line'),
+      fs.strReplace('./App.jsx', 'editor', 'stale'),
+    ]);
+
+    for (const result of results) {
+      expect(result).toMatchObject({
+        status: 'rejected',
+        reason: {
+          code: 'IPC_CONFLICT',
+          message: expect.stringContaining('Workspace file changed'),
+        },
+      });
+    }
+    expect(control.resolved).toHaveBeenCalledOnce();
+    expect(await readFile(target, 'utf8')).toBe('editor revision');
+    expect(sendEvent).not.toHaveBeenCalled();
+    expect(fs.view('App.jsx')?.content).toBe('editor revision');
+
+    await fs.insert('App.jsx', 1, 'fresh line');
+    expect(await readFile(target, 'utf8')).toBe('editor revision\nfresh line');
+    expect(sendEvent).toHaveBeenCalledOnce();
+  });
+
+  it('continues queued edits after a failed exact match', async () => {
+    const { fs, sendEvent } = await setupRuntime();
+    const results = await Promise.allSettled([
+      fs.strReplace('App.jsx', 'missing', 'unused'),
+      fs.insert('App.jsx', 1, 'next line'),
+    ]);
+    expect(results).toMatchObject([
+      { status: 'rejected', reason: { message: 'old_str not found in App.jsx' } },
+      { status: 'fulfilled', value: { path: 'App.jsx' } },
+    ]);
+    expect(await readFile(path.join(root, 'App.jsx'), 'utf8')).toBe('original\nnext line');
+    expect(sendEvent).toHaveBeenCalledOnce();
+  });
+
+  it('serializes path aliases using one canonical file and event path', async () => {
+    const { fs, fsMap, sendEvent } = await setupRuntime(' ./App.jsx ');
+    const results = await Promise.all([
+      fs.strReplace('./App.jsx', 'original', 'first'),
+      fs.insert('App.jsx', 1, 'second'),
+      fs.strReplace(' .\\.\\App.jsx ', 'second', 'last'),
+    ]);
+    expect(results).toEqual([{ path: 'App.jsx' }, { path: 'App.jsx' }, { path: 'App.jsx' }]);
+    expect(fsMap).toEqual(new Map([['App.jsx', 'first\nlast']]));
+    expect(fs.view('.\\App.jsx')?.content).toBe('first\nlast');
+    expect(await readFile(path.join(root, 'App.jsx'), 'utf8')).toBe('first\nlast');
+    expect(sendEvent.mock.calls.map(([event]) => event.path)).toEqual([
+      'App.jsx',
+      'App.jsx',
+      'App.jsx',
+    ]);
+  });
+
+  it('uses canonical paths for creation and disk sync, preserving root listings', async () => {
+    const { fs, syncWorkspaceTextFile, sendEvent } = await setupRuntime();
+    await expect(fs.create(' ./src\\.\\file.txt ', 'first')).resolves.toEqual({
+      path: 'src/file.txt',
+    });
+    await writeFile(path.join(root, 'src', 'file.txt'), 'updated');
+    await expect(syncWorkspaceTextFile('src/./file.txt')).resolves.toEqual({
+      path: 'src/file.txt',
+      content: 'updated',
+    });
+    expect(fs.view('src/file.txt')?.content).toBe('updated');
+    expect(fs.view('.')).toBeNull();
+    expect(fs.listDir('.')).toEqual(['App.jsx', 'src/file.txt']);
+    expect(fs.listDir('.\\src\\')).toEqual(['file.txt']);
+    expect(sendEvent.mock.calls.map(([event]) => event.path)).toEqual([
+      'src/file.txt',
+      'src/file.txt',
+    ]);
+  });
+
+  it('rejects invalid mutation paths asynchronously before reaching disk', async () => {
+    const { fs, sendEvent } = await setupRuntime();
+    control.resolved = vi.fn();
+    await expect(fs.create('src/../App.jsx', 'bad')).rejects.toThrow('invalid path segment');
+    await expect(fs.strReplace('..\\App.jsx', 'a', 'b')).rejects.toThrow('invalid path segment');
+    await expect(fs.insert('/App.jsx', 0, 'bad')).rejects.toThrow('path must be relative');
+    await expect(fs.create('./C:\\App.jsx', 'bad')).rejects.toThrow('path must be relative');
+    expect(() => fs.listDir('/')).toThrow('path must be relative');
+    expect(control.resolved).not.toHaveBeenCalled();
+    expect(sendEvent).not.toHaveBeenCalled();
   });
 
   for (const replacement of ['agent create', 'unguarded IPC'] as const) {
@@ -489,5 +581,57 @@ describe('coordinated workspace publication', () => {
     await expect(fs.create('App.jsx', 'another replacement')).rejects.toMatchObject({
       name: 'AbortError',
     });
+  });
+
+  it('serializes parallel same-file strReplace calls without self-inflicted IPC_CONFLICT', async () => {
+    const { db, first } = await setup(false);
+    const initial = 'const title = "Old Title";\nconst color = "#000000";\n';
+    await writeFile(path.join(root, 'App.jsx'), initial, 'utf8');
+    const logger = { error: vi.fn() };
+    const { fs } = createRuntimeTextEditorFs({
+      db,
+      designId: first.id,
+      generationId: 'parallel-edits',
+      previousSource: null,
+      initialFiles: [{ file: 'App.jsx', contents: initial }],
+      sendEvent: vi.fn(),
+      logger,
+    });
+
+    await Promise.all([
+      fs.strReplace('App.jsx', 'Old Title', 'New Title'),
+      fs.strReplace('App.jsx', '#000000', '#163a5f'),
+    ]);
+
+    const expected = 'const title = "New Title";\nconst color = "#163a5f";\n';
+    expect(fs.view('App.jsx')?.content).toBe(expected);
+    expect(await readFile(path.join(root, 'App.jsx'), 'utf8')).toBe(expected);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('serializes parallel strReplace and insert on the same file cleanly', async () => {
+    const { db, first } = await setup(false);
+    const initial = 'line1\nline2';
+    await writeFile(path.join(root, 'App.jsx'), initial, 'utf8');
+    const logger = { error: vi.fn() };
+    const { fs } = createRuntimeTextEditorFs({
+      db,
+      designId: first.id,
+      generationId: 'parallel-replace-insert',
+      previousSource: null,
+      initialFiles: [{ file: 'App.jsx', contents: initial }],
+      sendEvent: vi.fn(),
+      logger,
+    });
+
+    await Promise.all([
+      fs.strReplace('App.jsx', 'line1', 'LINE_ONE'),
+      fs.insert('App.jsx', 2, 'line3'),
+    ]);
+
+    const expected = 'LINE_ONE\nline2\nline3';
+    expect(fs.view('App.jsx')?.content).toBe(expected);
+    expect(await readFile(path.join(root, 'App.jsx'), 'utf8')).toBe(expected);
+    expect(logger.error).not.toHaveBeenCalled();
   });
 });
