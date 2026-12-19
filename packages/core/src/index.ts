@@ -24,7 +24,7 @@ import { composeSystemPrompt, type PromptComposeOptions } from './prompts/index.
 
 export { ActiveRunMessages } from './active-messages.js';
 export type { AgentEvent, GenerateViaAgentDeps } from './agent.js';
-export { generateViaAgent } from './agent.js';
+export { aggregateAssistantUsage, generateViaAgent } from './agent.js';
 export type {
   CreateSessionOptions,
   PermissionDecision,
@@ -90,6 +90,7 @@ export {
   updateWorkspaceMemory,
   WORKSPACE_MEMORY_SYSTEM_PROMPT,
 } from './memory.js';
+export { type ModelCost, resolveModelCost, ZERO_MODEL_COST } from './model-cost.js';
 export type { ResourceManifestResult } from './resource-manifest.js';
 export { collectResourceManifest, formatResourceManifestForPrompt } from './resource-manifest.js';
 export {
@@ -368,6 +369,8 @@ export interface GenerateOutput {
   artifacts: Artifact[];
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number | undefined;
+  cacheWriteTokens?: number | undefined;
   costUsd: number;
   /** Resource state after this agent run, maintained by the harness. */
   resourceState?: ResourceStateV1 | undefined;

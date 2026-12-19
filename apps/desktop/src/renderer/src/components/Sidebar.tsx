@@ -1,12 +1,16 @@
 import { getCurrentLocale, useT, useTranslation } from '@open-codesign/i18n';
 import {
+  formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,
   type LocalInputFile,
   type OnboardingState,
+  totalUsageTokens,
+  type UsageTotals,
+  usageCacheHitRate,
 } from '@open-codesign/shared';
 import { FolderOpen, Link2, Paperclip, X } from 'lucide-react';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useId, useRef } from 'react';
 import { useCodesignStore } from '../store';
 import { AskModal } from './AskModal';
 import { AddMenu } from './chat/AddMenu';
@@ -63,6 +67,28 @@ export function buildComposerContextItems(input: {
   return items;
 }
 
+export function formatDesignUsageBreakdown(
+  design: UsageTotals,
+  t: (key: string, options?: Record<string, string>) => string,
+): string | null {
+  if (totalUsageTokens(design) <= 0) return null;
+  const cacheRead = design.cacheReadTokens ?? 0;
+  const cacheWrite = design.cacheWriteTokens ?? 0;
+  if (cacheRead > 0 || cacheWrite > 0) {
+    return t('sidebar.chat.usageBreakdownWithCache', {
+      input: formatUsageTokens(design.inputTokens),
+      cacheRead: formatUsageTokens(cacheRead),
+      cacheHit: formatUsageCacheHitRate(usageCacheHitRate(design) ?? 0),
+      cacheWrite: formatUsageTokens(cacheWrite),
+      output: formatUsageTokens(design.outputTokens),
+    });
+  }
+  return t('sidebar.chat.usageBreakdown', {
+    input: formatUsageTokens(design.inputTokens),
+    output: formatUsageTokens(design.outputTokens),
+  });
+}
+
 function ContextIcon({ icon }: { icon: ComposerContextItem['icon'] }) {
   if (icon === 'file') return <Paperclip className="w-3.5 h-3.5" aria-hidden />;
   if (icon === 'url') return <Link2 className="w-3.5 h-3.5" aria-hidden />;
@@ -81,6 +107,7 @@ function ContextIcon({ icon }: { icon: ComposerContextItem['icon'] }) {
 export function Sidebar({ prefillPrompt }: SidebarProps) {
   const t = useT();
   const { i18n } = useTranslation();
+  const designBreakdownId = useId();
   const triggerDecompose = useCodesignStore((s) => s.triggerDecompose);
   const config = useCodesignStore((s) => s.config);
   const isGenerating = useCodesignStore(
@@ -325,23 +352,38 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
             className="break-words px-[2px] text-[var(--text-sm)] leading-5 text-[var(--color-text-muted)] tabular-nums"
             style={{ fontFamily: 'var(--font-mono)' }}
           >
-            <span className="block">
-              {t('sidebar.chat.usageDesign', {
-                tokens: formatUsageTokens(
-                  usageBudget.design.inputTokens + usageBudget.design.outputTokens,
-                ),
-                cost: formatUsageCost(usageBudget.design.costUsd),
-              })}
-            </span>
+            {(() => {
+              const breakdown = formatDesignUsageBreakdown(usageBudget.design, t);
+              return (
+                <span
+                  className="relative block group/design-usage rounded-[var(--radius-sm)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                  tabIndex={breakdown ? 0 : undefined}
+                  aria-describedby={breakdown ? designBreakdownId : undefined}
+                >
+                  <span>
+                    {t('sidebar.chat.usageDesign', {
+                      tokens: formatUsageTokens(totalUsageTokens(usageBudget.design)),
+                      cost: formatUsageCost(usageBudget.design.costUsd),
+                    })}
+                  </span>
+                  {breakdown ? (
+                    <span
+                      id={designBreakdownId}
+                      role="tooltip"
+                      data-testid="design-usage-breakdown"
+                      className="pointer-events-none absolute left-0 bottom-full mb-1.5 z-50 w-max max-w-[260px] whitespace-normal rounded-[var(--radius-sm)] bg-[var(--color-text-primary)] px-2 py-1 text-[11px] font-medium leading-4 text-[var(--color-background)] opacity-0 transition-opacity duration-150 delay-[300ms] group-hover/design-usage:opacity-100 group-focus/design-usage:opacity-100 group-focus-within/design-usage:opacity-100 shadow-[var(--shadow-card)]"
+                    >
+                      {breakdown}
+                    </span>
+                  ) : null}
+                </span>
+              );
+            })()}
             <span className="block">
               {t('sidebar.chat.usageWindow', {
-                todayTokens: formatUsageTokens(
-                  usageBudget.today.inputTokens + usageBudget.today.outputTokens,
-                ),
+                todayTokens: formatUsageTokens(totalUsageTokens(usageBudget.today)),
                 todayCost: formatUsageCost(usageBudget.today.costUsd),
-                weekTokens: formatUsageTokens(
-                  usageBudget.week.inputTokens + usageBudget.week.outputTokens,
-                ),
+                weekTokens: formatUsageTokens(totalUsageTokens(usageBudget.week)),
                 weekCost: formatUsageCost(usageBudget.week.costUsd),
               })}
             </span>

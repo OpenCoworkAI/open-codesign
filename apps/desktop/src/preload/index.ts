@@ -277,6 +277,8 @@ export interface GenerateResponse {
   artifacts: GenerateArtifact[];
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number;
   resourceState?: ResourceStateV1;
 }
@@ -348,6 +350,8 @@ export interface AgentStreamEvent {
   usage?: {
     inputTokens: number;
     outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
     costUsd: number;
   };
   // tool_call_start
@@ -469,6 +473,8 @@ export interface RunRecoveryResult {
 export interface UsageBudgetTotals {
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number;
 }
 

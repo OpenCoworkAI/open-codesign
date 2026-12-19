@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -547,5 +547,82 @@ describe('projectRunEventToChat', () => {
     expect(
       listSessionChatMessages({ db: reopened, sessionDir: reopened.sessionDir }, designId),
     ).toEqual(rows());
+  });
+
+  it('persists optional cacheReadTokens and cacheWriteTokens on chat run usage', () => {
+    project([
+      event(1, {
+        generationId: 'run-cache',
+        runId: 'run-cache',
+        type: 'turn_end',
+        finalText: 'Updated layout.',
+        usage: {
+          inputTokens: 2100,
+          outputTokens: 700,
+          cacheReadTokens: 9100,
+          cacheWriteTokens: 500,
+          costUsd: 0.04,
+        },
+      }),
+    ]);
+
+    const row = rows().find(
+      (item) => (item.payload as Record<string, unknown>)['runId'] === 'run-cache',
+    );
+    expect((row?.payload as Record<string, unknown>)['usage']).toEqual({
+      inputTokens: 2100,
+      outputTokens: 700,
+      cacheReadTokens: 9100,
+      cacheWriteTokens: 500,
+      costUsd: 0.04,
+    });
+  });
+
+  it('reopens a session cleanly when a stored run-usage entry has malformed optional cache fields', async () => {
+    project([
+      event(1, {
+        generationId: 'run-resilient',
+        runId: 'run-resilient',
+        type: 'turn_end',
+        finalText: 'Saved reply.',
+        usage: { inputTokens: 600, outputTokens: 150, costUsd: 0.005 },
+      }),
+    ]);
+
+    const sessionPath = path.join(opts.sessionDir, `${designId}.jsonl`);
+    const corruptedLine = `${JSON.stringify({
+      type: 'custom',
+      customType: 'open-codesign.chat.run_usage',
+      id: 'corrupt-cache-usage-1',
+      parentId: null,
+      timestamp: '2026-12-20T00:00:00.000Z',
+      data: {
+        schemaVersion: 1,
+        runId: 'run-resilient',
+        usage: {
+          inputTokens: 900,
+          outputTokens: 200,
+          cacheReadTokens: null,
+          cacheWriteTokens: -1,
+          costUsd: 0.009,
+        },
+      },
+    })}\n`;
+    const existing = await readFile(sessionPath, 'utf8');
+    await writeFile(sessionPath, existing + corruptedLine, 'utf8');
+
+    const reopened = initSnapshotsDb(path.join(root, 'design-store.json'));
+    const reopenedRows = listSessionChatMessages(
+      { db: reopened, sessionDir: reopened.sessionDir },
+      designId,
+    );
+    const row = reopenedRows.find(
+      (item) => (item.payload as Record<string, unknown>)['runId'] === 'run-resilient',
+    );
+    expect((row?.payload as Record<string, unknown>)['usage']).toEqual({
+      inputTokens: 900,
+      outputTokens: 200,
+      costUsd: 0.009,
+    });
   });
 });

@@ -701,12 +701,16 @@ export {
   replaceTweakSchema,
 } from './editmode';
 export {
+  formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,
   nextLocalMidnight,
   summarizeUsageBudget,
+  totalInputUsageTokens,
+  totalUsageTokens,
   type UsageBudget,
   type UsageRecord,
   type UsageTotals,
+  usageCacheHitRate,
 } from './usage-budget';
 export * from './web-research';

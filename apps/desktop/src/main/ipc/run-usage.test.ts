@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { accumulateTurnUsage, reconcileRunUsage } from './run-usage';
+import {
+  type AccumulatedRunUsage,
+  accumulateTurnUsage,
+  extractTurnStepUsage,
+  reconcileRunUsage,
+} from './run-usage';
 
 describe('run usage accumulation and retry reconciliation', () => {
   it('retains failed-attempt spend when core retries and returns only retained-turn usage', () => {
@@ -32,5 +37,60 @@ describe('run usage accumulation and retry reconciliation', () => {
     expect(
       reconcileRunUsage(runUsage, { inputTokens: 120, outputTokens: 40, costUsd: 0.02 }),
     ).toEqual({ inputTokens: 120, outputTokens: 40, costUsd: 0.02 });
+  });
+
+  it('accumulates and reconciles cacheRead and cacheWrite tokens across turns', () => {
+    const runUsage: AccumulatedRunUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+
+    expect(
+      accumulateTurnUsage(runUsage, {
+        input: 1000,
+        output: 200,
+        cacheRead: 0,
+        cacheWrite: 500,
+        cost: { total: 0.01 },
+      }),
+    ).toBe(true);
+    expect(
+      accumulateTurnUsage(runUsage, {
+        input: 400,
+        output: 300,
+        cacheRead: 4200,
+        cacheWrite: 0,
+        cost: { total: 0.015 },
+      }),
+    ).toBe(true);
+
+    expect(runUsage).toEqual({
+      inputTokens: 1400,
+      outputTokens: 500,
+      cacheReadTokens: 4200,
+      cacheWriteTokens: 500,
+      costUsd: 0.025,
+    });
+    expect(
+      extractTurnStepUsage({ input: 400, output: 300, cacheRead: 4200, cost: { total: 0.015 } }),
+    ).toEqual({
+      inputTokens: 400,
+      outputTokens: 300,
+      cacheReadTokens: 4200,
+      cacheWriteTokens: 0,
+      costUsd: 0.015,
+    });
+    expect(
+      reconcileRunUsage(runUsage, {
+        inputTokens: 1200,
+        outputTokens: 500,
+        cacheReadTokens: 4500,
+        cacheWriteTokens: 400,
+        costUsd: 0.02,
+      }),
+    ).toEqual({
+      inputTokens: 1400,
+      outputTokens: 500,
+      cacheReadTokens: 4500,
+      cacheWriteTokens: 500,
+      costUsd: 0.025,
+    });
   });
 });

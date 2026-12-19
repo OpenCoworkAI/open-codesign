@@ -125,4 +125,44 @@ describe('ChatMessageList per-turn and live usage display', () => {
     );
     expect(liveLines).toEqual(['2,250 tokens · $0.012']);
   });
+
+  it('includes cache read/write tokens in totals and shows cache hit rate when cache hits occur', async () => {
+    const messages: ChatMessageRow[] = [
+      row(1, 'user', { text: 'Refine cards' }),
+      row(2, 'assistant_text', {
+        runId: 'run-cached',
+        text: 'Refined card spacing.',
+        usage: {
+          inputTokens: 2100,
+          outputTokens: 700,
+          cacheReadTokens: 9100,
+          cacheWriteTokens: 500,
+          costUsd: 0.04,
+        },
+      }),
+      row(3, 'user', { text: 'Quick note' }),
+      row(4, 'assistant_text', {
+        runId: 'run-cached-free',
+        text: 'Done.',
+        usage: {
+          inputTokens: 200,
+          outputTokens: 100,
+          cacheReadTokens: 800,
+          costUsd: 0,
+        },
+      }),
+    ];
+
+    await act(async () => {
+      root.render(<ChatMessageList messages={messages} loading={false} />);
+    });
+
+    const settledLines = [...container.querySelectorAll('[data-testid="turn-usage"]')].map(
+      (el) => el.textContent,
+    );
+    expect(settledLines).toEqual([
+      '12,400 tokens · 78% cached · $0.04',
+      '1,100 tokens · 80% cached',
+    ]);
+  });
 });
