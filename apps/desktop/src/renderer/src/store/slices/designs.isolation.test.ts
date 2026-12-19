@@ -104,32 +104,27 @@ describe('designs slice isolation & warm-cache tab inference', () => {
         'design-html': htmlDoc,
       },
       recentDesignIds: ['design-jsx', 'design-html'],
-      lastUsage: { inputTokens: 12000, outputTokens: 4608, costUsd: 0 },
+      usageRefreshVersion: 0,
       canvasTabs: [{ kind: 'files' }, { kind: 'file', path: 'App.jsx' }],
       activeCanvasTab: 0,
       generationByDesign: {},
     });
   });
 
-  it('infers index.html instead of phantom App.jsx tab on warm-cache switch and resets lastUsage', async () => {
+  it('infers index.html instead of phantom App.jsx tab on warm-cache switch', async () => {
     await useCodesignStore.getState().switchDesign('design-html');
 
     const state = useCodesignStore.getState();
     expect(state.currentDesignId).toBe('design-html');
-    expect(state.lastUsage).toBeNull();
     expect(state.canvasTabs).toEqual([{ kind: 'files' }, { kind: 'file', path: 'index.html' }]);
   });
 
-  it('clears lastUsage when creating a new design', async () => {
-    useCodesignStore.setState({
-      lastUsage: { inputTokens: 20000, outputTokens: 78, costUsd: 0 },
-    });
-
+  it('switches cleanly to a newly created design', async () => {
     await useCodesignStore.getState().createNewDesign('Fresh Design');
 
     const state = useCodesignStore.getState();
     expect(state.currentDesignId).toBe('design-new');
-    expect(state.lastUsage).toBeNull();
+    expect(state.previewSource).toBeNull();
   });
 
   function createDeferred<T>() {
@@ -245,7 +240,7 @@ describe('designs slice isolation & warm-cache tab inference', () => {
     ]);
   });
 
-  it('does not overwrite viewed design lastUsage when a deferred background generate IPC resolves', async () => {
+  it('does not bump viewed design usageRefreshVersion when a deferred background generate IPC resolves', async () => {
     type GenerateResult = {
       artifacts: Array<{ type?: string; content: string; entryPath?: string }>;
       message: string;
@@ -293,10 +288,9 @@ describe('designs slice isolation & warm-cache tab inference', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // User switches away to design-html and sees design-html's own usage.
+    // User switches away to design-html.
     await useCodesignStore.getState().switchDesign('design-html');
-    const htmlUsage = { inputTokens: 321, outputTokens: 99, costUsd: 0.02 };
-    useCodesignStore.setState({ lastUsage: htmlUsage });
+    useCodesignStore.setState({ usageRefreshVersion: 4 });
 
     // Background design-jsx generation resolves via IPC.
     deferredGenerate.resolve({
@@ -309,6 +303,6 @@ describe('designs slice isolation & warm-cache tab inference', () => {
     await pendingRun;
 
     expect(useCodesignStore.getState().currentDesignId).toBe('design-html');
-    expect(useCodesignStore.getState().lastUsage).toEqual(htmlUsage);
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(4);
   });
 });

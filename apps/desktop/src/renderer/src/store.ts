@@ -162,6 +162,7 @@ export interface CodesignState {
       providerFailure?: ProviderFailureContext;
       chatPersisted?: boolean;
       streamedAssistantText?: string;
+      liveUsage?: UsageSnapshot;
       submittedContext?: { referenceUrl?: string; comments: Record<string, string> };
     }
   >;
@@ -180,7 +181,7 @@ export interface CodesignState {
    *  chat row takes over). */
   streamingAssistantText: { designId: string; text: string } | null;
   streamingAssistantTextByDesign: Record<string, string>;
-  lastUsage: UsageSnapshot | null;
+  usageRefreshVersion: number;
   errorMessage: string | null;
   lastError: string | null;
   config: OnboardingState | null;
@@ -517,7 +518,7 @@ export const useCodesignStore = create<CodesignState>((set, get) => ({
   streamingAssistantText: null,
   streamingAssistantTextByDesign: {},
   pendingToolCalls: [],
-  lastUsage: null,
+  usageRefreshVersion: 0,
   errorMessage: null,
   lastError: null,
   config: null,

@@ -1133,7 +1133,7 @@ describe('useCodesignStore token usage tracking', () => {
     await initI18n('en');
   });
 
-  it('records lastUsage when generate resolves with usage fields', async () => {
+  it('attaches usage to the appended chat row and bumps usageRefreshVersion when generate resolves', async () => {
     const generate = vi.fn(() =>
       Promise.resolve({
         artifacts: [{ content: '<html>ok</html>' }],
@@ -1143,39 +1143,58 @@ describe('useCodesignStore token usage tracking', () => {
         costUsd: 0.0125,
       }),
     );
+    const chat = mockChatApi();
 
     vi.stubGlobal('window', {
-      codesign: { generate, chat: mockChatApi(), snapshots: mockSnapshotsApi() },
+      codesign: { generate, chat, snapshots: mockSnapshotsApi() },
       setTimeout,
     });
 
     setWorkspaceBackedDesign();
-    useCodesignStore.setState({ lastUsage: null });
+    useCodesignStore.setState({ usageRefreshVersion: 0 });
 
     await useCodesignStore.getState().sendPrompt({ prompt: 'design landing' });
 
     const state = useCodesignStore.getState();
-    expect(state.lastUsage).toEqual({ inputTokens: 1200, outputTokens: 800, costUsd: 0.0125 });
+    expect(state.usageRefreshVersion).toBe(1);
+    const artifactCall = chat.append.mock.calls.find(
+      (args) => (args[0] as { kind?: string }).kind === 'artifact_delivered',
+    );
+    expect(
+      (artifactCall?.[0] as { payload?: Record<string, unknown> })?.payload?.['usage'],
+    ).toEqual({
+      inputTokens: 1200,
+      outputTokens: 800,
+      costUsd: 0.0125,
+    });
   });
 
-  it('treats missing usage fields as zero without crashing', async () => {
+  it('treats missing usage fields as zero without crashing or attaching zero usage', async () => {
     const generate = vi.fn(() =>
       Promise.resolve({
         artifacts: [{ content: '<html>ok</html>' }],
         message: 'Done.',
       }),
     );
+    const chat = mockChatApi();
 
     vi.stubGlobal('window', {
-      codesign: { generate, chat: mockChatApi(), snapshots: mockSnapshotsApi() },
+      codesign: { generate, chat, snapshots: mockSnapshotsApi() },
       setTimeout,
     });
 
     setWorkspaceBackedDesign();
+    useCodesignStore.setState({ usageRefreshVersion: 0 });
     await useCodesignStore.getState().sendPrompt({ prompt: 'fallback' });
 
     const state = useCodesignStore.getState();
-    expect(state.lastUsage).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: 0 });
+    expect(state.usageRefreshVersion).toBe(1);
+    const artifactCall = chat.append.mock.calls.find(
+      (args) => (args[0] as { kind?: string }).kind === 'artifact_delivered',
+    );
+    expect(
+      (artifactCall?.[0] as { payload?: Record<string, unknown> })?.payload?.['usage'],
+    ).toBeUndefined();
   });
 });
 

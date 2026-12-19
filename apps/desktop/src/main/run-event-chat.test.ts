@@ -454,4 +454,98 @@ describe('projectRunEventToChat', () => {
     project([pending]);
     expect(await file()).toBe(before);
   });
+
+  it('attaches cumulative per-turn usage to the latest row of a run across completion, failure, cancellation, and replay', async () => {
+    const completedHistory = [
+      event(1, { type: 'tool_call_start', toolName: 'write', toolCallId: 'w1' }),
+      event(2, { type: 'tool_call_result', toolCallId: 'w1', status: 'done', result: 'ok' }),
+      event(3, {
+        type: 'turn_end',
+        finalText: 'Built the hero section.',
+        usage: { inputTokens: 1200, outputTokens: 300, costUsd: 0.012 },
+      }),
+      event(4, {
+        type: 'run_settled',
+        outcome: 'completed',
+        response: {
+          message: 'Built the hero section.',
+          artifacts: [
+            {
+              id: 'art-1',
+              type: 'html',
+              title: 'Hero',
+              content: '<html>ok</html>',
+              entryPath: 'index.html',
+              designParams: [],
+              createdAt: '2026-12-18T00:00:00.000Z',
+            },
+          ],
+          inputTokens: 1400,
+          outputTokens: 350,
+          costUsd: 0.015,
+        },
+      }),
+    ];
+    project(completedHistory);
+
+    // Usage moves to the final row of run-a (artifact_delivered), never duplicated on earlier rows.
+    const completedRows = rows();
+    expect(completedRows.map((row) => row.kind)).toEqual([
+      'tool_call',
+      'assistant_text',
+      'artifact_delivered',
+    ]);
+    expect((completedRows[0]?.payload as Record<string, unknown>)['usage']).toBeUndefined();
+    expect((completedRows[1]?.payload as Record<string, unknown>)['usage']).toBeUndefined();
+    expect((completedRows[2]?.payload as Record<string, unknown>)['usage']).toEqual({
+      inputTokens: 1400,
+      outputTokens: 350,
+      costUsd: 0.015,
+    });
+
+    // Cancelled tool-only run preserves its spent turn_end usage on the final tool_call row.
+    const cancelledHistory = [
+      event(1, {
+        generationId: 'run-cancel',
+        runId: 'run-cancel',
+        type: 'tool_call_start',
+        toolName: 'read',
+        toolCallId: 'r1',
+      }),
+      event(2, {
+        generationId: 'run-cancel',
+        runId: 'run-cancel',
+        type: 'turn_end',
+        finalText: '',
+        usage: { inputTokens: 800, outputTokens: 120, costUsd: 0.004 },
+      }),
+      event(3, {
+        generationId: 'run-cancel',
+        runId: 'run-cancel',
+        type: 'run_settled',
+        outcome: 'cancelled',
+      }),
+    ];
+    project(cancelledHistory);
+
+    const cancelRow = rows().find(
+      (row) => (row.payload as Record<string, unknown>)['runId'] === 'run-cancel',
+    );
+    expect(cancelRow?.kind).toBe('tool_call');
+    expect((cancelRow?.payload as Record<string, unknown>)['usage']).toEqual({
+      inputTokens: 800,
+      outputTokens: 120,
+      costUsd: 0.004,
+    });
+
+    // Replaying both histories is idempotent and survives reopening the session JSONL.
+    const before = await file();
+    project([...completedHistory, ...cancelledHistory]);
+    expect(await file()).toBe(before);
+
+    const reopened = initSnapshotsDb(path.join(root, 'design-store.json'));
+    expect(
+      listSessionChatMessages({ db: reopened, sessionDir: reopened.sessionDir }, designId),
+    ).toEqual(rows());
+  });
 });
