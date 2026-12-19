@@ -1,7 +1,8 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Agent, getGlobalDispatcher, ProxyAgent } from 'undici';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock electron and logger before importing the module under test.
 const { setProxyMock } = vi.hoisted(() => ({
@@ -549,10 +550,29 @@ describe('applyProxyConfig()', () => {
     expect(setProxyMock).toHaveBeenCalledWith({ proxyRules: '' });
   });
 
+  afterEach(async () => {
+    await applyProxyConfig('');
+  });
+
   it('trims surrounding whitespace before applying', async () => {
     await applyProxyConfig('   http://10.0.0.1:8080   ');
     expect(process.env['HTTP_PROXY']).toBe('http://10.0.0.1:8080');
     expect(process.env['http_proxy']).toBe('http://10.0.0.1:8080');
     expect(setProxyMock).toHaveBeenCalledWith({ proxyRules: 'http://10.0.0.1:8080' });
+  });
+
+  it('updates undici global dispatcher to ProxyAgent for HTTP(S) proxy and resets to Agent when cleared', async () => {
+    await applyProxyConfig('http://10.0.0.1:8080');
+    expect(getGlobalDispatcher()).toBeInstanceOf(ProxyAgent);
+
+    await applyProxyConfig('');
+    const resetDispatcher = getGlobalDispatcher();
+    expect(resetDispatcher).toBeInstanceOf(Agent);
+    expect(resetDispatcher).not.toBeInstanceOf(ProxyAgent);
+  });
+
+  it('does not throw when proxyUrl uses a non-HTTP scheme such as socks5', async () => {
+    await expect(applyProxyConfig('socks5://127.0.0.1:1080')).resolves.toBeUndefined();
+    expect(setProxyMock).toHaveBeenCalledWith({ proxyRules: 'socks5://127.0.0.1:1080' });
   });
 });

@@ -12,6 +12,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import { ipcMain, session } from 'electron';
+import { Agent, ProxyAgent, setGlobalDispatcher } from 'undici';
 import { configDir } from './config';
 import { getLogger } from './logger';
 
@@ -438,11 +439,21 @@ export async function applyProxyConfig(proxyUrl: string): Promise<void> {
     process.env['HTTPS_PROXY'] = cleanUrl;
     process.env['http_proxy'] = cleanUrl;
     process.env['https_proxy'] = cleanUrl;
+    if (/^https?:\/\//i.test(cleanUrl)) {
+      try {
+        setGlobalDispatcher(new ProxyAgent(cleanUrl));
+      } catch (err) {
+        logger.warn('preferences.proxy.apply.dispatcherFail', {
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
   } else {
     delete process.env['HTTP_PROXY'];
     delete process.env['HTTPS_PROXY'];
     delete process.env['http_proxy'];
     delete process.env['https_proxy'];
+    setGlobalDispatcher(new Agent());
   }
   if (session?.defaultSession) {
     await session.defaultSession.setProxy({ proxyRules: cleanUrl });
