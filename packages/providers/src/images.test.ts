@@ -204,6 +204,10 @@ describe('generateImage', () => {
       'https://openrouter.ai/api/v1/chat/completions',
       expect.objectContaining({
         method: 'POST',
+        headers: expect.objectContaining({
+          'HTTP-Referer': 'https://github.com/OpenCoworkAI/open-codesign',
+          'X-Title': 'Open CoDesign',
+        }),
         body: JSON.stringify({
           model: defaultImageModel('openrouter'),
           messages: [{ role: 'user', content: 'poster' }],
@@ -402,5 +406,41 @@ describe('generateImage', () => {
       code: ERROR_CODES.PROVIDER_ERROR,
       message: expect.stringContaining('unsupported image MIME type'),
     });
+  });
+
+  it('lets caller httpHeaders override OpenRouter attribution case-insensitively', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                images: [
+                  {
+                    type: 'image_url',
+                    image_url: { url: `data:image/webp;base64,${WEBP_HEADER_BASE64}` },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await generateImage({
+      provider: 'openrouter',
+      apiKey: 'sk-or-test',
+      prompt: 'poster',
+      httpHeaders: { 'http-referer': 'https://override.example' },
+    });
+
+    const init = fetchMock.mock.calls[0]?.[1];
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    expect(headers['http-referer']).toBe('https://override.example');
+    expect(headers['HTTP-Referer']).toBeUndefined();
+    expect(headers['X-Title']).toBe('Open CoDesign');
   });
 });

@@ -24,6 +24,7 @@ import {
   shouldForceClaudeCodeIdentity,
 } from './claude-code-compat';
 import { normalizeGeminiModelId } from './gemini-compat';
+import { isOpenRouterTarget, withOpenRouterAttribution } from './openrouter-attribution';
 
 /** Subset of pi-ai's `ThinkingLevel` we expose. Maps directly to its `reasoning`
  * field, which Anthropic adapters translate to extended-thinking effort/budget
@@ -556,6 +557,10 @@ export async function complete(
   if (shouldForceClaudeCodeIdentity(opts.wire, baseUrl) && !looksLikeClaudeOAuthToken(apiKey)) {
     piOpts.headers = { ...claudeCodeIdentityHeaders(), ...(piOpts.headers ?? {}) };
   }
+  const effectiveBaseUrl = piModel.baseUrl ?? baseUrl;
+  if (isOpenRouterTarget(model.provider, effectiveBaseUrl)) {
+    piOpts.headers = withOpenRouterAttribution(model.provider, effectiveBaseUrl, piOpts.headers);
+  }
 
   validateCodexImageInputs(opts);
   const result = await pi.completeSimple(piModel, piContext, piOpts);
@@ -724,6 +729,14 @@ export type {
 export { defaultImageBaseUrl, defaultImageModel, generateImage } from './images';
 export type { NativeSearchOptions, NativeSearchSource, NativeSearchUpdate } from './native-search';
 export { createNativeSearchStream } from './native-search';
+export {
+  isOpenRouterBaseUrl,
+  isOpenRouterTarget,
+  OPENROUTER_APP_TITLE,
+  OPENROUTER_HTTP_REFERER,
+  openRouterAttributionHeaders,
+  withOpenRouterAttribution,
+} from './openrouter-attribution';
 export type {
   BackoffOptions,
   CompleteWithRetryOptions,
