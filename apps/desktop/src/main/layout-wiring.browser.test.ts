@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LAYOUT_WARNING_SOURCE, trimPreviewResult } from '@open-codesign/core';
 import { findSystemChrome } from '@open-codesign/exporters';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeRuntimeVerifier } from './done-verify';
+import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 import { PHONE_VIEWPORT } from './layout-samples';
 import { runPreview } from './preview-runtime';
 
@@ -27,6 +28,9 @@ describe.skipIf(!chromeAvailable)('layout checks reach done and preview', () => 
   });
   afterEach(async () => {
     await rm(workspace, { recursive: true, force: true });
+  });
+  afterAll(async () => {
+    await shutdownHeadlessBrowserPool();
   });
 
   it('done lists a page that scrolls sideways at phone width as a warning, not an error', async () => {

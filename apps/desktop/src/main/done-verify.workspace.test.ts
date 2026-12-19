@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findSystemChrome } from '@open-codesign/exporters';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeRuntimeVerifier } from './done-verify';
+import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 import { runPreview } from './preview-runtime';
 
 vi.mock('./logger', () => ({ getLogger: () => ({ warn: vi.fn(), error: vi.fn() }) }));
@@ -31,6 +32,9 @@ describe.skipIf(!chromeAvailable)('done workspace assets in system Chrome', () =
   });
   afterEach(async () => {
     await rm(fixture, { recursive: true, force: true });
+  });
+  afterAll(async () => {
+    await shutdownHeadlessBrowserPool();
   });
 
   it.each([

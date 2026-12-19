@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { PreviewStep } from '@open-codesign/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 import {
   isPreviewFileUrlAllowed,
   isRuntimeConsoleNoise,
@@ -40,7 +41,8 @@ beforeAll(() => {
   tempDir = mkdtempSync(join(tmpdir(), 'codesign-preview-runtime-'));
 });
 
-afterAll(() => {
+afterAll(async () => {
+  await shutdownHeadlessBrowserPool();
   if (tempDir) rmSync(tempDir, { recursive: true, force: true });
 });
 
@@ -527,29 +529,79 @@ describeIfChrome('runPreview with real Chrome', () => {
     30_000,
   );
 
+  it('reuses one pooled browser across previews while isolating browser storage between runs', async () => {
+    await shutdownHeadlessBrowserPool();
+    const puppeteer = (await import('puppeteer-core')).default;
+    const launchSpy = vi.spyOn(puppeteer, 'launch');
+    try {
+      // Use a real loopback origin via an iframe or localStorage on file:// — verify write actually succeeded.
+      writeFileSync(
+        join(tempDir, 'storage-write.html'),
+        '<!doctype html><html><body><main id="out"></main><script>document.cookie="codesign_iso=leaked; path=/";localStorage.setItem("codesign_iso_test","leaked");document.getElementById("out").textContent="wrote:"+localStorage.getItem("codesign_iso_test");</script></body></html>',
+        'utf8',
+      );
+      writeFileSync(
+        join(tempDir, 'storage-read.html'),
+        '<!doctype html><html><body><main id="out"></main><script>document.getElementById("out").textContent="read:"+(localStorage.getItem("codesign_iso_test") ?? "clean")+":"+document.cookie;</script></body></html>',
+        'utf8',
+      );
+      const first = await runPreview({
+        path: 'storage-write.html',
+        vision: false,
+        workspaceRoot: tempDir,
+      });
+      const second = await runPreview({
+        path: 'storage-read.html',
+        vision: false,
+        workspaceRoot: tempDir,
+      });
+      expect(first.ok, JSON.stringify(first, null, 2)).toBe(true);
+      expect(first.visibleText).toContain('wrote:leaked');
+      expect(second.ok, JSON.stringify(second, null, 2)).toBe(true);
+      expect(second.visibleText).toContain('read:clean');
+      expect(second.visibleText).not.toContain('leaked');
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      launchSpy.mockRestore();
+    }
+  }, 30_000);
+
   it.each([
     ['cancellation', "console.log('cancel-now')", /cancelled/],
     ['hung interaction', 'while (true) {}', /timed out/],
     ['assertion failure', '', /Missing selector/],
   ])(
-    'closes its own browser and profile after %s',
+    'cleans up its isolated context and shuts down the pooled profile cleanly after %s',
     async (scenario, handler, reason) => {
+      await shutdownHeadlessBrowserPool();
       const puppeteer = (await import('puppeteer-core')).default;
       const launch = puppeteer.launch.bind(puppeteer);
       const controller = new AbortController();
       const browsers: Awaited<ReturnType<typeof launch>>[] = [];
       const profiles: string[] = [];
+      const contextsClosed: boolean[] = [];
       const spy = vi.spyOn(puppeteer, 'launch').mockImplementation(async (options) => {
         const browser = await launch(options);
         browsers.push(browser);
         if (options?.userDataDir) profiles.push(options.userDataDir);
-        const newPage = browser.newPage.bind(browser);
-        vi.spyOn(browser, 'newPage').mockImplementation(async () => {
-          const page = await newPage();
-          page.on('console', (message) => {
-            if (message.text() === 'cancel-now') controller.abort();
+        const createContext = browser.createBrowserContext.bind(browser);
+        vi.spyOn(browser, 'createBrowserContext').mockImplementation(async (ctxOptions) => {
+          const context = await createContext(ctxOptions);
+          const idx = contextsClosed.push(false) - 1;
+          const closeContext = context.close.bind(context);
+          vi.spyOn(context, 'close').mockImplementation(async () => {
+            await closeContext();
+            contextsClosed[idx] = true;
           });
-          return page;
+          const newPage = context.newPage.bind(context);
+          vi.spyOn(context, 'newPage').mockImplementation(async () => {
+            const page = await newPage();
+            page.on('console', (message) => {
+              if (message.text() === 'cancel-now') controller.abort();
+            });
+            return page;
+          });
+          return context;
         });
         return browser;
       });
@@ -574,11 +626,15 @@ describeIfChrome('runPreview with real Chrome', () => {
         expect(result.reason).toMatch(reason);
         expect(Date.now() - start).toBeLessThan(20_000);
         expect(browsers).toHaveLength(1);
+        expect(contextsClosed).toHaveLength(1);
+        expect(contextsClosed[0] || browsers[0]?.connected === false).toBe(true);
+        await shutdownHeadlessBrowserPool();
         expect(browsers[0]?.connected).toBe(false);
         expect(profiles).toHaveLength(1);
         expect(profiles.every((profile) => !existsSync(profile))).toBe(true);
       } finally {
         spy.mockRestore();
+        await shutdownHeadlessBrowserPool();
       }
     },
     30_000,

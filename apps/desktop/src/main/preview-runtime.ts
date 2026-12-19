@@ -11,7 +11,8 @@
  * PDF exporter's discovery rules (no bundled Chromium — PRINCIPLES §1).
  */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL, URL } from 'node:url';
@@ -20,13 +21,14 @@ import {
   type PreviewResult,
   validatePreviewInput,
 } from '@open-codesign/core';
-import { findSystemChrome } from '@open-codesign/exporters';
 import {
   buildPreviewDocument,
   findArtifactSourceReference,
   resolveArtifactSourceReferencePath,
 } from '@open-codesign/runtime';
-import type { Browser, ConsoleMessage, HTTPRequest, HTTPResponse, Page } from 'puppeteer-core';
+import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
+import type { ConsoleMessage, HTTPRequest, HTTPResponse } from 'puppeteer-core';
+import { withHeadlessBrowserPage } from './headless-browser-pool';
 import { inspectLayout, layoutFailureWarning } from './layout-probe';
 import { getLogger } from './logger';
 import { boundedPreview, collectVisibleEvidence, runPreviewSteps } from './preview-interactions';
@@ -86,279 +88,246 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
     return emptyFail(err instanceof Error ? err.message : String(err));
   }
 
-  let executablePath: string;
-  try {
-    executablePath = await findSystemChrome();
-  } catch (err) {
-    return emptyFail(
-      `system Chrome unavailable: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-
-  const puppeteer = (await import('puppeteer-core')).default;
-
   const consoleErrors: PreviewResult['consoleErrors'] = [];
   const assetErrors: PreviewResult['assetErrors'] = [];
   const ignoreOptionalRuntimeFontFailures = previewIncludesRuntimeFontLinks(html);
   const startTs = Date.now();
-  let browser: Browser | null = null;
-  let page: Page | null = null;
   let steps: PreviewResult['steps'];
   let navigationFailure: string | undefined;
   let report: PreviewResult | undefined;
-  const browserLifetime = new AbortController();
   const hasSteps = (opts.steps?.length ?? 0) > 0;
-  // Launch with an isolated, disposable user-data-dir. Without this puppeteer
-  // tries to reuse the user's default Chrome profile; macOS's single-instance
-  // handling then activates their running Chrome (bouncing the Dock icon)
-  // instead of starting a headless worker. A per-call tmpdir plus
-  // --headless=new keeps the launch invisible AND independent of whatever
-  // Chrome windows the user has open.
-  const userDataDir = await mkdtemp(join(tmpdir(), 'codesign-preview-'));
   try {
-    browser = await puppeteer.launch({
-      executablePath,
-      headless: true,
-      userDataDir,
-      ...(hasSteps ? { downloadBehavior: { policy: 'deny' as const } } : {}),
-      signal: opts.signal
-        ? AbortSignal.any([opts.signal, browserLifetime.signal])
-        : browserLifetime.signal,
-      args: [
-        '--headless=new',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        // Suppress "Chrome is not the default browser" and similar first-run
-        // dialogs that would otherwise stall the launch handshake.
-        '--no-first-run',
-        '--no-default-browser-check',
-        // Chrome's zygote refuses to start as uid 0 without this. Containers,
-        // dev VMs, and CI runners frequently run as root; gating to root keeps
-        // the production launch path unchanged on macOS/Windows/user-mode Linux.
-        ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
-      ],
-    });
-    if (opts.signal?.aborted) throw new Error('Preview cancelled');
-    page = await browser.newPage();
-    await page.setViewport(opts.viewport ?? DEFAULT_VIEWPORT);
-
-    page.on('console', (msg: ConsoleMessage) => {
-      if (consoleErrors.length >= MAX_CONSOLE_ENTRIES) return;
-      const message = msg.text();
-      if (
-        isRuntimeConsoleNoise(message, {
-          ignoreOptionalRuntimeFontFailures,
-          locationUrl: msg.location().url,
-        })
-      ) {
-        return;
-      }
-      const level = mapConsoleLevel(msg.type());
-      if (level === null) return;
-      consoleErrors.push({ level, message });
-    });
-    page.on('pageerror', (err: unknown) => {
-      if (consoleErrors.length >= MAX_CONSOLE_ENTRIES) return;
-      const message = err instanceof Error ? err.message : String(err);
-      consoleErrors.push({ level: 'error', message });
-    });
-    page.on('requestfailed', (req: HTTPRequest) => {
-      if (assetErrors.length >= MAX_ASSET_ERRORS) return;
-      if (ignoreOptionalRuntimeFontFailures && isRuntimeOptionalFontUrl(req.url())) {
-        return;
-      }
-      const type = req.resourceType();
-      assetErrors.push({ url: req.url(), status: 0, ...(type ? { type } : {}) });
-    });
-    page.on('response', (res: HTTPResponse) => {
-      const status = res.status();
-      if (status < 400 || assetErrors.length >= MAX_ASSET_ERRORS) return;
-      if (ignoreOptionalRuntimeFontFailures && isRuntimeOptionalFontUrl(res.url())) {
-        return;
-      }
-      const type = res.request().resourceType();
-      assetErrors.push({ url: res.url(), status, ...(type ? { type } : {}) });
-    });
-
-    const previewFilePath = join(userDataDir, 'preview.html');
-    const previewUrl = pathToFileURL(previewFilePath).href;
-    let initialNavigation = true;
-    if (hasSteps) {
-      await page.evaluateOnNewDocument(
-        `window.open = () => { throw new Error('Preview interactions cannot open another document'); };`,
-      );
-    }
-    await page.setRequestInterception(true);
-    page.on('request', (req: HTTPRequest) => {
-      if (hasSteps && req.isNavigationRequest()) {
-        if (!initialNavigation || req.url() !== previewUrl) {
-          navigationFailure = 'Navigation outside the current preview document is not allowed';
-          // ERR_ABORTED keeps the source document instead of displaying Chrome's error page.
-          void req.abort('aborted').catch((error: unknown) => {
-            navigationFailure = `Navigation blocked: ${String(error)}`;
-          });
-          return;
-        }
-        initialNavigation = false;
-      }
-      void handlePreviewRequest(req, absWorkspace, previewFilePath, html);
-    });
-    await boundedPreview(
-      page.goto(previewUrl, {
-        waitUntil: 'domcontentloaded',
-        timeout: LOAD_TIMEOUT_MS,
-      }),
-      LOAD_TIMEOUT_MS,
-      opts.signal,
-    );
-    await boundedPreview(
-      new Promise<void>((r) => setTimeout(r, SETTLE_AFTER_LOAD_MS)),
-      SETTLE_AFTER_LOAD_MS + 100,
-      opts.signal,
-    );
-    if (opts.steps !== undefined) {
-      steps = await runPreviewSteps(page, opts.steps, opts.signal, () => navigationFailure);
-    }
-
-    const metrics = await boundedPreview(
-      page.evaluate(() => {
-        // Runs in the browser; DOM globals are defined at call time.
-        // @ts-expect-error browser context
-        const rect = document.documentElement.getBoundingClientRect();
-        return {
-          // @ts-expect-error browser context
-          nodes: document.querySelectorAll('*').length,
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        };
-      }),
-      2000,
-      opts.signal,
-    );
-    const failedStep = steps?.find((step) => !step.ok);
-    const reason = failedStep
-      ? `Step ${failedStep.index + 1} (${failedStep.action} ${failedStep.selector}): ${failedStep.reason}`
-      : navigationFailure;
-
-    const result: PreviewResult = {
-      ok: !reason && consoleErrors.length === 0 && assetErrors.length === 0,
-      consoleErrors,
-      assetErrors,
-      metrics: {
-        nodes: metrics.nodes,
-        width: metrics.width,
-        height: metrics.height,
-        loadMs: Date.now() - startTs,
+    await withHeadlessBrowserPage(
+      {
+        signal: opts.signal,
+        onCleanupWarning: (message) => {
+          getLogger('preview').warn('preview.cleanup.recovered', { message });
+          if (report) {
+            report.warnings = [...(report.warnings ?? []), message];
+          }
+        },
+        onCleanupError: (error) => {
+          const message = `Preview cleanup failed: ${error.message}`;
+          getLogger('preview').error('preview.cleanup.failed', { message });
+          if (consoleErrors.length < MAX_CONSOLE_ENTRIES) {
+            consoleErrors.push({ level: 'error', message });
+          }
+        },
       },
-      ...(steps !== undefined ? { steps } : {}),
-      ...(reason ? { reason } : {}),
-    };
+      async (page) => {
+        if (opts.signal?.aborted) throw new Error('Preview cancelled');
+        await page.setViewport(opts.viewport ?? DEFAULT_VIEWPORT);
 
-    // Layout findings are advice: a failed measurement is reported, never turned into a failed preview.
-    try {
-      const inspection = await inspectLayout(page, opts.signal);
-      if (inspection.issues.length > 0) result.layoutIssues = inspection.issues;
-      if (inspection.notes.length > 0) result.warnings = inspection.notes;
-    } catch (err) {
-      result.warnings = [layoutFailureWarning(err).message];
-    }
+        page.on('console', (msg: ConsoleMessage) => {
+          if (consoleErrors.length >= MAX_CONSOLE_ENTRIES) return;
+          const message = msg.text();
+          if (
+            isRuntimeConsoleNoise(message, {
+              ignoreOptionalRuntimeFontFailures,
+              locationUrl: msg.location().url,
+            })
+          ) {
+            return;
+          }
+          const level = mapConsoleLevel(msg.type());
+          if (level === null) return;
+          consoleErrors.push({ level, message });
+        });
+        page.on('pageerror', (err: unknown) => {
+          if (consoleErrors.length >= MAX_CONSOLE_ENTRIES) return;
+          const message = err instanceof Error ? err.message : String(err);
+          consoleErrors.push({ level: 'error', message });
+        });
+        page.on('requestfailed', (req: HTTPRequest) => {
+          if (assetErrors.length >= MAX_ASSET_ERRORS) return;
+          if (ignoreOptionalRuntimeFontFailures && isRuntimeOptionalFontUrl(req.url())) {
+            return;
+          }
+          const type = req.resourceType();
+          assetErrors.push({ url: req.url(), status: 0, ...(type ? { type } : {}) });
+        });
+        page.on('response', (res: HTTPResponse) => {
+          const status = res.status();
+          if (status < 400 || assetErrors.length >= MAX_ASSET_ERRORS) return;
+          if (ignoreOptionalRuntimeFontFailures && isRuntimeOptionalFontUrl(res.url())) {
+            return;
+          }
+          const type = res.request().resourceType();
+          assetErrors.push({ url: res.url(), status, ...(type ? { type } : {}) });
+        });
 
-    if (opts.vision) {
-      const png = await boundedPreview(
-        page.screenshot({ type: 'png', encoding: 'base64' }),
-        2000,
-        opts.signal,
-      );
-      result.screenshot = `data:image/png;base64,${png}`;
-    } else {
-      result.domOutline = await boundedPreview(
-        page.evaluate(() => {
-          // Runs in the browser. Re-declare the minimal DOM surface we need
-          // locally instead of depending on the DOM lib in the main-process
-          // tsconfig.
-          interface El {
-            tagName: string;
-            id: string;
-            classList: { length: number } & Iterable<string>;
-            children: Iterable<El>;
+        const previewFilePath = join(tmpdir(), `codesign-preview-${randomUUID()}`, 'preview.html');
+        const previewUrl = pathToFileURL(previewFilePath).href;
+        let initialNavigation = true;
+        if (hasSteps) {
+          await page.evaluateOnNewDocument(
+            `window.open = () => { throw new Error('Preview interactions cannot open another document'); };`,
+          );
+        }
+        await page.setRequestInterception(true);
+        page.on('request', (req: HTTPRequest) => {
+          if (hasSteps && req.isNavigationRequest()) {
+            if (!initialNavigation || req.url() !== previewUrl) {
+              navigationFailure = 'Navigation outside the current preview document is not allowed';
+              // ERR_ABORTED keeps the source document instead of displaying Chrome's error page.
+              void req.abort('aborted').catch((error: unknown) => {
+                navigationFailure = `Navigation blocked: ${String(error)}`;
+              });
+              return;
+            }
+            initialNavigation = false;
           }
-          function outline(el: El, depth: number, maxDepth: number): string {
-            const indent = '  '.repeat(depth);
-            const tag = el.tagName.toLowerCase();
-            const idPart = el.id ? `#${el.id}` : '';
-            const clsPart =
-              el.classList.length > 0 ? `.${Array.from(el.classList).slice(0, 2).join('.')}` : '';
-            const self = `${indent}${tag}${idPart}${clsPart}`;
-            if (depth >= maxDepth) return self;
-            const kids = Array.from(el.children).slice(0, 20);
-            const children = kids.map((c) => outline(c, depth + 1, maxDepth)).join('\n');
-            return children.length > 0 ? `${self}\n${children}` : self;
-          }
-          // @ts-expect-error browser context
-          return outline(document.documentElement as unknown as El, 0, 4);
-        }),
-        2000,
-        opts.signal,
-      );
-    }
-    if (!opts.vision || hasSteps) {
-      result.visibleText = await boundedPreview(
-        page.evaluate(collectVisibleEvidence),
-        2000,
-        opts.signal,
-      );
-    }
-    result.ok = result.ok && consoleErrors.length === 0 && assetErrors.length === 0;
-    report = result;
-    return result;
+          void handlePreviewRequest(req, absWorkspace, previewFilePath, html);
+        });
+        await boundedPreview(
+          page.goto(previewUrl, {
+            waitUntil: 'domcontentloaded',
+            timeout: LOAD_TIMEOUT_MS,
+          }),
+          LOAD_TIMEOUT_MS,
+          opts.signal,
+        );
+        await boundedPreview(
+          new Promise<void>((r) => setTimeout(r, SETTLE_AFTER_LOAD_MS)),
+          SETTLE_AFTER_LOAD_MS + 100,
+          opts.signal,
+        );
+        if (opts.steps !== undefined) {
+          steps = await runPreviewSteps(page, opts.steps, opts.signal, () => navigationFailure);
+        }
+
+        const metrics = await boundedPreview(
+          page.evaluate(() => {
+            // Runs in the browser; DOM globals are defined at call time.
+            // @ts-expect-error browser context
+            const rect = document.documentElement.getBoundingClientRect();
+            return {
+              // @ts-expect-error browser context
+              nodes: document.querySelectorAll('*').length,
+              width: Math.round(rect.width),
+              height: Math.round(rect.height),
+            };
+          }),
+          2000,
+          opts.signal,
+        );
+        const failedStep = steps?.find((step) => !step.ok);
+        const reason = failedStep
+          ? `Step ${failedStep.index + 1} (${failedStep.action} ${failedStep.selector}): ${failedStep.reason}`
+          : navigationFailure;
+
+        const result: PreviewResult = {
+          ok: !reason && consoleErrors.length === 0 && assetErrors.length === 0,
+          consoleErrors,
+          assetErrors,
+          metrics: {
+            nodes: metrics.nodes,
+            width: metrics.width,
+            height: metrics.height,
+            loadMs: Date.now() - startTs,
+          },
+          ...(steps !== undefined ? { steps } : {}),
+          ...(reason ? { reason } : {}),
+        };
+
+        // Layout findings are advice: a failed measurement is reported, never turned into a failed preview.
+        try {
+          const inspection = await inspectLayout(page, opts.signal);
+          if (inspection.issues.length > 0) result.layoutIssues = inspection.issues;
+          if (inspection.notes.length > 0) result.warnings = inspection.notes;
+        } catch (err) {
+          result.warnings = [layoutFailureWarning(err).message];
+        }
+
+        if (opts.vision) {
+          const png = await boundedPreview(
+            page.screenshot({ type: 'png', encoding: 'base64' }),
+            2000,
+            opts.signal,
+          );
+          result.screenshot = `data:image/png;base64,${png}`;
+        } else {
+          result.domOutline = await boundedPreview(
+            page.evaluate(() => {
+              // Runs in the browser. Re-declare the minimal DOM surface we need
+              // locally instead of depending on the DOM lib in the main-process
+              // tsconfig.
+              interface El {
+                tagName: string;
+                id: string;
+                classList: { length: number } & Iterable<string>;
+                children: Iterable<El>;
+              }
+              function outline(el: El, depth: number, maxDepth: number): string {
+                const indent = '  '.repeat(depth);
+                const tag = el.tagName.toLowerCase();
+                const idPart = el.id ? `#${el.id}` : '';
+                const clsPart =
+                  el.classList.length > 0
+                    ? `.${Array.from(el.classList).slice(0, 2).join('.')}`
+                    : '';
+                const self = `${indent}${tag}${idPart}${clsPart}`;
+                if (depth >= maxDepth) return self;
+                const kids = Array.from(el.children).slice(0, 20);
+                const children = kids.map((c) => outline(c, depth + 1, maxDepth)).join('\n');
+                return children.length > 0 ? `${self}\n${children}` : self;
+              }
+              // @ts-expect-error browser context
+              return outline(document.documentElement as unknown as El, 0, 4);
+            }),
+            2000,
+            opts.signal,
+          );
+        }
+        if (!opts.vision || hasSteps) {
+          result.visibleText = await boundedPreview(
+            page.evaluate(collectVisibleEvidence),
+            2000,
+            opts.signal,
+          );
+        }
+        result.ok = result.ok && consoleErrors.length === 0 && assetErrors.length === 0;
+        report = result;
+      },
+    );
+    return (
+      report ?? {
+        ok: false,
+        consoleErrors,
+        assetErrors,
+        metrics: { nodes: 0, width: 0, height: 0, loadMs: Date.now() - startTs },
+        reason: 'Preview produced no result',
+      }
+    );
   } catch (err) {
+    if (report) {
+      const message = `Preview cleanup failed: ${err instanceof Error ? err.message : String(err)}`;
+      if (!consoleErrors.some((entry) => entry.message === message)) {
+        getLogger('preview').error('preview.cleanup.failed', { message });
+        if (consoleErrors.length < MAX_CONSOLE_ENTRIES) {
+          consoleErrors.push({ level: 'error', message });
+        }
+      }
+      report.ok = false;
+      report.reason ??= message;
+      return report;
+    }
+    if (err instanceof CodesignError && err.code === ERROR_CODES.EXPORTER_NO_CHROME) {
+      return emptyFail(`system Chrome unavailable: ${err.message}`);
+    }
     report = {
       ok: false,
       consoleErrors,
       assetErrors,
       metrics: { nodes: 0, width: 0, height: 0, loadMs: Date.now() - startTs },
-      reason: err instanceof Error ? err.message : String(err),
+      reason: opts.signal?.aborted
+        ? 'Preview cancelled'
+        : err instanceof Error
+          ? err.message
+          : String(err),
       ...(steps !== undefined ? { steps } : {}),
     };
     return report;
-  } finally {
-    const cleanupFailed = (error: unknown) => {
-      const message = `Preview cleanup failed: ${error instanceof Error ? error.message : String(error)}`;
-      getLogger('preview').error('preview.cleanup.failed', { message });
-      if (consoleErrors.length < MAX_CONSOLE_ENTRIES) {
-        consoleErrors.push({ level: 'error', message });
-      }
-      if (report) {
-        report.ok = false;
-        report.reason ??= message;
-      }
-    };
-    if (browser) {
-      // Puppeteer's launch signal terminates this browser's process tree if graceful close stalls.
-      const closing = browser.close();
-      try {
-        await boundedPreview(closing, 5000);
-      } catch (error) {
-        browserLifetime.abort();
-        try {
-          await boundedPreview(closing, 2000);
-          if (report) {
-            const message = `Graceful preview shutdown failed; isolated browser was terminated: ${error instanceof Error ? error.message : String(error)}`;
-            report.warnings = [...(report.warnings ?? []), message];
-            getLogger('preview').warn('preview.cleanup.recovered', { message });
-          }
-        } catch (terminationError) {
-          cleanupFailed(terminationError);
-        }
-      }
-    }
-    // Clean up the per-call profile dir — leaving it around would let the
-    // tmpdir accumulate hundreds of MB across runs.
-    try {
-      await rm(userDataDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    } catch (error) {
-      cleanupFailed(error);
-    }
   }
 }
 
