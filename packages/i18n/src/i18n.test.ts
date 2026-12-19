@@ -8,6 +8,8 @@ import {
   normalizeLocale,
   setLocale,
 } from './index';
+import arEG from './locales/ar-EG.json';
+import en from './locales/en.json';
 
 describe('provider recovery translations', () => {
   it.each(
@@ -243,5 +245,33 @@ describe('LiteLLM connection diagnostics', () => {
       expect(i18n.t(key)).not.toBe(key);
     }
     await setLocale('en');
+  });
+});
+
+describe('ar-EG locale keys', () => {
+  const flatten = (node: unknown, prefix = ''): string[] =>
+    node && typeof node === 'object'
+      ? Object.entries(node as Record<string, unknown>).flatMap(([key, value]) =>
+          flatten(value, prefix ? `${prefix}.${key}` : key),
+        )
+      : [prefix];
+
+  it('matches the English keys, with the six Arabic plural forms for each plural message', () => {
+    const enKeys = flatten(en);
+    const pluralBases = new Set(
+      enKeys.filter((k) => /_(one|other)$/.test(k)).map((k) => k.replace(/_(one|other)$/, '')),
+    );
+    const expected = new Set<string>();
+    for (const key of enKeys) {
+      const base = key.replace(/_(one|other)$/, '');
+      if (base !== key && pluralBases.has(base)) {
+        for (const form of ['zero', 'one', 'two', 'few', 'many', 'other']) {
+          expected.add(`${base}_${form}`);
+        }
+      } else {
+        expected.add(key);
+      }
+    }
+    expect(flatten(arEG).sort()).toEqual([...expected].sort());
   });
 });
