@@ -113,9 +113,17 @@ export interface BuildPreviewDocumentOptions {
   path?: string | undefined;
   /** Optional absolute file:// base URL so relative assets resolve in srcdoc/data URLs. */
   baseHref?: string | undefined;
+  /**
+   * Inject interactive selection/error overlay and hot-swap listeners for
+   * un-wrapped workspace sources. Defaults to true; decorative Hub thumbnails
+   * pass false to skip MutationObserver, polling, and IFRAME_ERROR postMessage
+   * overhead. Pre-wrapped legacy `AGENT_BODY_BEGIN` srcdocs pass through as-is.
+   */
+  overlay?: boolean | undefined;
 }
 
-export interface BuildStandaloneDocumentOptions extends BuildPreviewDocumentOptions {
+export interface BuildStandaloneDocumentOptions
+  extends Omit<BuildPreviewDocumentOptions, 'overlay'> {
   /**
    * Inject the self-contained player stage + controls when the source uses the
    * video runtime. Defaults to true for standalone HTML files; exporters that
@@ -124,7 +132,8 @@ export interface BuildStandaloneDocumentOptions extends BuildPreviewDocumentOpti
   videoPlayer?: boolean | undefined;
 }
 
-export interface BuildInteractivePreviewDocumentOptions extends BuildPreviewDocumentOptions {
+export interface BuildInteractivePreviewDocumentOptions
+  extends Omit<BuildPreviewDocumentOptions, 'overlay'> {
   sourceEdit?: SourceEditPreviewOptions | undefined;
 }
 
@@ -497,9 +506,11 @@ function wrapJsxAsSrcdoc(
     kind?: 'jsx' | 'tsx';
     baseHref?: string | undefined;
     sourceEdit?: SourceEditOverlayContext;
+    overlay?: boolean | undefined;
   } = {},
 ): string {
   const kind = opts.kind ?? 'jsx';
+  const includeOverlay = opts.overlay !== false;
   // v0.2 requires canonical EDITMODE markers. `ensureEditmodeMarkers` is kept
   // as a no-op compatibility hook for older call sites.
   const normalized = autoMountJsxIfNeeded(ensureEditmodeMarkers(jsx));
@@ -520,15 +531,15 @@ ${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box
 <script>${REACT_DOM_UMD}</script>
 <script>${BABEL_STANDALONE}</script>
 <script>${TWEAKS_BRIDGE_SETUP}</script>${videoBridgeTag}
-${hotSwapHelperScript()}
+${includeOverlay ? hotSwapHelperScript() : ''}
 ${jsxRuntimeComponentScripts()}
 ${applyInitialTweaksScript(normalized)}
-${opts.sourceEdit ? `<script>${buildOverlayScript(opts.sourceEdit)}</script>` : ''}
+${includeOverlay && opts.sourceEdit ? `<script>${buildOverlayScript(opts.sourceEdit)}</script>` : ''}
 ${JSX_TEMPLATE_BEGIN}
 ${compileAndRunScript(normalized, kind, { liveTweaks: true, videoRuntime })}
 ${JSX_TEMPLATE_END}
-<script>${TWEAKS_BRIDGE_LISTENER}</script>
-${opts.sourceEdit ? '' : `<script>${OVERLAY_SCRIPT}</script>`}
+${includeOverlay ? `<script>${TWEAKS_BRIDGE_LISTENER}</script>` : ''}
+${includeOverlay && !opts.sourceEdit ? `<script>${OVERLAY_SCRIPT}</script>` : ''}
 </body>
 </html>`;
 }
@@ -838,14 +849,17 @@ export function buildPreviewDocument(
   if (kind === 'html') {
     const withJsx = needsJsxRuntimeInHtml(stripped) ? injectJsxRuntimeIntoHtml(stripped) : stripped;
     const withRuntime = needsVideoRuntime(stripped) ? injectVideoRuntimeIntoHtml(withJsx) : withJsx;
-    return injectOverlayIntoHtmlDocument(
-      injectPreviewViewportSupportIntoHtmlDocument(
-        injectBaseHrefIntoHtmlDocument(withRuntime, opts.baseHref),
-      ),
+    const withViewport = injectPreviewViewportSupportIntoHtmlDocument(
+      injectBaseHrefIntoHtmlDocument(withRuntime, opts.baseHref),
     );
+    return opts.overlay === false ? withViewport : injectOverlayIntoHtmlDocument(withViewport);
   }
 
-  return wrapJsxAsSrcdoc(stripped, { kind, baseHref: opts.baseHref });
+  return wrapJsxAsSrcdoc(stripped, {
+    kind,
+    baseHref: opts.baseHref,
+    overlay: opts.overlay,
+  });
 }
 
 export const INTERACTIVE_PREVIEW_SANDBOX = 'allow-scripts allow-forms';
