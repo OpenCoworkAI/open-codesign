@@ -6,6 +6,7 @@
  * Tier 1 implementations: minimum viable. Tier 2 features tracked separately.
  */
 
+import type { OpenAICompletionsCompat } from '@earendil-works/pi-ai';
 import {
   type ChatMessage,
   CodesignError,
@@ -138,6 +139,8 @@ interface PiContext {
   messages: Array<PiUserMessage | PiAssistantMessage>;
 }
 
+export type OpenAIChatCompat = OpenAICompletionsCompat;
+
 interface PiModel {
   id: string;
   api: string;
@@ -146,13 +149,7 @@ interface PiModel {
   baseUrl?: string;
   reasoning?: boolean;
   thinkingLevelMap?: Partial<Record<SharedReasoningLevel, string | null>>;
-  compat?: {
-    supportsDeveloperRole?: boolean;
-    supportsReasoningEffort?: boolean;
-    supportsStore?: boolean;
-    supportsStrictMode?: boolean;
-    maxTokensField?: 'max_completion_tokens' | 'max_tokens';
-  };
+  compat?: OpenAIChatCompat;
   input?: string[];
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow?: number;
@@ -240,18 +237,39 @@ function isKnownOpenAIChatNonReasoningModelId(modelId: string): boolean {
   return OPENAI_CHAT_NON_REASONING_MODEL_PATTERN.test(modelId);
 }
 
+const DEEPSEEK_REASONING_MODEL_PATTERN_SOURCE =
+  '(?:^|/)deepseek-(?:r[1-9]\\d*|reasoner|(?:chat-)?v3\\.[1-9]\\d*|v4)(?:[.:_-][^/]*)?$';
+
+const DEEPSEEK_V4_MODEL_ID_PATTERN = /(?:^|\/)deepseek-v4(?:[.:_-][^/]*)?$/i;
+
+const DEEPSEEK_REASONING_MODEL_ID_PATTERN = new RegExp(
+  DEEPSEEK_REASONING_MODEL_PATTERN_SOURCE,
+  'i',
+);
+
+/**
+ * Matches DeepSeek reasoning-capable model IDs (e.g. `deepseek-r1`,
+ * `deepseek-r1:32b`, `deepseek/deepseek-r1:free`, `deepseek-reasoner`,
+ * `deepseek-v3.1`, `deepseek-chat-v3.1`, `deepseek-v3.2`,
+ * `deepseek-v4.1-flash`, `deepseek-ai/deepseek-v4-pro`) while excluding
+ * non-reasoning base models (`deepseek-chat`, `deepseek-v3`,
+ * `deepseek-v3-0324`, `deepseek-v3.0`, `deepseek-coder`) and org prefixes
+ * (e.g. `deepseek-v4-mirror/llama-3`).
+ */
+export function isDeepSeekReasoningModelId(modelId: string): boolean {
+  return DEEPSEEK_REASONING_MODEL_ID_PATTERN.test(modelId.trim());
+}
+
 /**
  * Matches reasoning-capable model IDs commonly proxied through OpenAI-compatible
- * gateways (OpenRouter, univibe, sub2api, etc). This pattern matches the same
- * set that OPENROUTER_REASONING_MODEL_RE uses for OpenRouter, but applies to
- * custom openai-chat wire endpoints as well.
+ * gateways (OpenRouter, univibe, sub2api, OpenCode Go, etc).
  */
 const REASONING_MODEL_ID_PATTERN = new RegExp(
   [
     ':thinking$',
     '(^|/)claude-(?:opus|sonnet)-4',
     '^(?:openai/)?(?:o1|o3|o4|gpt-[56])(?:[-.].*)?$',
-    '^deepseek/deepseek-r\\d',
+    DEEPSEEK_REASONING_MODEL_PATTERN_SOURCE,
     '^qwen/qwq',
   ].join('|'),
   'i',
@@ -262,6 +280,7 @@ export function inferReasoning(
   modelId: string,
   baseUrl: string | undefined,
 ): boolean {
+  const trimmedModelId = modelId.trim();
   switch (wire) {
     case 'anthropic':
       return true;
@@ -269,17 +288,17 @@ export function inferReasoning(
     case 'openai-codex-responses':
       return true;
     case 'openai-chat':
-      if (isKnownOpenAIChatNonReasoningModelId(modelId)) {
+      if (isKnownOpenAIChatNonReasoningModelId(trimmedModelId)) {
         return false;
       }
       // For official OpenAI, check both base URL and model ID pattern
       if (isOpenAIOfficial(baseUrl)) {
-        return isReasoningModelId(modelId);
+        return isReasoningModelId(trimmedModelId);
       }
       // For third-party OpenAI-compatible gateways, heuristically match
       // common reasoning model IDs — many gateways still require the
       // reasoning flag to get extended thinking output.
-      return REASONING_MODEL_ID_PATTERN.test(modelId);
+      return REASONING_MODEL_ID_PATTERN.test(trimmedModelId);
     default:
       return false;
   }
@@ -310,42 +329,128 @@ export function expandThinkingLevelMap(
   return expanded;
 }
 
-function supportsOpenAIDeveloperRole(
-  wire: GenerateOptions['wire'],
-  baseUrl: string | undefined,
-): boolean {
-  if (wire !== 'openai-chat' || baseUrl === undefined) return true;
-  const host = (() => {
-    try {
-      return new URL(baseUrl).hostname.toLowerCase();
-    } catch {
-      return '';
-    }
-  })();
+const DEEPINFRA_OPENAI_CHAT_COMPAT: OpenAIChatCompat = {
+  supportsDeveloperRole: false,
+  supportsReasoningEffort: false,
+  supportsStore: false,
+  supportsStrictMode: false,
+  maxTokensField: 'max_tokens',
+};
+
+const DEEPSEEK_V4_OPENAI_CHAT_COMPAT: OpenAIChatCompat = {
+  supportsDeveloperRole: false,
+  supportsStore: false,
+  supportsReasoningEffort: true,
+  maxTokensField: 'max_tokens',
+  requiresReasoningContentOnAssistantMessages: true,
+  thinkingFormat: 'deepseek',
+};
+
+const DEEPSEEK_LEGACY_REASONING_OPENAI_CHAT_COMPAT: OpenAIChatCompat = {
+  supportsDeveloperRole: false,
+  supportsStore: false,
+  supportsReasoningEffort: false,
+  maxTokensField: 'max_tokens',
+  requiresReasoningContentOnAssistantMessages: true,
+  thinkingFormat: 'deepseek',
+};
+
+const OPENCODE_ZEN_DEEPSEEK_COMPAT: OpenAIChatCompat = {
+  supportsDeveloperRole: false,
+  supportsStore: false,
+  maxTokensField: 'max_tokens',
+  requiresReasoningContentOnAssistantMessages: true,
+  supportsLongCacheRetention: false,
+};
+
+function supportsOpenAIDeveloperRoleHost(host: string): boolean {
   return host === 'api.openai.com' || host.endsWith('.openai.com') || host === 'openrouter.ai';
 }
 
-function openAIChatCompatForBaseUrl(
+function isDeepSeekOfficialHost(host: string): boolean {
+  return host === 'deepseek.com' || host.endsWith('.deepseek.com');
+}
+
+function isOpenCodeHost(host: string): boolean {
+  return host === 'opencode.ai' || host.endsWith('.opencode.ai');
+}
+
+function isOpenCodeGoPath(pathname: string): boolean {
+  return /\/go(?:\/|$)/i.test(pathname);
+}
+
+/**
+ * pi-ai only rewrites streamed `delta.reasoning` signatures to
+ * `reasoning_content` when `model.provider === "opencode-go"`. Custom provider
+ * IDs targeting OpenCode Go (`custom-*`) replay assistant turns with
+ * `{ reasoning: "<CoT>", reasoning_content: "" }`. Move non-empty `reasoning`
+ * into `reasoning_content` and drop the stray `reasoning` field without
+ * mutating the input payload.
+ */
+export function normalizeDeepSeekReasoningPayload(payload: unknown): unknown {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return payload;
+  const record = payload as Record<string, unknown>;
+  const messages = record['messages'];
+  if (!Array.isArray(messages)) return payload;
+  let changed = false;
+  const nextMessages = messages.map((msg) => {
+    if (typeof msg !== 'object' || msg === null) return msg;
+    const m = msg as Record<string, unknown>;
+    if (m['role'] !== 'assistant') return msg;
+    const reasoning = m['reasoning'];
+    const reasoningContent = m['reasoning_content'];
+    if (
+      typeof reasoning === 'string' &&
+      reasoning.length > 0 &&
+      (reasoningContent === undefined || reasoningContent === null || reasoningContent === '')
+    ) {
+      changed = true;
+      const { reasoning: _dropped, ...rest } = m;
+      return { ...rest, reasoning_content: reasoning };
+    }
+    return msg;
+  });
+  return changed ? { ...record, messages: nextMessages } : payload;
+}
+
+/**
+ * Select OpenAI-compatible chat wire compatibility overrides for a given
+ * `(wire, baseUrl, modelId)`. Only confirmed DeepSeek-wire endpoints
+ * (`deepseek.com` and OpenCode Go `/go` paths) receive `thinkingFormat: 'deepseek'`;
+ * OpenCode Zen (`/zen/v1`) preserves its catalog-aligned profile, and third-party
+ * gateways (Together, SiliconFlow, NVIDIA NIM, Cloudflare, OpenRouter, Ollama,
+ * vLLM) are never clobbered with DeepSeek wire parameters.
+ */
+export function openAIChatCompatForModel(
   wire: GenerateOptions['wire'],
   baseUrl: string | undefined,
-): PiModel['compat'] | undefined {
+  modelId: string,
+): OpenAIChatCompat | undefined {
   if (wire !== 'openai-chat' || baseUrl === undefined) return undefined;
-  let host = '';
+  let parsed: URL;
   try {
-    host = new URL(baseUrl).hostname.toLowerCase();
+    parsed = new URL(baseUrl);
   } catch {
     return { supportsDeveloperRole: false };
   }
+  const host = parsed.hostname.toLowerCase();
   if (host === 'api.deepinfra.com' || host.endsWith('.deepinfra.com')) {
-    return {
-      supportsDeveloperRole: false,
-      supportsReasoningEffort: false,
-      supportsStore: false,
-      supportsStrictMode: false,
-      maxTokensField: 'max_tokens',
-    };
+    return { ...DEEPINFRA_OPENAI_CHAT_COMPAT };
   }
-  if (!supportsOpenAIDeveloperRole(wire, baseUrl)) {
+  if (isDeepSeekReasoningModelId(modelId)) {
+    if (
+      isDeepSeekOfficialHost(host) ||
+      (isOpenCodeHost(host) && isOpenCodeGoPath(parsed.pathname))
+    ) {
+      return DEEPSEEK_V4_MODEL_ID_PATTERN.test(modelId.trim())
+        ? { ...DEEPSEEK_V4_OPENAI_CHAT_COMPAT }
+        : { ...DEEPSEEK_LEGACY_REASONING_OPENAI_CHAT_COMPAT };
+    }
+    if (isOpenCodeHost(host)) {
+      return { ...OPENCODE_ZEN_DEEPSEEK_COMPAT };
+    }
+  }
+  if (!supportsOpenAIDeveloperRoleHost(host)) {
     return { supportsDeveloperRole: false };
   }
   return undefined;
@@ -388,7 +493,7 @@ function synthesizeWireModel(
     maxTokens: 131072,
   };
   if (baseUrl !== undefined) base.baseUrl = baseUrl;
-  const compat = openAIChatCompatForBaseUrl(wire, baseUrl);
+  const compat = openAIChatCompatForModel(wire, baseUrl, modelId);
   if (compat !== undefined) base.compat = compat;
   // A configured map is an explicit declaration that the endpoint reasons and
   // which levels it accepts, so it takes precedence over the id heuristic.
@@ -546,6 +651,11 @@ export async function complete(
       }
       return params;
     };
+  } else if (
+    piModel.api === 'openai-completions' &&
+    piModel.compat?.requiresReasoningContentOnAssistantMessages === true
+  ) {
+    piOpts.onPayload = normalizeDeepSeekReasoningPayload;
   }
 
   // sub2api / claude2api gateways 403 requests without claude-cli identity
