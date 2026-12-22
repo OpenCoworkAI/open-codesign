@@ -1,5 +1,6 @@
 import type { BrowserWindow as ElectronBrowserWindow } from 'electron';
 import { shutdownHeadlessBrowserPool } from '../headless-browser-pool';
+import { shutdownNetworkDispatcher } from '../network-dispatcher';
 import { shutdownAllProcesses } from '../process-registry';
 import type { Database } from '../snapshots-db';
 import { registerGenerateIpc } from './generate';
@@ -24,5 +25,6 @@ export function registerIpcHandlers(
     teardownGenerate();
     shutdownAllProcesses();
     void shutdownHeadlessBrowserPool();
+    void shutdownNetworkDispatcher();
   };
 }
