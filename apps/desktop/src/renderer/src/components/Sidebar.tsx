@@ -1,16 +1,18 @@
 import { getCurrentLocale, useT, useTranslation } from '@open-codesign/i18n';
 import {
+  formatCompactUsageTokens,
   formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,
   type LocalInputFile,
   type OnboardingState,
   totalUsageTokens,
+  type UsageBudget,
   type UsageTotals,
   usageCacheHitRate,
 } from '@open-codesign/shared';
 import { FolderOpen, Link2, Paperclip, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useCodesignStore } from '../store';
 import { AskModal } from './AskModal';
 import { AddMenu } from './chat/AddMenu';
@@ -18,6 +20,7 @@ import { ChatMessageList } from './chat/ChatMessageList';
 import { CommentChipBar } from './chat/CommentChipBar';
 import { EmptyState } from './chat/EmptyState';
 import { PromptInput, type PromptInputHandle } from './chat/PromptInput';
+import { UsageTooltip } from './chat/UsageTooltip';
 import { ModelSwitcher } from './ModelSwitcher';
 import { useDesignUsageBudget } from './usage-budget-refresh';
 
@@ -89,6 +92,70 @@ export function formatDesignUsageBreakdown(
   });
 }
 
+export function SidebarUsageSummary({ usageBudget }: { usageBudget: UsageBudget }) {
+  const t = useT();
+  const designTotal = totalUsageTokens(usageBudget.design);
+  const designCompact = formatCompactUsageTokens(designTotal);
+  const designExact = formatUsageTokens(designTotal);
+  const designCost = formatUsageCost(usageBudget.design.costUsd);
+  const designLabel = t('sidebar.chat.usageDesign', {
+    tokens: designCompact,
+    cost: designCost,
+  });
+  const designExactLabel =
+    designCompact !== designExact
+      ? t('sidebar.chat.usageDesign', { tokens: designExact, cost: designCost })
+      : null;
+  const breakdown = formatDesignUsageBreakdown(usageBudget.design, t);
+  const designTooltip =
+    designExactLabel && breakdown ? (
+      <>
+        <span className="block">{designExactLabel}</span> <span className="block">{breakdown}</span>
+      </>
+    ) : (
+      (designExactLabel ?? breakdown)
+    );
+
+  const todayTotal = totalUsageTokens(usageBudget.today);
+  const weekTotal = totalUsageTokens(usageBudget.week);
+  const todayCompact = formatCompactUsageTokens(todayTotal);
+  const todayExact = formatUsageTokens(todayTotal);
+  const weekCompact = formatCompactUsageTokens(weekTotal);
+  const weekExact = formatUsageTokens(weekTotal);
+  const todayCost = formatUsageCost(usageBudget.today.costUsd);
+  const weekCost = formatUsageCost(usageBudget.week.costUsd);
+  const windowLabel = t('sidebar.chat.usageWindow', {
+    todayTokens: todayCompact,
+    todayCost,
+    weekTokens: weekCompact,
+    weekCost,
+  });
+  const windowTooltip =
+    todayCompact !== todayExact || weekCompact !== weekExact
+      ? t('sidebar.chat.usageWindow', {
+          todayTokens: todayExact,
+          todayCost,
+          weekTokens: weekExact,
+          weekCost,
+        })
+      : null;
+
+  return (
+    <p
+      aria-label={t('sidebar.chat.usageLabel')}
+      className="break-words px-[2px] text-[var(--text-sm)] leading-5 text-[var(--color-text-muted)] tabular-nums"
+      style={{ fontFamily: 'var(--font-mono)' }}
+    >
+      <UsageTooltip tooltip={designTooltip} tooltipTestId="design-usage-breakdown">
+        <span data-testid="design-usage-summary">{designLabel}</span>
+      </UsageTooltip>
+      <UsageTooltip tooltip={windowTooltip} tooltipTestId="window-usage-exact">
+        <span data-testid="window-usage-summary">{windowLabel}</span>
+      </UsageTooltip>
+    </p>
+  );
+}
+
 function ContextIcon({ icon }: { icon: ComposerContextItem['icon'] }) {
   if (icon === 'file') return <Paperclip className="w-3.5 h-3.5" aria-hidden />;
   if (icon === 'url') return <Link2 className="w-3.5 h-3.5" aria-hidden />;
@@ -107,7 +174,6 @@ function ContextIcon({ icon }: { icon: ComposerContextItem['icon'] }) {
 export function Sidebar({ prefillPrompt }: SidebarProps) {
   const t = useT();
   const { i18n } = useTranslation();
-  const designBreakdownId = useId();
   const triggerDecompose = useCodesignStore((s) => s.triggerDecompose);
   const config = useCodesignStore((s) => s.config);
   const isGenerating = useCodesignStore(
@@ -346,49 +412,7 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
         <div className="px-[2px]">
           <ModelSwitcher variant="sidebar" />
         </div>
-        {usageBudget ? (
-          <p
-            aria-label={t('sidebar.chat.usageLabel')}
-            className="break-words px-[2px] text-[var(--text-sm)] leading-5 text-[var(--color-text-muted)] tabular-nums"
-            style={{ fontFamily: 'var(--font-mono)' }}
-          >
-            {(() => {
-              const breakdown = formatDesignUsageBreakdown(usageBudget.design, t);
-              return (
-                <span
-                  className="relative block group/design-usage rounded-[var(--radius-sm)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
-                  tabIndex={breakdown ? 0 : undefined}
-                  aria-describedby={breakdown ? designBreakdownId : undefined}
-                >
-                  <span>
-                    {t('sidebar.chat.usageDesign', {
-                      tokens: formatUsageTokens(totalUsageTokens(usageBudget.design)),
-                      cost: formatUsageCost(usageBudget.design.costUsd),
-                    })}
-                  </span>
-                  {breakdown ? (
-                    <span
-                      id={designBreakdownId}
-                      role="tooltip"
-                      data-testid="design-usage-breakdown"
-                      className="pointer-events-none absolute left-0 bottom-full mb-1.5 z-50 w-max max-w-[260px] whitespace-normal rounded-[var(--radius-sm)] bg-[var(--color-text-primary)] px-2 py-1 text-[11px] font-medium leading-4 text-[var(--color-background)] opacity-0 transition-opacity duration-150 delay-[300ms] group-hover/design-usage:opacity-100 group-focus/design-usage:opacity-100 group-focus-within/design-usage:opacity-100 shadow-[var(--shadow-card)]"
-                    >
-                      {breakdown}
-                    </span>
-                  ) : null}
-                </span>
-              );
-            })()}
-            <span className="block">
-              {t('sidebar.chat.usageWindow', {
-                todayTokens: formatUsageTokens(totalUsageTokens(usageBudget.today)),
-                todayCost: formatUsageCost(usageBudget.today.costUsd),
-                weekTokens: formatUsageTokens(totalUsageTokens(usageBudget.week)),
-                weekCost: formatUsageCost(usageBudget.week.costUsd),
-              })}
-            </span>
-          </p>
-        ) : null}
+        {usageBudget ? <SidebarUsageSummary usageBudget={usageBudget} /> : null}
       </div>
     </aside>
   );

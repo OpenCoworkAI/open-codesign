@@ -3,6 +3,7 @@ import {
   type ChatMessageRow,
   type ChatToolCallPayload,
   type ChatUserPayload,
+  formatCompactUsageTokens,
   formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,
@@ -14,6 +15,7 @@ import { FileText } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { AssistantText } from './AssistantText';
 import { ErrorDetails } from './ErrorDetails';
+import { UsageTooltip } from './UsageTooltip';
 import { UserMessage } from './UserMessage';
 import { PreparingActivity, WorkingCard } from './WorkingCard';
 
@@ -77,33 +79,48 @@ function readRunMeta(payload: unknown): { runId?: string; usage?: UsageTotals } 
   };
 }
 
+function formatTurnUsageLabel(
+  tokens: string,
+  cacheHit: string | null,
+  costUsd: number,
+  t: ReturnType<typeof useT>,
+): string {
+  if (cacheHit !== null) {
+    return costUsd > 0
+      ? t('sidebar.chat.turnUsageWithCacheAndCost', {
+          tokens,
+          cacheHit,
+          cost: formatUsageCost(costUsd),
+        })
+      : t('sidebar.chat.turnUsageWithCache', { tokens, cacheHit });
+  }
+  return costUsd > 0
+    ? t('sidebar.chat.turnUsageWithCost', {
+        tokens,
+        cost: formatUsageCost(costUsd),
+      })
+    : t('sidebar.chat.turnUsage', { tokens });
+}
+
 function TurnUsageLine({ usage, testId }: { usage: UsageTotals; testId: string }) {
   const t = useT();
-  const tokens = formatUsageTokens(totalUsageTokens(usage));
+  const total = totalUsageTokens(usage);
+  const tokens = formatCompactUsageTokens(total);
+  const exactTokens = formatUsageTokens(total);
   const hitRate = usageCacheHitRate(usage);
   const cacheHit = hitRate !== null ? formatUsageCacheHitRate(hitRate) : null;
-  const label =
-    cacheHit !== null
-      ? usage.costUsd > 0
-        ? t('sidebar.chat.turnUsageWithCacheAndCost', {
-            tokens,
-            cacheHit,
-            cost: formatUsageCost(usage.costUsd),
-          })
-        : t('sidebar.chat.turnUsageWithCache', { tokens, cacheHit })
-      : usage.costUsd > 0
-        ? t('sidebar.chat.turnUsageWithCost', {
-            tokens,
-            cost: formatUsageCost(usage.costUsd),
-          })
-        : t('sidebar.chat.turnUsage', { tokens });
+  const label = formatTurnUsageLabel(tokens, cacheHit, usage.costUsd, t);
+  const exactLabel =
+    tokens !== exactTokens ? formatTurnUsageLabel(exactTokens, cacheHit, usage.costUsd, t) : null;
+
   return (
     <p
-      data-testid={testId}
       className="mt-[var(--space-1_5)] text-[11px] leading-4 text-[var(--color-text-muted)] tabular-nums"
       style={{ fontFamily: 'var(--font-mono)' }}
     >
-      {label}
+      <UsageTooltip tooltip={exactLabel} tooltipTestId={`${testId}-exact`} display="inline">
+        <span data-testid={testId}>{label}</span>
+      </UsageTooltip>
     </p>
   );
 }
