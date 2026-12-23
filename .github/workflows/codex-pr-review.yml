@@ -1,48 +1,118 @@
 name: Codex PR Review
 
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, synchronize, labeled]
+  workflow_run:
+    workflows: ["PR Automation Trigger"]
+    types: [completed]
 
 concurrency:
-  group: codex-pr-review-${{ github.event.pull_request.number }}
+  group: codex-pr-review-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   pr-review:
-    # Review all non-draft human PRs by default. The workflow restores the
-    # trusted prompt from the base SHA before running the write-token bot.
+    # Review all non-draft human PRs by default via workflow_run (avoids
+    # pull_request_target). The workflow verifies live PR metadata against the
+    # platform-trusted workflow_run.head_sha, checks out only the trusted base
+    # SHA, and runs Codex in a read-only sandbox without any GitHub token.
     if: |
-      github.event.pull_request.draft == false &&
-      !endsWith(github.actor, '[bot]') &&
-      !contains(github.event.pull_request.labels.*.name, 'bot-skip') &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
       vars.CODEX_BOT_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: write
     outputs:
       review_result: ${{ steps.run_codex.outputs.final-message }}
 
     steps:
+      - name: Download PR trigger context
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: pr-automation-context
+          path: .pr-context
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
       - name: Check bot review state
         id: check_bot
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
+            const fs = require("node:fs");
+            const workflowRun = context.payload.workflow_run;
+            const trustedHeadSha = workflowRun.head_sha;
+
+            let prNumber = workflowRun.pull_requests?.[0]?.number || null;
+            try {
+              const raw = fs.readFileSync(".pr-context/pr.json", "utf8");
+              const parsed = JSON.parse(raw);
+              if (!prNumber && Number.isInteger(parsed.number) && parsed.number > 0) {
+                prNumber = parsed.number;
+              }
+            } catch {
+              // Artifact may be absent; workflow_run.pull_requests handles same-repo PRs.
+            }
+
+            if (!prNumber) {
+              core.info("No pull request number found for this workflow_run; skipping.");
+              core.setOutput("should_review", "false");
+              return;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber
+            });
+
+            const actorLogin = workflowRun.actor?.login || "";
+            const authorLogin = pr.user?.login || "";
+            const hasSkipLabel = (pr.labels || []).some((l) => l.name === "bot-skip");
+
+            if (pr.state !== "open") {
+              core.info(`PR #${prNumber} is ${pr.state}; skipping.`);
+              core.setOutput("should_review", "false");
+              return;
+            }
+            if (pr.head.sha !== trustedHeadSha) {
+              core.info(
+                `PR #${prNumber} head SHA (${pr.head.sha}) does not match trusted workflow_run head SHA (${trustedHeadSha}); skipping.`
+              );
+              core.setOutput("should_review", "false");
+              return;
+            }
+            if (pr.draft) {
+              core.info(`PR #${prNumber} is a draft; skipping.`);
+              core.setOutput("should_review", "false");
+              return;
+            }
+            if (actorLogin.endsWith("[bot]") || authorLogin.endsWith("[bot]")) {
+              core.info(`PR #${prNumber} triggered/authored by bot (${actorLogin}/${authorLogin}); skipping.`);
+              core.setOutput("should_review", "false");
+              return;
+            }
+            if (hasSkipLabel) {
+              core.info(`PR #${prNumber} has bot-skip label; skipping.`);
+              core.setOutput("should_review", "false");
+              return;
+            }
+
             const marker = "*Open-CoDesign Bot*";
             const allowedLogins = (process.env.BOT_LOGINS || "github-actions[bot]")
               .split(",").map((v) => v.trim()).filter(Boolean);
-            const currentHeadSha = context.payload.pull_request.head.sha;
+            const currentHeadSha = pr.head.sha;
             const reviews = await github.paginate(
               github.rest.pulls.listReviews,
               {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                pull_number: context.payload.pull_request.number,
+                pull_number: prNumber,
                 per_page: 100
               }
             );
@@ -62,6 +132,12 @@ jobs:
             const latest = botReviews[0];
             const hasReviewForCurrentHead = botReviews.some((r) => r.commit_id === currentHeadSha);
             const isFollowUp = Boolean(latest?.commit_id && latest.commit_id !== currentHeadSha);
+            const shouldReview = !hasReviewForCurrentHead;
+
+            core.setOutput("should_review", shouldReview ? "true" : "false");
+            core.setOutput("pr_number", String(prNumber));
+            core.setOutput("base_sha", pr.base.sha);
+            core.setOutput("base_ref", pr.base.ref);
             core.setOutput("current_head_sha", currentHeadSha);
             core.setOutput("has_review_for_current_head", hasReviewForCurrentHead ? "true" : "false");
             core.setOutput("latest_bot_review_id", latest ? String(latest.id) : "");
@@ -71,30 +147,34 @@ jobs:
           BOT_LOGINS: ${{ vars.BOT_LOGINS }}
 
       - name: Checkout repository
-        if: steps.check_bot.outputs.has_review_for_current_head != 'true'
+        if: steps.check_bot.outputs.should_review == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ steps.check_bot.outputs.base_sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Pre-fetch base and head refs
-        if: steps.check_bot.outputs.has_review_for_current_head != 'true'
+        if: steps.check_bot.outputs.should_review == 'true'
+        env:
+          BASE_REF: ${{ steps.check_bot.outputs.base_ref }}
+          PR_NUMBER: ${{ steps.check_bot.outputs.pr_number }}
         run: |
           git fetch --no-tags origin \
-            ${{ github.event.pull_request.base.ref }} \
-            +refs/pull/${{ github.event.pull_request.number }}/head:refs/remotes/pull/${{ github.event.pull_request.number }}/head
+            "$BASE_REF" \
+            "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}/head"
 
       - name: Restore trusted review prompt
-        if: steps.check_bot.outputs.has_review_for_current_head != 'true'
+        if: steps.check_bot.outputs.should_review == 'true'
+        env:
+          BASE_SHA: ${{ steps.check_bot.outputs.base_sha }}
         run: |
-          # This workflow runs under pull_request_target so it can post reviews.
-          # The checked-out merge ref is untrusted contributor content; never
-          # let a PR modify the prompt that receives write-token access.
-          git show "${{ github.event.pull_request.base.sha }}:.github/prompts/codex-pr-review.md" \
+          # Never let a PR modify the prompt that runs with repository secrets.
+          git show "${BASE_SHA}:.github/prompts/codex-pr-review.md" \
             > .github/prompts/codex-pr-review.md
 
       - name: Resolve review provider config
-        if: steps.check_bot.outputs.has_review_for_current_head != 'true'
+        if: steps.check_bot.outputs.should_review == 'true'
         id: review_config
         shell: bash
         env:
@@ -137,16 +217,17 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js for DeepSeek review
-        if: steps.check_bot.outputs.has_review_for_current_head != 'true' && steps.review_config.outputs.is_deepseek == 'true'
+        if: steps.check_bot.outputs.should_review == 'true' && steps.review_config.outputs.is_deepseek == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "20"
 
       - name: Run DeepSeek for PR Review
-        if: steps.check_bot.outputs.has_review_for_current_head != 'true' && steps.review_config.outputs.is_deepseek == 'true'
+        if: steps.check_bot.outputs.should_review == 'true' && steps.review_config.outputs.is_deepseek == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.check_bot.outputs.pr_number }}
           CURRENT_HEAD_SHA: ${{ steps.check_bot.outputs.current_head_sha }}
           LATEST_BOT_REVIEW_ID: ${{ steps.check_bot.outputs.latest_bot_review_id }}
           LATEST_BOT_REVIEW_COMMIT: ${{ steps.check_bot.outputs.latest_bot_review_commit }}
@@ -157,13 +238,57 @@ jobs:
           DEEPSEEK_EFFORT: ${{ steps.review_config.outputs.effort }}
         run: node .github/scripts/deepseek-pr-review.mjs
 
-      - name: Run Codex for PR Review
-        id: run_codex
-        if: steps.check_bot.outputs.has_review_for_current_head != 'true' && steps.review_config.outputs.is_deepseek != 'true'
-        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
+      - name: Prepare read-only PR context for Codex
+        if: steps.check_bot.outputs.should_review == 'true' && steps.review_config.outputs.is_deepseek != 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.check_bot.outputs.pr_number }}
+          BASE_REF: ${{ steps.check_bot.outputs.base_ref }}
+          CURRENT_HEAD_SHA: ${{ steps.check_bot.outputs.current_head_sha }}
+          LATEST_BOT_REVIEW_ID: ${{ steps.check_bot.outputs.latest_bot_review_id }}
+          LATEST_BOT_REVIEW_COMMIT: ${{ steps.check_bot.outputs.latest_bot_review_commit }}
+          IS_FOLLOW_UP_REVIEW: ${{ steps.check_bot.outputs.is_follow_up_review }}
+        run: |
+          ctx_dir="/tmp/pr-review-context"
+          mkdir -p "$ctx_dir"
+
+          gh pr view "$PR_NUMBER" -R "$REPO" \
+            --json number,title,body,labels,author,additions,deletions,changedFiles,files,headRefOid,baseRefName,headRefName,url \
+            > "$ctx_dir/pr-meta.json"
+
+          if ! gh pr diff "$PR_NUMBER" -R "$REPO" > "$ctx_dir/pr.diff" 2>/dev/null; then
+            git diff --find-renames --unified=80 "origin/${BASE_REF}...refs/remotes/pull/${PR_NUMBER}/head" > "$ctx_dir/pr.diff"
+          fi
+
+          if [ "$IS_FOLLOW_UP_REVIEW" = "true" ] && [ -n "$LATEST_BOT_REVIEW_ID" ]; then
+            gh api "repos/${REPO}/pulls/${PR_NUMBER}/reviews/${LATEST_BOT_REVIEW_ID}" > "$ctx_dir/prev-review.json" || true
+            gh api "repos/${REPO}/pulls/${PR_NUMBER}/reviews/${LATEST_BOT_REVIEW_ID}/comments" > "$ctx_dir/prev-review-comments.json" || true
+            if [ -n "$LATEST_BOT_REVIEW_COMMIT" ] && [ "$LATEST_BOT_REVIEW_COMMIT" != "$CURRENT_HEAD_SHA" ]; then
+              gh api -H "Accept: application/vnd.github.v3.diff" \
+                "repos/${REPO}/compare/${LATEST_BOT_REVIEW_COMMIT}...${CURRENT_HEAD_SHA}" \
+                > "$ctx_dir/compare.diff" || true
+            fi
+          fi
+
+          {
+            cat .github/prompts/codex-pr-review.md
+            cat <<'EOF'
+
+          ## Sandbox Runtime Override (workflow-enforced)
+
+          - You are running in a read-only sandbox with NO GitHub token. Do NOT run `gh` commands or attempt to post reviews yourself.
+          - Pre-fetched PR metadata, unified diff, and any prior bot review context are available in `/tmp/pr-review-context/` (`pr-meta.json`, `pr.diff`, and optional `prev-review.json`, `prev-review-comments.json`, `compare.diff`).
+          - Return ONLY the final markdown review body (ending with `*Open-CoDesign Bot*`) as your final response. A subsequent trusted workflow step will submit it as a `COMMENT` review.
+          EOF
+          } > /tmp/codex-pr-review-prompt.md
+
+      - name: Run Codex for PR Review
+        id: run_codex
+        if: steps.check_bot.outputs.should_review == 'true' && steps.review_config.outputs.is_deepseek != 'true'
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
+        env:
           CURRENT_HEAD_SHA: ${{ steps.check_bot.outputs.current_head_sha }}
           LATEST_BOT_REVIEW_ID: ${{ steps.check_bot.outputs.latest_bot_review_id }}
           LATEST_BOT_REVIEW_COMMIT: ${{ steps.check_bot.outputs.latest_bot_review_commit }}
@@ -173,8 +298,48 @@ jobs:
           responses-api-endpoint: ${{ steps.review_config.outputs.base_url }}
           model: ${{ steps.review_config.outputs.model }}
           effort: ${{ steps.review_config.outputs.effort }}
-          sandbox: danger-full-access
+          sandbox: read-only
           safety-strategy: drop-sudo
-          prompt-file: .github/prompts/codex-pr-review.md
-          allow-bots: true
+          prompt-file: /tmp/codex-pr-review-prompt.md
+          allow-bots: false
           allow-users: '*'
+
+      - name: Post Codex PR review
+        if: steps.check_bot.outputs.should_review == 'true' && steps.review_config.outputs.is_deepseek != 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PR_NUMBER: ${{ steps.check_bot.outputs.pr_number }}
+          CURRENT_HEAD_SHA: ${{ steps.check_bot.outputs.current_head_sha }}
+          REVIEW_BODY: ${{ steps.run_codex.outputs.final-message }}
+        with:
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER);
+            const currentHeadSha = (process.env.CURRENT_HEAD_SHA || "").trim();
+            let body = (process.env.REVIEW_BODY || "").trim();
+            if (!body) {
+              core.setFailed("Codex returned an empty review body.");
+              return;
+            }
+            const marker = "*Open-CoDesign Bot*";
+            if (!body.includes(marker)) {
+              body = `${body}\n\n---\n\n${marker}`;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber
+            });
+            if (pr.head.sha !== currentHeadSha) {
+              core.info(`PR head moved from ${currentHeadSha} to ${pr.head.sha}; skipping stale review.`);
+              return;
+            }
+
+            await github.rest.pulls.createReview({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+              commit_id: currentHeadSha,
+              event: "COMMENT",
+              body
+            });

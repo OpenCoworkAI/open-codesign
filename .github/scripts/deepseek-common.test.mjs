@@ -28,6 +28,7 @@ import {
   buildPrReviewUserPrompt,
   buildSystemPrompt as buildPrSystemPrompt,
   PR_REVIEW_DOC_SPECS,
+  resolvePrReviewTarget,
   serializeFiles,
 } from './deepseek-pr-review.mjs';
 
@@ -926,6 +927,52 @@ describe('DeepSeek conservative context optimization', { concurrency: false }, (
     assert.equal(
       buildCacheFriendlySystemPrompt({ basePrompt: '# Base', implementationNotes: ['Note 1'] }),
       '# Base\n\nImplementation note:\n- Note 1',
+    );
+  });
+
+  test('resolvePrReviewTarget supports workflow_run env vars and falls back to pull_request payload', () => {
+    assert.deepEqual(
+      resolvePrReviewTarget(
+        {
+          PR_NUMBER: '619',
+          GITHUB_REPOSITORY: 'OpenCoworkAI/open-codesign',
+          CURRENT_HEAD_SHA: 'deadbeef',
+        },
+        { workflow_run: { id: 123 } },
+      ),
+      {
+        prNumber: '619',
+        repo: 'OpenCoworkAI/open-codesign',
+        currentHeadSha: 'deadbeef',
+      },
+    );
+
+    assert.deepEqual(
+      resolvePrReviewTarget(
+        {},
+        {
+          pull_request: { number: 42, head: { sha: 'cafebabe' } },
+          repository: { full_name: 'OpenCoworkAI/open-codesign' },
+        },
+      ),
+      {
+        prNumber: '42',
+        repo: 'OpenCoworkAI/open-codesign',
+        currentHeadSha: 'cafebabe',
+      },
+    );
+
+    assert.throws(
+      () => resolvePrReviewTarget({ PR_NUMBER: 'not-a-number', GITHUB_REPOSITORY: 'a/b', CURRENT_HEAD_SHA: 'abc' }, null),
+      /Missing valid pull request number/,
+    );
+    assert.throws(
+      () => resolvePrReviewTarget({ PR_NUMBER: '12', CURRENT_HEAD_SHA: 'abc' }, null),
+      /Missing repository full name/,
+    );
+    assert.throws(
+      () => resolvePrReviewTarget({ PR_NUMBER: '12', GITHUB_REPOSITORY: 'a/b' }, null),
+      /Missing current PR head SHA/,
     );
   });
 });
