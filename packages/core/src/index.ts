@@ -184,6 +184,7 @@ export {
   type LayoutIssue,
   MAX_LAYOUT_ISSUES,
   MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES,
+  type MotionStageReport,
   makePreviewTool,
   type PreviewInput,
   type PreviewResult,

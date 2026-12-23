@@ -482,4 +482,53 @@ describe('makePreviewTool', () => {
     expect(diagText).toContain('TypeError: cannot read properties');
     expect(res.content[2]).toEqual({ type: 'image', mimeType: 'image/jpeg', data: '/9j/4AAQ' });
   });
+
+  it('gates optional motionSample filmstrip strictly behind allowVision and emits bounded motionStages diagnostics', async () => {
+    const motionResult = cannedResult({
+      path: 'App.jsx',
+      screenshot: 'data:image/jpeg;base64,/9j/4AAQ',
+      filmstrip: 'data:image/jpeg;base64,/9j/4BBW',
+      motionStages: [
+        {
+          stageId: 'hero-visual',
+          stageName: 'Hero Visual',
+          mode: 'embedded',
+          width: 640,
+          height: 400,
+          fps: 30,
+          durationInFrames: 180,
+          posterFrame: 90,
+        },
+      ],
+    });
+    const runVision = vi.fn().mockResolvedValue(motionResult);
+    const visionTool = makePreviewTool(runVision, { vision: true, allowVision: true });
+    const resVision = await visionTool.execute('call-motion-v', {
+      path: 'App.jsx',
+      motionSample: true,
+      motionStageId: 'hero-visual',
+    });
+    expect(runVision).toHaveBeenCalledWith(
+      expect.objectContaining({ vision: true, motionSample: true, motionStageId: 'hero-visual' }),
+    );
+    expect(resVision.content.filter((b) => b.type === 'image')).toHaveLength(2);
+    expect(resVision.details.filmstrip).toBe('[attached as image content]');
+    expect(JSON.stringify(resVision.content)).toContain('hero-visual');
+
+    // When allowVision is false, motionSample MUST be forced false and both images stripped.
+    const runTextOnly = vi.fn().mockResolvedValue(motionResult);
+    const textTool = makePreviewTool(runTextOnly, { vision: false, allowVision: false });
+    const resText = await textTool.execute('call-motion-t', {
+      path: 'App.jsx',
+      vision: true,
+      motionSample: true,
+    });
+    expect(runTextOnly).toHaveBeenCalledWith(
+      expect.objectContaining({ vision: false, motionSample: false }),
+    );
+    expect(resText.content.filter((b) => b.type === 'image')).toHaveLength(0);
+    expect(resText.details.screenshot).toBeUndefined();
+    expect(resText.details.filmstrip).toBeUndefined();
+    expect(resText.details.motionStages).toHaveLength(1);
+  });
 });

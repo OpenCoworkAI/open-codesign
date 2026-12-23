@@ -18,21 +18,25 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL, URL } from 'node:url';
 import {
   type RunPreviewOptions as CorePreviewOptions,
+  type MotionStageReport,
   type PreviewResult,
   validatePreviewInput,
 } from '@open-codesign/core';
 import {
   buildPreviewDocument,
   findArtifactSourceReference,
+  needsVideoRuntime,
   resolveArtifactSourceReferencePath,
 } from '@open-codesign/runtime';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
-import type { ConsoleMessage, HTTPRequest, HTTPResponse } from 'puppeteer-core';
+import type { ConsoleMessage, HTTPRequest, HTTPResponse, Page } from 'puppeteer-core';
 import { withHeadlessBrowserPage } from './headless-browser-pool';
 import {
   DEFAULT_MAX_VISUAL_EDGE_PX,
   DEFAULT_PREVIEW_JPEG_QUALITY,
   encodeBoundedPreviewImage,
+  encodeValidatedWorkspaceImage,
+  MAX_ENCODED_VISUAL_IMAGE_BYTES,
 } from './image-resize';
 import { inspectLayout, layoutFailureWarning } from './layout-probe';
 import { getLogger } from './logger';
@@ -90,6 +94,7 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
 
   const disableRemoteFonts = Boolean(opts.disableRemoteFonts || opts.boardProbe);
   const guardNavigation = (opts.steps?.length ?? 0) > 0 || Boolean(opts.boardProbe);
+  const sourceHasMotion = !opts.boardProbe && needsVideoRuntime(source);
 
   let html: string;
   try {
@@ -216,8 +221,28 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
           SETTLE_AFTER_LOAD_MS + 100,
           opts.signal,
         );
+        let motionStages: MotionStageReport[] = [];
+        const motionWarnings: string[] = [];
+        if (sourceHasMotion) {
+          try {
+            motionStages = await settleAndCollectMotionStages(page, opts.signal);
+          } catch (err) {
+            motionWarnings.push(
+              `Motion poster-frame settle skipped: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
         if (opts.steps !== undefined) {
           steps = await runPreviewSteps(page, opts.steps, opts.signal, () => navigationFailure);
+          if (sourceHasMotion) {
+            try {
+              motionStages = await settleAndCollectMotionStages(page, opts.signal);
+            } catch (err) {
+              motionWarnings.push(
+                `Post-step motion settle skipped: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
         }
         // Capture board thumbnails before runBoardProbe clicks an interactive control
         // so validated design-system previews reflect the initial rendered state.
@@ -305,6 +330,7 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
           },
           ...(steps !== undefined ? { steps } : {}),
           ...(boardCheck !== undefined ? { boardCheck } : {}),
+          ...(motionStages.length > 0 ? { motionStages } : {}),
           ...(disableRemoteFonts ? { externalRequestsAttempted } : {}),
           ...(reason ? { reason } : {}),
         };
@@ -317,12 +343,29 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         } catch (err) {
           result.warnings = [layoutFailureWarning(err).message];
         }
+        if (motionWarnings.length > 0) {
+          result.warnings = [...(result.warnings ?? []), ...motionWarnings];
+        }
 
         if (opts.vision) {
           const captured = preBoardProbeCapture ?? (await captureBoundedScreenshot());
           result.screenshot = captured.screenshot;
           if (captured.imageSize !== undefined) {
             result.imageSize = captured.imageSize;
+          }
+          if (opts.motionSample === true && !opts.boardProbe && motionStages.length > 0) {
+            const sampleOutcome = await captureMotionFilmstrip(page, {
+              stages: motionStages,
+              stageId: opts.motionStageId,
+              viewport: appliedViewport,
+              signal: opts.signal,
+            });
+            if (sampleOutcome.filmstrip !== undefined) {
+              result.filmstrip = sampleOutcome.filmstrip;
+            }
+            if (sampleOutcome.warning !== undefined) {
+              result.warnings = [...(result.warnings ?? []), sampleOutcome.warning];
+            }
           }
         }
 
@@ -907,4 +950,340 @@ function emptyFail(reason: string): PreviewResult {
     metrics: { nodes: 0, width: 0, height: 0, loadMs: 0 },
     reason,
   };
+}
+
+const MOTION_SETTLE_TIMEOUT_MS = 2_500;
+const MOTION_FILMSTRIP_DEADLINE_MS = 8_000;
+const FILMSTRIP_TILE_MAX_WIDTH = 320;
+const FILMSTRIP_TILE_MAX_HEIGHT = 240;
+
+export function computeMotionSampleFrames(durationInFrames: number): number[] {
+  const safeDuration = Math.max(1, Math.floor(durationInFrames));
+  const maxFrame = safeDuration - 1;
+  if (maxFrame === 0) return [0];
+  const raw = [
+    0,
+    Math.round(maxFrame * 0.33),
+    Math.round(maxFrame * 0.66),
+    Math.round(maxFrame * 0.95),
+  ];
+  const unique: number[] = [];
+  for (const frame of raw) {
+    const clamped = Math.min(maxFrame, Math.max(0, frame));
+    if (!unique.includes(clamped)) unique.push(clamped);
+  }
+  return unique;
+}
+
+async function settleAndCollectMotionStages(
+  page: Page,
+  signal: AbortSignal | undefined,
+): Promise<MotionStageReport[]> {
+  const settled = await boundedPreview(
+    page.evaluate(async () => {
+      const w = globalThis as unknown as {
+        __codesign_video__?: {
+          getStages?: () => unknown;
+          seekAllToPosterFrames?: () => Promise<Record<string, number>>;
+        };
+      };
+      const ctrl = w.__codesign_video__;
+      if (
+        !ctrl ||
+        typeof ctrl.getStages !== 'function' ||
+        typeof ctrl.seekAllToPosterFrames !== 'function'
+      ) {
+        return [] as Array<Record<string, unknown>>;
+      }
+      const initial = ctrl.getStages();
+      if (!Array.isArray(initial) || initial.length === 0) {
+        return [] as Array<Record<string, unknown>>;
+      }
+      const targets = await ctrl.seekAllToPosterFrames();
+      const updated = ctrl.getStages();
+      if (!Array.isArray(updated)) return [] as Array<Record<string, unknown>>;
+      const out: Array<Record<string, unknown>> = [];
+      for (let i = 0; i < updated.length && out.length < 16; i += 1) {
+        const entry = updated[i] as {
+          meta?: Record<string, unknown>;
+          state?: Record<string, unknown>;
+        };
+        const meta = entry?.meta;
+        if (!meta || typeof meta !== 'object') continue;
+        const stageId = typeof meta['stageId'] === 'string' ? meta['stageId'].slice(0, 120) : '';
+        if (!stageId) continue;
+        const durationInFrames =
+          typeof meta['durationInFrames'] === 'number' && Number.isFinite(meta['durationInFrames'])
+            ? Math.max(1, Math.round(meta['durationInFrames']))
+            : 300;
+        const fps =
+          typeof meta['fps'] === 'number' && Number.isFinite(meta['fps']) && meta['fps'] > 0
+            ? meta['fps']
+            : 30;
+        const targetPoster =
+          targets && typeof targets[stageId] === 'number' && Number.isFinite(targets[stageId])
+            ? Math.min(durationInFrames - 1, Math.max(0, Math.round(targets[stageId])))
+            : typeof entry?.state?.['frame'] === 'number' && Number.isFinite(entry.state['frame'])
+              ? Math.min(durationInFrames - 1, Math.max(0, Math.round(entry.state['frame'])))
+              : 0;
+        out.push({
+          stageId,
+          ...(typeof meta['stageName'] === 'string' && meta['stageName'].trim().length > 0
+            ? { stageName: meta['stageName'].trim().slice(0, 120) }
+            : {}),
+          mode: meta['mode'] === 'embedded' ? 'embedded' : 'full',
+          width:
+            typeof meta['width'] === 'number' && Number.isFinite(meta['width'])
+              ? Math.max(0, Math.round(meta['width']))
+              : 0,
+          height:
+            typeof meta['height'] === 'number' && Number.isFinite(meta['height'])
+              ? Math.max(0, Math.round(meta['height']))
+              : 0,
+          fps,
+          durationInFrames,
+          posterFrame: targetPoster,
+        });
+      }
+      return out;
+    }),
+    MOTION_SETTLE_TIMEOUT_MS,
+    signal,
+  );
+  return settled as unknown as MotionStageReport[];
+}
+
+async function captureMotionFilmstrip(
+  page: Page,
+  opts: {
+    stages: readonly MotionStageReport[];
+    stageId?: string | undefined;
+    viewport: { width: number; height: number };
+    signal?: AbortSignal | undefined;
+  },
+): Promise<{ filmstrip?: string; warning?: string }> {
+  const targetStage =
+    opts.stageId !== undefined
+      ? opts.stages.find((stage) => stage.stageId === opts.stageId)
+      : opts.stages[0];
+  if (!targetStage) {
+    return {
+      warning: `Motion filmstrip skipped: stage "${opts.stageId ?? ''}" was not found among registered stages.`,
+    };
+  }
+
+  const frames = computeMotionSampleFrames(targetStage.durationInFrames);
+  const deadline = Date.now() + MOTION_FILMSTRIP_DEADLINE_MS;
+  const tiles: Array<{ frame: number; dataUrl: string }> = [];
+
+  try {
+    for (const frame of frames) {
+      const remaining = deadline - Date.now();
+      if (remaining < 400 || opts.signal?.aborted) {
+        return { warning: 'Motion filmstrip timed out before completing all sample frames.' };
+      }
+
+      const clip = await boundedPreview(
+        page.evaluate(
+          async (input: {
+            stageId: string;
+            mode: 'full' | 'embedded';
+            frame: number;
+            viewportWidth: number;
+            viewportHeight: number;
+          }) => {
+            const w = globalThis as unknown as {
+              __codesign_video__?: {
+                seekAndFlush?: (frame: number, stageId?: string) => Promise<number>;
+              };
+            };
+            const ctrl = w.__codesign_video__;
+            if (!ctrl || typeof ctrl.seekAndFlush !== 'function') return null;
+            await ctrl.seekAndFlush(input.frame, input.stageId);
+            if (input.mode === 'full') {
+              return { x: 0, y: 0, width: input.viewportWidth, height: input.viewportHeight };
+            }
+            // Match stage element by exact attribute equality (never interpolate into a selector).
+            // @ts-expect-error browser context
+            const nodes = document.querySelectorAll('[data-codesign-motion-stage]');
+            let stageEl: {
+              getAttribute(name: string): string | null;
+              scrollIntoView?: (opts: { block: string; inline: string }) => void;
+              getBoundingClientRect(): { left: number; top: number; width: number; height: number };
+            } | null = null;
+            for (let i = 0; i < nodes.length; i += 1) {
+              const candidate = nodes[i];
+              if (candidate?.getAttribute?.('data-codesign-motion-stage') === input.stageId) {
+                stageEl = candidate;
+                break;
+              }
+            }
+            if (!stageEl) return null;
+            try {
+              stageEl.scrollIntoView?.({ block: 'center', inline: 'center' });
+            } catch {
+              /* ignore scroll errors */
+            }
+            const rect = stageEl.getBoundingClientRect();
+            const left = Math.max(0, Math.floor(rect.left));
+            const top = Math.max(0, Math.floor(rect.top));
+            const right = Math.min(input.viewportWidth, Math.ceil(rect.left + rect.width));
+            const bottom = Math.min(input.viewportHeight, Math.ceil(rect.top + rect.height));
+            const width = right - left;
+            const height = bottom - top;
+            if (width < 8 || height < 8) return null;
+            return { x: left, y: top, width, height };
+          },
+          {
+            stageId: targetStage.stageId,
+            mode: targetStage.mode,
+            frame,
+            viewportWidth: opts.viewport.width,
+            viewportHeight: opts.viewport.height,
+          },
+        ),
+        Math.min(2_000, remaining),
+        opts.signal,
+      );
+
+      if (!clip) {
+        return {
+          warning: `Motion filmstrip skipped: stage "${targetStage.stageId}" was offscreen or unavailable at frame ${frame}.`,
+        };
+      }
+
+      const shotB64 = await boundedPreview(
+        page.screenshot({
+          type: 'jpeg',
+          quality: 80,
+          encoding: 'base64',
+          clip,
+        }),
+        Math.min(2_000, Math.max(300, deadline - Date.now())),
+        opts.signal,
+      );
+      tiles.push({ frame, dataUrl: `data:image/jpeg;base64,${shotB64}` });
+    }
+
+    if (tiles.length === 0) {
+      return { warning: 'Motion filmstrip skipped: no sample frames captured.' };
+    }
+
+    // Stitch tiles on a clean isolated `about:blank` page so artifact JS/CSP
+    // never interacts with the captured screenshot bytes.
+    const compositor = await page.browser().newPage();
+    let stitchedBase64: string | null = null;
+    try {
+      await compositor.setContent('<!doctype html><html><body></body></html>');
+      stitchedBase64 = await boundedPreview(
+        compositor.evaluate(
+          async (input: {
+            tiles: Array<{ frame: number; dataUrl: string }>;
+            stageLabel: string;
+            maxTileW: number;
+            maxTileH: number;
+          }) => {
+            interface LoadedTile {
+              frame: number;
+              img: { naturalWidth: number; naturalHeight: number };
+            }
+            const loaded: LoadedTile[] = [];
+            for (const tile of input.tiles) {
+              const img = await new Promise<{ naturalWidth: number; naturalHeight: number }>(
+                (resolveImg, rejectImg) => {
+                  // @ts-expect-error browser context
+                  const el = new Image();
+                  el.onload = () => resolveImg(el);
+                  el.onerror = () => rejectImg(new Error('Tile image decode failed'));
+                  el.src = tile.dataUrl;
+                },
+              );
+              loaded.push({ frame: tile.frame, img });
+            }
+            const first = loaded[0]?.img;
+            if (!first || first.naturalWidth <= 0 || first.naturalHeight <= 0) return null;
+            const scale = Math.min(
+              1,
+              input.maxTileW / first.naturalWidth,
+              input.maxTileH / first.naturalHeight,
+            );
+            const tileW = Math.max(32, Math.round(first.naturalWidth * scale));
+            const tileH = Math.max(32, Math.round(first.naturalHeight * scale));
+            const pad = 4;
+            const labelH = 18;
+            const totalW = loaded.length * tileW + (loaded.length + 1) * pad;
+            const totalH = tileH + labelH + pad * 2;
+            // @ts-expect-error browser context
+            const canvas = document.createElement('canvas');
+            canvas.width = totalW;
+            canvas.height = totalH;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return null;
+            ctx.fillStyle = '#0f1117';
+            ctx.fillRect(0, 0, totalW, totalH);
+            ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+            for (let i = 0; i < loaded.length; i += 1) {
+              const entry = loaded[i];
+              if (!entry) continue;
+              const x = pad + i * (tileW + pad);
+              ctx.drawImage(entry.img, x, pad, tileW, tileH);
+              ctx.fillStyle = '#e2e8f0';
+              ctx.fillText(`F${entry.frame}`, x + 4, pad + tileH + 13);
+            }
+            const dataUrl: string = canvas.toDataURL('image/jpeg', 0.82);
+            const comma = dataUrl.indexOf(',');
+            return comma > 0 ? dataUrl.slice(comma + 1) : null;
+          },
+          {
+            tiles,
+            stageLabel: targetStage.stageName ?? targetStage.stageId,
+            maxTileW: FILMSTRIP_TILE_MAX_WIDTH,
+            maxTileH: FILMSTRIP_TILE_MAX_HEIGHT,
+          },
+        ),
+        Math.min(2_500, Math.max(500, deadline - Date.now())),
+        opts.signal,
+      );
+    } finally {
+      await compositor.close().catch(() => {});
+    }
+
+    if (!stitchedBase64) {
+      return { warning: 'Motion filmstrip stitching returned no image.' };
+    }
+
+    const validated = encodeValidatedWorkspaceImage(Buffer.from(stitchedBase64, 'base64'), {
+      maxEdgePx: DEFAULT_MAX_VISUAL_EDGE_PX,
+      jpegQuality: DEFAULT_PREVIEW_JPEG_QUALITY,
+      maxEncodedBytes: MAX_ENCODED_VISUAL_IMAGE_BYTES,
+    });
+    if (!validated.ok) {
+      return { warning: `Motion filmstrip dropped: ${validated.reason}.` };
+    }
+    return {
+      filmstrip: `data:${validated.image.mimeType};base64,${validated.image.base64}`,
+    };
+  } catch (err) {
+    return {
+      warning: `Motion filmstrip failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    // Always restore every stage back to its posterFrame so subsequent measurements stay consistent.
+    try {
+      await boundedPreview(
+        page.evaluate(async () => {
+          const w = globalThis as unknown as {
+            __codesign_video__?: { seekAllToPosterFrames?: () => Promise<unknown> };
+          };
+          if (typeof w.__codesign_video__?.seekAllToPosterFrames === 'function') {
+            await w.__codesign_video__.seekAllToPosterFrames();
+          }
+        }),
+        1_500,
+        opts.signal,
+      );
+    } catch {
+      /* ignore restore failure */
+    }
+  }
 }

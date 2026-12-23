@@ -61,4 +61,4 @@ function App() {
 - **Static / Animated Layering**: Keep headlines, body copy, dates, prices, and CTA buttons in normal static JSX (or `TWEAK_DEFAULTS`) outside frame-driven `style` props so point-and-edit Source-Edit and Tweaks stay deterministic.
 - **Poster Composition**: Give motion posters a strong typographic masthead, clear metadata/footer anchors, and one generous focal `<MotionStage>` canvas—never clutter the frame with generic floating badges.
 - **Brand & Specimen Boundary**: Inherit colors and typography from workspace `DESIGN.md` when present. Never add `<MotionStage>` to a `design-system-board` specimen.
-- **Self-Check**: Call `preview(path)` before `done(path)` to verify zero console/asset errors and confirm every `<MotionStage>` looks complete and legible at its settled `posterFrame`.
+- **Self-Check**: Call `preview(path)` before `done(path)` to verify zero console/asset errors and confirm every `<MotionStage>` looks complete and legible at its settled `posterFrame`. On vision-capable models, pass `preview(path, { motionSample: true })` (with optional `motionStageId`) to inspect a 4-frame horizontal JPEG filmstrip across the loop.

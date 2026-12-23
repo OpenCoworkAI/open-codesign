@@ -71,6 +71,20 @@ export type PreviewStep = Static<typeof PreviewStep>;
 export const PreviewInput = Type.Object({
   path: Type.String({ description: 'Workspace-relative artifact path.' }),
   vision: Type.Optional(Type.Boolean()),
+  motionSample: Type.Optional(
+    Type.Boolean({
+      description:
+        'When true on vision-capable models and the artifact contains motion stages, also attach a single 4-frame horizontal JPEG filmstrip (0%, 33%, 66%, 95%) for motion self-check.',
+    }),
+  ),
+  motionStageId: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 120,
+      description:
+        'Optional MotionStage id to sample when motionSample is true; defaults to the primary stage.',
+    }),
+  ),
   viewport: Type.Optional(
     Type.Object(
       {
@@ -167,6 +181,18 @@ export const BoardCheck = Type.Object({
 });
 export type BoardCheck = Static<typeof BoardCheck>;
 
+export const MotionStageReport = Type.Object({
+  stageId: Type.String({ maxLength: 120 }),
+  stageName: Type.Optional(Type.String({ maxLength: 120 })),
+  mode: Type.Union([Type.Literal('full'), Type.Literal('embedded')]),
+  width: Type.Number(),
+  height: Type.Number(),
+  fps: Type.Number(),
+  durationInFrames: Type.Integer(),
+  posterFrame: Type.Integer(),
+});
+export type MotionStageReport = Static<typeof MotionStageReport>;
+
 export const PreviewResult = Type.Object({
   ok: Type.Boolean(),
   /** Workspace-relative artifact path rendered. */
@@ -187,6 +213,10 @@ export const PreviewResult = Type.Object({
   ),
   /** Set only when capabilities.vision === true. */
   screenshot: Type.Optional(Type.String()),
+  /** Optional 4-frame horizontal JPEG filmstrip; set only when vision && motionSample. */
+  filmstrip: Type.Optional(Type.String()),
+  /** Summary of registered motion stages detected during preview. */
+  motionStages: Type.Optional(Type.Array(MotionStageReport, { maxItems: 16 })),
   /** Compact tag tree (depth ≤3 in vision mode, ≤4 in text-only mode). */
   domOutline: Type.Optional(Type.String()),
   consoleErrors: Type.Array(ConsoleEntry, { maxItems: 50 }),
@@ -255,6 +285,17 @@ export function trimPreviewResult(result: PreviewResult): PreviewResult {
           },
         }
       : {}),
+    ...(result.motionStages !== undefined
+      ? {
+          motionStages: result.motionStages.slice(0, 16).map((stage) => ({
+            ...stage,
+            stageId: sliceToEquivBytes(stage.stageId, 120),
+            ...(stage.stageName !== undefined
+              ? { stageName: sliceToEquivBytes(stage.stageName, 120) }
+              : {}),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -268,6 +309,7 @@ function serializeBoundedDiagnostics(
     result.steps === undefined &&
     result.domOutline === undefined &&
     result.visibleText === undefined &&
+    result.motionStages === undefined &&
     result.consoleErrors.length === 0 &&
     result.assetErrors.length === 0
   ) {
@@ -275,13 +317,16 @@ function serializeBoundedDiagnostics(
   }
 
   const payload: Record<string, unknown> = {
-    ...(result.path !== undefined ? { path: result.path } : {}),
+    ...(result.path !== undefined ? { path: sliceToEquivBytes(result.path, 256) } : {}),
     ...(result.viewport !== undefined ? { viewport: result.viewport } : {}),
     ...(result.steps !== undefined ? { steps: result.steps } : {}),
     consoleErrors: result.consoleErrors,
     assetErrors: result.assetErrors,
     ...(result.warnings !== undefined ? { warnings: result.warnings } : {}),
     ...(result.layoutIssues !== undefined ? { layoutIssues: result.layoutIssues } : {}),
+    ...(result.motionStages !== undefined && result.motionStages.length > 0
+      ? { motionStages: result.motionStages.slice(0, 8) }
+      : {}),
     metrics: result.metrics,
     ...(result.visibleText !== undefined ? { visibleText: result.visibleText } : {}),
     ...(result.domOutline !== undefined
@@ -364,16 +409,54 @@ function serializeBoundedDiagnostics(
     return serialized;
   }
 
-  // Final hard guard preserving steps + counts.
-  return JSON.stringify({
-    ...(result.path !== undefined ? { path: result.path } : {}),
+  // Final hard guard preserving bounded path + step summary + counts strictly under ceiling.
+  const hardFallback = JSON.stringify({
+    ...(result.path !== undefined ? { path: sliceToEquivBytes(result.path, 256) } : {}),
     ...(result.viewport !== undefined ? { viewport: result.viewport } : {}),
     ...(result.steps !== undefined ? { steps: result.steps } : {}),
     consoleErrorCount: result.consoleErrors.length,
     assetErrorCount: result.assetErrors.length,
+    ...(result.motionStages !== undefined ? { motionStageCount: result.motionStages.length } : {}),
     metrics: result.metrics,
     truncated: true,
   });
+  if (estimateEquivBytes(hardFallback) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+    return hardFallback;
+  }
+  const failedSteps = (result.steps ?? [])
+    .filter((step) => !step.ok)
+    .slice(0, 4)
+    .map((step) => ({
+      index: step.index,
+      action: step.action,
+      selector: sliceToEquivBytes(step.selector, 96),
+      ...(step.reason !== undefined ? { reason: sliceToEquivBytes(step.reason, 160) } : {}),
+    }));
+  return JSON.stringify({
+    ...(result.path !== undefined ? { path: sliceToEquivBytes(result.path, 160) } : {}),
+    ...(result.viewport !== undefined ? { viewport: result.viewport } : {}),
+    ...(result.steps !== undefined
+      ? { stepSummary: { total: result.steps.length, failed: failedSteps } }
+      : {}),
+    consoleErrorCount: result.consoleErrors.length,
+    assetErrorCount: result.assetErrors.length,
+    ...(result.motionStages !== undefined ? { motionStageCount: result.motionStages.length } : {}),
+    metrics: result.metrics,
+    truncated: true,
+  });
+}
+
+function appendDataUrlImage(
+  content: Array<TextContent | ImageContent>,
+  dataUrl: string | undefined,
+): void {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return;
+  const match = /^data:([^;,]+);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(dataUrl.trim());
+  const mimeType = match?.[1];
+  const data = match?.[2];
+  if (mimeType !== undefined && data !== undefined) {
+    content.push({ type: 'image', mimeType, data });
+  }
 }
 
 function previewContent(
@@ -386,17 +469,9 @@ function previewContent(
   if (diagnosticsJson !== null) {
     content.push({ type: 'text', text: diagnosticsJson });
   }
-  if (
-    includeScreenshot &&
-    typeof result.screenshot === 'string' &&
-    result.screenshot.startsWith('data:image/')
-  ) {
-    const match = /^data:([^;,]+);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(result.screenshot.trim());
-    const mimeType = match?.[1];
-    const data = match?.[2];
-    if (mimeType !== undefined && data !== undefined) {
-      content.push({ type: 'image', mimeType, data });
-    }
+  if (includeScreenshot) {
+    appendDataUrlImage(content, result.screenshot);
+    appendDataUrlImage(content, result.filmstrip);
   }
   return content;
 }
@@ -442,24 +517,42 @@ export function makePreviewTool(
     parameters: PreviewInput,
     async execute(_toolCallId, params, signal): Promise<AgentToolResult<PreviewResult>> {
       const vision = allowVision ? (params.vision ?? defaultVision) : false;
+      const motionSample = vision && params.motionSample === true;
       try {
         validatePreviewInput(params);
-        const raw = await runPreview({ ...params, vision, ...(signal ? { signal } : {}) });
+        const raw = await runPreview({
+          ...params,
+          vision,
+          ...(params.motionSample !== undefined ? { motionSample } : {}),
+          ...(signal ? { signal } : {}),
+        });
         const normalizedRaw = vision
-          ? raw
-          : (({ screenshot: _screenshot, imageSize: _imageSize, ...rest }) => rest)(raw);
+          ? motionSample
+            ? raw
+            : (({ filmstrip: _filmstrip, ...rest }) => rest)(raw)
+          : (({ screenshot: _screenshot, filmstrip: _filmstrip, imageSize: _imageSize, ...rest }) =>
+              rest)(raw);
         const result = trimPreviewResult(normalizedRaw);
         const layoutCount = result.layoutIssues?.length ?? 0;
         const layout =
           layoutCount > 0
             ? `, ${layoutCount} layout ${layoutCount === 1 ? 'issue' : 'issues'}`
             : '';
+        const motionNote =
+          result.motionStages && result.motionStages.length > 0
+            ? `, ${result.motionStages.length} motion ${result.motionStages.length === 1 ? 'stage' : 'stages'}${result.filmstrip ? ' (4-frame filmstrip attached)' : ''}`
+            : '';
         const summary = result.ok
-          ? `preview ok: ${result.metrics.nodes} nodes, ${result.consoleErrors.length} console errors, ${result.assetErrors.length} asset errors${layout}`
+          ? `preview ok: ${result.metrics.nodes} nodes, ${result.consoleErrors.length} console errors, ${result.assetErrors.length} asset errors${layout}${motionNote}`
           : `preview failed${result.reason ? `: ${result.reason}` : ''} (${result.consoleErrors.length} console errors, ${result.assetErrors.length} asset errors)`;
+        // Keep details compact: strip raw filmstrip base64 from details once attached to content.
+        const detailsResult =
+          result.filmstrip !== undefined
+            ? { ...result, filmstrip: '[attached as image content]' }
+            : result;
         return {
           content: previewContent(summary, result, vision),
-          details: result,
+          details: detailsResult,
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

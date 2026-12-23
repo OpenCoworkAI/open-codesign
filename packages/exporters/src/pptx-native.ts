@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer-core';
 import { findSystemChrome } from './chrome-discovery';
+import { settleMotionPosterFrames } from './motion-settle';
 import type { ExportPptxOptions } from './pptx';
 import type {
   BrowserConstructor,
@@ -187,6 +188,7 @@ export async function renderNativeSlides(
       for (const image of document.images) image.loading = 'eager';
     });
     await waitForSlideAssets(page, timeout);
+    await settleMotionPosterFrames(page);
     if (pageErrors.length) throw new Error(`Slide runtime error: ${pageErrors[0]}`);
     const discoverSlides = () =>
       page.evaluate(
@@ -311,6 +313,7 @@ export async function renderNativeSlides(
           buttons[0]?.click();
         }, navigation[index]);
         await waitForSlideAssets(page, timeout);
+        await settleMotionPosterFrames(page, { waitForStagesMs: 600 });
         metadata = await discoverSlides();
         if (metadata.count !== 1) throw new Error('PPTX dynamic slide container changed.');
         const signature = await page.$eval('[data-codesign-pptx-page="0"]', (el) => {

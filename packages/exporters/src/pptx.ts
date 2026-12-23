@@ -6,6 +6,7 @@ import {
   stripHtmlTags,
 } from '@open-codesign/shared/html-utils';
 import type { ExportResult } from './index';
+import { settleMotionPosterFrames } from './motion-settle';
 import { buildExportHtmlDocument } from './rendered-html';
 
 export interface ExportPptxOptions {
@@ -180,6 +181,7 @@ async function renderSlideScreenshots(
       timeout: opts.renderTimeoutMs ?? 45_000,
     });
     await page.evaluate('document.fonts?.ready ?? Promise.resolve()');
+    await settleMotionPosterFrames(page);
 
     const screenshots: Buffer[] = [];
     let slideHandles = await page.$$(PRIMARY_SLIDE_SELECTOR);
