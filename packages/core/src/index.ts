@@ -43,6 +43,7 @@ export {
 } from './agent-session.js';
 export type {
   DesignFields,
+  ExtractCssVarsOptions,
   ImportOrigin,
   TokenFile,
   TokenImport,
@@ -52,6 +53,7 @@ export type {
 } from './brand/index.js';
 export {
   extractFromCssVars,
+  extractFromCssVarsText,
   extractFromTailwindConfig,
   importDtcgJson,
   mapTokensToDesignFields,

@@ -1,5 +1,5 @@
 import { useT, useTranslation } from '@open-codesign/i18n';
-import type { LibraryDesignSystemDetail } from '@open-codesign/shared';
+import type { DesignSystemImportSummary, LibraryDesignSystemDetail } from '@open-codesign/shared';
 import { AlertTriangle, ArrowLeft, Check, ChevronDown, FileText, Maximize2 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -179,6 +179,70 @@ function SystemSpecification({ raw }: { raw: string }) {
   );
 }
 
+function ImportReportCard({ summary }: { summary: DesignSystemImportSummary }) {
+  const t = useT();
+  const totalSkipped =
+    summary.reportCounts.clamped +
+    summary.reportCounts.unsupported +
+    summary.reportCounts.unresolved +
+    summary.reportCounts.otherThemes +
+    summary.reportCounts.shadowed +
+    summary.reportCounts.skippedFiles;
+  return (
+    <details className="system-detail-import-report" data-design-system-import-report>
+      <summary>{t('library.importReport')}</summary>
+      <p className="system-import-report-meta">
+        {t('library.importReportScanned', {
+          visited: summary.visitedFiles,
+          matched: summary.matchedFiles,
+        })}
+        {summary.truncated ? ` · ${t('library.importReportTruncated')}` : ''}
+      </p>
+      <p>
+        {t('library.importReportExtracted', {
+          colors: summary.extractedCounts.colors,
+          typography: summary.extractedCounts.typography,
+          rounded: summary.extractedCounts.rounded,
+          spacing: summary.extractedCounts.spacing,
+          sections: summary.extractedCounts.bodySections,
+        })}
+      </p>
+      {totalSkipped > 0 && (
+        <p className="system-import-report-meta">
+          {t('library.importReportSkipped', summary.reportCounts)}
+        </p>
+      )}
+      {summary.completenessWarnings.length > 0 && (
+        <div>
+          <p>
+            <strong>{t('library.importReportCompleteness')}</strong>
+          </p>
+          <ul className="system-import-examples">
+            {summary.completenessWarnings.map((warning, index) => (
+              <li key={`${index}:${warning}`}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {summary.examples.length > 0 && (
+        <div>
+          <p>
+            <strong>{t('library.importReportExamples')}</strong>
+          </p>
+          <ul className="system-import-examples">
+            {summary.examples.map((item, index) => (
+              <li key={`${index}:${item.kind}:${item.label}`}>
+                <span className="system-import-example-kind">[{item.kind}]</span>
+                <strong>{item.label}</strong> — {item.detail}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </details>
+  );
+}
+
 export function DesignSystemDetail({
   detail,
   preview,
@@ -269,6 +333,7 @@ export function DesignSystemDetail({
               </ul>
             </details>
           )}
+          {system.importSummary && <ImportReportCard summary={system.importSummary} />}
           <div className="system-detail-origin">
             <h3>{t('library.source')}</h3>
             <p>{system.builtin ? t('library.brandReference') : system.source.name}</p>

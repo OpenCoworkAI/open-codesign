@@ -22,11 +22,13 @@ afterEach(async () => {
 });
 
 describe('scanTokenSources', () => {
-  it('extracts tokens from a Tailwind config, :root CSS, @theme CSS and DTCG JSON', async () => {
+  it('extracts tokens from a Tailwind config, :root CSS, @theme CSS, SCSS and DTCG JSON', async () => {
     const root = await makeRepo({
       'tailwind.config.js':
         "module.exports = { theme: { extend: { colors: { brand: '#ff0066' } } } };",
       'src/styles/tokens.css': ':root { --color-ink: #112233; }',
+      'src/styles/theme.scss':
+        '// SCSS comment\n:root {\n  --primary: 222.2 47.4% 11.2%;\n  --accent: #{$dyn};\n}\n',
       'src/app.css': '@import "tailwindcss";\n@theme {\n  --radius-md: 0.5rem;\n}\n',
       'design/brand.tokens.json': '{"color":{"paper":{"$value":"#fafafa","$type":"color"}}}',
       'src/index.ts': 'export {};',
@@ -37,6 +39,8 @@ describe('scanTokenSources', () => {
 
     expect(scan.truncated).toBe(false);
     expect(scan.skipped).toEqual([]);
+    expect(scan.visitedFiles).toBe(7);
+    expect(scan.candidateFiles).toBe(5);
     expect(
       scan.sources.map((source) => [
         source.kind,
@@ -46,8 +50,34 @@ describe('scanTokenSources', () => {
     ).toEqual([
       ['dtcg-json', 'design/brand.tokens.json', ['color.paper=#fafafa']],
       ['css', 'src/app.css', ['radius-md=0.5rem']],
+      ['scss', 'src/styles/theme.scss', ['primary=222.2 47.4% 11.2%']],
       ['css', 'src/styles/tokens.css', ['color-ink=#112233']],
       ['tailwind-config', 'tailwind.config.js', ['colors.brand=#ff0066']],
+    ]);
+  });
+
+  it('routes .scss files ONLY through SCSS custom-property extraction and NEVER through Tailwind @theme', async () => {
+    const root = await makeRepo({
+      'theme.scss': [
+        '@theme {',
+        '  --color-tailwind-only: #ff0000;',
+        '}',
+        ':root {',
+        '  // line comment',
+        '  --primary: #112233;',
+        '  .nested { --primary: #999999; }',
+        '  --secondary: #445566',
+        '}',
+      ].join('\n'),
+    });
+
+    const scan = await scanTokenSources(root);
+
+    expect(scan.sources).toHaveLength(1);
+    expect(scan.sources[0]?.kind).toBe('scss');
+    expect(scan.sources[0]?.tokens.map((t) => `${t.name}=${t.value}`)).toEqual([
+      'primary=#112233',
+      'secondary=#445566',
     ]);
   });
 
@@ -86,7 +116,7 @@ describe('scanTokenSources', () => {
     expect(scan.sources.map((source) => source.path)).toEqual(['a/b/tokens.css']);
   });
 
-  it('stops at maxFiles and reports that it did', async () => {
+  it('stops at maxFiles and reports visitedFiles, candidateFiles, and truncation', async () => {
     const root = await makeRepo({
       'a1.txt': '',
       'a2.txt': '',
@@ -97,8 +127,16 @@ describe('scanTokenSources', () => {
     const capped = await scanTokenSources(root, { ...DEFAULT_TOKEN_SCAN_LIMITS, maxFiles: 3 });
     const roomy = await scanTokenSources(root, { ...DEFAULT_TOKEN_SCAN_LIMITS, maxFiles: 4 });
 
-    expect(capped).toEqual({ sources: [], skipped: [], truncated: true });
+    expect(capped).toEqual({
+      sources: [],
+      skipped: [],
+      visitedFiles: 3,
+      candidateFiles: 0,
+      truncated: true,
+    });
     expect(roomy.truncated).toBe(false);
+    expect(roomy.visitedFiles).toBe(4);
+    expect(roomy.candidateFiles).toBe(1);
     expect(roomy.sources.map((source) => source.path)).toEqual(['tokens.css']);
   });
 
@@ -112,6 +150,57 @@ describe('scanTokenSources', () => {
 
     expect(scan.skipped).toEqual([{ path: 'big.css', reason: 'too-large' }]);
     expect(scan.sources.map((source) => source.path)).toEqual(['small.css']);
+  });
+
+  it('enforces maxTotalBytes across candidate files and records truncation', async () => {
+    const root = await makeRepo({
+      'a.css': ':root { --color-a: #111111; } /* padding-aaaa */',
+      'b.css': ':root { --color-b: #222222; } /* padding-bbbb */',
+    });
+
+    const scan = await scanTokenSources(root, {
+      ...DEFAULT_TOKEN_SCAN_LIMITS,
+      maxTotalBytes: 60,
+    });
+
+    expect(scan.truncated).toBe(true);
+    expect(scan.sources.map((s) => s.path)).toEqual(['a.css']);
+    expect(scan.skipped).toEqual([{ path: 'b.css', reason: 'budget-exceeded' }]);
+  });
+
+  it('enforces maxTokens across candidate files and records truncation', async () => {
+    const root = await makeRepo({
+      'a.css': ':root { --color-a: #111111; --color-b: #222222; --color-c: #333333; }',
+      'b.css': ':root { --color-d: #444444; }',
+    });
+
+    const cappedMidFile = await scanTokenSources(root, {
+      ...DEFAULT_TOKEN_SCAN_LIMITS,
+      maxTokens: 2,
+    });
+    expect(cappedMidFile.truncated).toBe(true);
+    expect(cappedMidFile.sources.flatMap((s) => s.tokens).map((t) => t.name)).toEqual([
+      'color-a',
+      'color-b',
+    ]);
+
+    const cappedBetweenFiles = await scanTokenSources(root, {
+      ...DEFAULT_TOKEN_SCAN_LIMITS,
+      maxTokens: 3,
+    });
+    expect(cappedBetweenFiles.truncated).toBe(true);
+    expect(cappedBetweenFiles.sources.flatMap((s) => s.tokens).map((t) => t.name)).toEqual([
+      'color-a',
+      'color-b',
+      'color-c',
+    ]);
+
+    const exactFit = await scanTokenSources(root, {
+      ...DEFAULT_TOKEN_SCAN_LIMITS,
+      maxTokens: 4,
+    });
+    expect(exactFit.truncated).toBe(false);
+    expect(exactFit.sources.flatMap((s) => s.tokens)).toHaveLength(4);
   });
 
   it('reports a DTCG file that is not valid JSON', async () => {
@@ -132,7 +221,13 @@ describe('scanTokenSources', () => {
 
     const scan = await scanTokenSources(root);
 
-    expect(scan).toEqual({ sources: [], skipped: [], truncated: false });
+    expect(scan).toEqual({
+      sources: [],
+      skipped: [],
+      visitedFiles: 3,
+      candidateFiles: 3,
+      truncated: false,
+    });
   });
 
   it('ignores a Tailwind config and CSS that are not well formed', async () => {
@@ -143,7 +238,13 @@ describe('scanTokenSources', () => {
 
     const scan = await scanTokenSources(root);
 
-    expect(scan).toEqual({ sources: [], skipped: [], truncated: false });
+    expect(scan).toEqual({
+      sources: [],
+      skipped: [],
+      visitedFiles: 2,
+      candidateFiles: 2,
+      truncated: false,
+    });
   });
 
   it('parses a Tailwind config as text and never runs it', async () => {
@@ -161,12 +262,27 @@ describe('scanTokenSources', () => {
     await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('does not follow directory junctions or symlinks out of the folder and rejects symlink roots', async () => {
+    const outside = await makeRepo({ 'tokens.css': ':root { --color-a: #111111; }' });
+    const root = await makeRepo({ 'safe.css': ':root { --color-safe: #222222; }' });
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    await symlink(outside, path.join(root, 'linked'), linkType);
+
+    const linkedRoot = path.join(os.tmpdir(), `codesign-token-root-link-${Date.now()}`);
+    tempDirs.push(linkedRoot);
+    await symlink(root, linkedRoot, linkType);
+
+    await expect(scanTokenSources(linkedRoot)).rejects.toThrow(/symlink/i);
+
+    const scan = await scanTokenSources(root);
+    expect(scan.sources.map((s) => s.path)).toEqual(['safe.css']);
+  });
+
   it.skipIf(process.platform === 'win32')(
-    'does not follow symlinks out of the folder',
+    'does not follow file symlinks out of the folder',
     async () => {
       const outside = await makeRepo({ 'tokens.css': ':root { --color-a: #111111; }' });
       const root = await makeRepo({});
-      await symlink(outside, path.join(root, 'linked'));
       await symlink(path.join(outside, 'tokens.css'), path.join(root, 'tokens.css'));
 
       const scan = await scanTokenSources(root);

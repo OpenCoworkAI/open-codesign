@@ -1,6 +1,7 @@
 import type {
   ActiveRunMessageInputV1,
   ActiveRunMessageV1,
+  AnalyzeCodebaseResult,
   AskCancelledV1,
   CancelGenerationPayloadV1,
   ChatAppendInput,
@@ -16,6 +17,7 @@ import type {
   DesignSnapshot,
   ExternalConfigsDetection,
   GeneratePayloadV1,
+  ImportDirectoryResult,
   LibraryDesignSystem,
   LibraryDesignSystemDetail,
   ListEventsInput,
@@ -907,6 +909,17 @@ const api = {
         schemaVersion: 1,
         designId,
       }) as Promise<LibraryDesignSystemDetail | null>,
+    importDirectory: (name?: string) =>
+      ipcRenderer.invoke('design-systems:v1:import-directory', {
+        schemaVersion: 1,
+        ...(name !== undefined ? { name } : {}),
+      }) as Promise<ImportDirectoryResult>,
+    analyzeCodebase: (analysisToken: string, name?: string) =>
+      ipcRenderer.invoke('design-systems:v1:analyze-codebase', {
+        schemaVersion: 1,
+        analysisToken,
+        ...(name !== undefined ? { name } : {}),
+      }) as Promise<AnalyzeCodebaseResult>,
     resetSample: (id: string, expectedFingerprint: string) =>
       ipcRenderer.invoke('design-systems:v1:reset-sample', {
         schemaVersion: 1,

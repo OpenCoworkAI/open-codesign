@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { findSystemChrome } from '@open-codesign/exporters';
@@ -33,6 +33,7 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
   let page: Page;
   let library: DesignSystemLibrary;
   let db: ReturnType<typeof initSnapshotsDb>;
+  let pickedDirectory: string | null = null;
   const errors: string[] = [];
   const externalRequests: string[] = [];
 
@@ -51,7 +52,9 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
     library = new DesignSystemLibrary({ root: path.join(root, 'design-systems'), builtinRoot });
     db = initSnapshotsDb(path.join(root, 'design-store.json'));
     registerSnapshotsIpc(db);
-    registerDesignSystemLibraryIpc(db, library);
+    registerDesignSystemLibraryIpc(db, library, undefined, {
+      pickDirectory: async () => pickedDirectory,
+    });
     const bridge = (vite: ViteDevServer) => {
       vite.middlewares.use('/library-bridge', (req, res) => {
         let body = '';
@@ -170,6 +173,7 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
     await page.waitForSelector('.system-detail');
   }
   afterEach(async () => {
+    pickedDirectory = null;
     if (page) {
       await page.reload({ waitUntil: 'networkidle0' });
       await page.waitForSelector('.system-card');
@@ -548,6 +552,82 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
     );
     const resetDetail = await library.get(created.system.id);
     expect(resetDetail.system.sampleMode).toBe('generated');
+  }, 60000);
+
+  it('imports a codebase with tokens into detail report and routes an empty codebase to AI analysis with filtered excerpts', async () => {
+    const tokenRepo = path.join(root, 'acme-ui-tokens');
+    await mkdir(path.join(tokenRepo, 'styles'), { recursive: true });
+    await writeFile(
+      path.join(tokenRepo, 'styles', 'theme.scss'),
+      [
+        '// Theme variables with bare HSL and hex tokens',
+        ':root {',
+        '  --primary: 222.2 47.4% 11.2%;',
+        '  --background: #ffffff;',
+        '  --surface: #f8fafc;',
+        '  --foreground: #0f172a;',
+        '  --border: #e2e8f0;',
+        '  --radius-md: 8px;',
+        '  --spacing-md: 16px;',
+        '  --font-sans: Inter, system-ui, sans-serif;',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    pickedDirectory = tokenRepo;
+
+    await clickText('从代码库导入');
+    await page.waitForSelector('.system-detail', { timeout: 15000 });
+    await page.waitForSelector('[data-design-system-import-report]');
+    await page.click('[data-design-system-import-report] > summary');
+    const reportText = await page.$eval(
+      '[data-design-system-import-report]',
+      (el) => el.textContent ?? '',
+    );
+    expect(reportText).toContain('已扫描');
+    expect(reportText).toContain('已提取');
+
+    const importedSystem = (await library.list()).find(
+      (s) => !s.builtin && s.importSummary?.sourceKind === 'codebase',
+    );
+    expect(importedSystem?.importSummary?.extractedCounts.colors).toBeGreaterThanOrEqual(3);
+
+    await clickText('返回设计系统');
+
+    const emptyRepo = path.join(root, 'empty-style-app');
+    await mkdir(emptyRepo, { recursive: true });
+    await writeFile(
+      path.join(emptyRepo, 'layout.css'),
+      '.shell { display: grid; grid-template-columns: 240px 1fr; }\n',
+      'utf8',
+    );
+    await writeFile(
+      path.join(emptyRepo, '.env'),
+      'OPENAI_API_KEY=sk-secret-must-never-leak\n',
+      'utf8',
+    );
+    pickedDirectory = emptyRepo;
+
+    await clickText('从代码库导入');
+    await page.waitForSelector('dialog[open]', { timeout: 15000 });
+    const dialogText = await page.$eval('dialog[open]', (el) => el.textContent ?? '');
+    expect(dialogText).toContain('未提取到静态 Token');
+
+    await clickText('使用 AI 分析此代码库', 'dialog[open] button');
+    await page.waitForSelector('[aria-label="Editor"]', { timeout: 15000 });
+
+    const analyzedSystem = (await library.list()).find(
+      (s) => !s.builtin && s.name.toLowerCase().includes('empty-style-app'),
+    );
+    expect(analyzedSystem?.workspacePath).toBeTruthy();
+    const referenceDoc = await readFile(
+      path.join(analyzedSystem?.workspacePath ?? '', 'codebase-reference.md'),
+      'utf8',
+    );
+    expect(referenceDoc).toContain('layout.css');
+    expect(referenceDoc).toContain('grid-template-columns');
+    expect(referenceDoc).not.toContain('sk-secret-must-never-leak');
+    expect(referenceDoc).not.toContain('.env');
   }, 60000);
 
   it('forks into a resumable editor and keeps that session out of ordinary recent designs', async () => {

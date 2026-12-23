@@ -1,16 +1,27 @@
 import { useT, useTranslation } from '@open-codesign/i18n';
 import { buildPreviewDocument } from '@open-codesign/runtime';
-import type { LibraryDesignSystem, LibraryDesignSystemDetail } from '@open-codesign/shared';
-import { Copy, Download, Plus, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
+import type {
+  DesignSystemImportSummary,
+  LibraryDesignSystem,
+  LibraryDesignSystemDetail,
+} from '@open-codesign/shared';
+import { Copy, Download, FolderSearch, Plus, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCodesignStore } from '../../store';
 import { DesignSystemDetail } from './DesignSystemDetail';
 import {
   collectBuiltinCategories,
   editLibrarySystem,
+  formatAnalyzeCodebasePrompt,
   groupDesignSystems,
 } from './design-system-actions';
 import './DesignSystemsTab.css';
+
+interface EmptyCodebaseState {
+  directoryName: string;
+  analysisToken: string;
+  summary: DesignSystemImportSummary;
+}
 
 const thumbnailModules = import.meta.glob<string>('../../assets/design-systems/*.png', {
   eager: true,
@@ -74,8 +85,9 @@ export function DesignSystemsTab() {
   const [systems, setSystems] = useState<LibraryDesignSystem[]>([]);
   const [detail, setDetail] = useState<LibraryDesignSystemDetail | null>(null);
   const [form, setForm] = useState<
-    'create' | 'import' | 'rename' | 'delete' | 'reset-sample' | null
+    'create' | 'import' | 'rename' | 'delete' | 'reset-sample' | 'empty-codebase' | null
   >(null);
+  const [emptyImport, setEmptyImport] = useState<EmptyCodebaseState | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [sourceId, setSourceId] = useState('');
@@ -202,12 +214,14 @@ export function DesignSystemsTab() {
     if (!busy) {
       setDetail(null);
       setForm(null);
+      setEmptyImport(null);
       setError('');
     }
   }
   function closeDialog() {
     if (!busy) {
       setForm(null);
+      setEmptyImport(null);
       setError('');
     }
   }
@@ -221,6 +235,30 @@ export function DesignSystemsTab() {
             <p>{t('library.subtitle')}</p>
           </div>
           <div className="system-library-actions">
+            <button
+              type="button"
+              className="system-action"
+              disabled={busy}
+              onClick={() =>
+                void work(async () => {
+                  if (!api?.importDirectory) return;
+                  const result = await api.importDirectory();
+                  if (result.status === 'imported') {
+                    setDetail(result.detail);
+                  } else if (result.status === 'empty') {
+                    setEmptyImport({
+                      directoryName: result.directoryName,
+                      analysisToken: result.analysisToken,
+                      summary: result.summary,
+                    });
+                    setForm('empty-codebase');
+                  }
+                })
+              }
+            >
+              <FolderSearch size={16} />
+              {t('library.importCodebase')}
+            </button>
             <button
               type="button"
               className="system-action"
@@ -447,7 +485,9 @@ export function DesignSystemsTab() {
                 ? 'library.fromDesign'
                 : form === 'reset-sample'
                   ? 'library.resetSampleTitle'
-                  : `library.${form}`,
+                  : form === 'empty-codebase'
+                    ? 'library.emptyCodebaseTitle'
+                    : `library.${form}`,
           )}
           onClose={closeDialog}
         >
@@ -482,6 +522,12 @@ export function DesignSystemsTab() {
                   const refreshed = await api.resetSample(detail.system.id, detail.fingerprint);
                   setDetail(refreshed);
                   setForm(null);
+                } else if (form === 'empty-codebase' && emptyImport && api.analyzeCodebase) {
+                  const analyzed = await api.analyzeCodebase(emptyImport.analysisToken);
+                  setForm(null);
+                  setEmptyImport(null);
+                  setDetail(null);
+                  await editLibrarySystem(analyzed.systemId, formatAnalyzeCodebasePrompt(analyzed));
                 }
               });
             }}
@@ -534,6 +580,30 @@ export function DesignSystemsTab() {
             )}
             {form === 'delete' && <p>{t('library.deleteHint')}</p>}
             {form === 'reset-sample' && <p>{t('library.resetSampleConfirm')}</p>}
+            {form === 'empty-codebase' && emptyImport && (
+              <div>
+                <p>
+                  {t('library.emptyCodebaseBody', {
+                    name: emptyImport.directoryName,
+                    visited: emptyImport.summary.visitedFiles,
+                  })}
+                </p>
+                <p>{t('library.emptyCodebaseHint')}</p>
+                <p className="system-import-report-meta">
+                  {t('library.importReportSkipped', emptyImport.summary.reportCounts)}
+                </p>
+                {emptyImport.summary.examples.length > 0 && (
+                  <ul className="system-import-examples">
+                    {emptyImport.summary.examples.slice(0, 6).map((item, idx) => (
+                      <li key={`${idx}:${item.kind}:${item.label}`}>
+                        <span className="system-import-example-kind">[{item.kind}]</span>
+                        <strong>{item.label}</strong> — {item.detail}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {error && (
               <p role="alert" className="system-error">
                 {error}
@@ -544,7 +614,13 @@ export function DesignSystemsTab() {
                 {t('library.cancel')}
               </button>
               <button type="submit" className="system-action primary" disabled={busy}>
-                {t(busy ? 'library.loading' : 'library.confirm')}
+                {t(
+                  busy
+                    ? 'library.loading'
+                    : form === 'empty-codebase'
+                      ? 'library.analyzeWithAi'
+                      : 'library.confirm',
+                )}
               </button>
             </div>
           </form>
