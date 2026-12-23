@@ -21,6 +21,13 @@ import { estimateEquivBytes, formatUntrustedContext, sliceToEquivBytes } from '@
 export const DEFAULT_RESERVED_REF_ROOT = 'references/_extracted';
 export const MAX_VIRTUAL_LINE_EQUIV_BYTES = 320;
 export const MAX_VIRTUAL_REF_VIEW_EQUIV_BYTES = 6_000;
+const MAX_SOURCE_LABEL_EQUIV_BYTES = 200;
+
+function clampSourceLabel(label: string): string {
+  const clean = label.replace(/[\r\n]+/g, ' ').trim();
+  if (estimateEquivBytes(clean) <= MAX_SOURCE_LABEL_EQUIV_BYTES) return clean;
+  return `${sliceToEquivBytes(clean, MAX_SOURCE_LABEL_EQUIV_BYTES - 4).trimEnd()}…`;
+}
 
 export interface MountedReferenceEntry {
   mountId: string;
@@ -226,7 +233,7 @@ export async function createReferenceOverlay(
     const doc: MountedDoc = {
       mountId: entry.mountId,
       virtualPath: candidate,
-      sourceLabel: entry.sourceLabel,
+      sourceLabel: clampSourceLabel(entry.sourceLabel),
       sourceKind: entry.sourceKind,
       lines,
       ...(entry.extractionTruncatedNote !== undefined

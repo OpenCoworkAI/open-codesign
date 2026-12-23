@@ -273,12 +273,14 @@ export function formatAttachments(
   );
   if (!resolveVirtualRefPath) return envelope;
   const pointers: string[] = [];
-  for (const file of attachments) {
-    if (!file.mountId) continue;
+  for (let index = 0; index < attachments.length; index += 1) {
+    const file = attachments[index];
+    if (!file?.mountId) continue;
     const virtualPath = resolveVirtualRefPath(file.mountId);
     if (virtualPath) {
+      // Never interpolate raw user filenames outside `<untrusted_scanned_content>`.
       pointers.push(
-        `- Full extracted text for "${file.name}" is available read-only via view("${virtualPath}", view_range: [1, 25]).`,
+        `- Full extracted text for attachment #${index + 1} is available read-only via view("${virtualPath}", view_range: [1, 25]).`,
       );
     }
   }

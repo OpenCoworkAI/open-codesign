@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { estimateEquivBytes } from '@open-codesign/core';
-import { describe, expect, it } from 'vitest';
+import { estimateEquivBytes, makeTextEditorTool } from '@open-codesign/core';
+import { describe, expect, it, vi } from 'vitest';
+import { createRuntimeTextEditorFs } from './ipc/runtime-fs';
 import {
   chunkTextToVirtualLines,
   createReferenceOverlay,
@@ -100,5 +101,57 @@ describe('isolated paged reference overlay (Slice 5.3)', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('clamps multi-KB sourceLabel values to keep reads under MAX_VIRTUAL_REF_VIEW_EQUIV_BYTES and works end-to-end with runtime-fs + text-editor', async () => {
+    const giantUrl = `https://example.com/spec?q=${'x'.repeat(8_000)}`;
+    const overlay = await createReferenceOverlay([
+      {
+        mountId: 'url-giant',
+        suggestedFilename: 'url-example.com',
+        sourceLabel: giantUrl,
+        sourceKind: 'reference_url',
+        fullText: 'Line one.\nLine two.\nLine three.',
+      },
+    ]);
+
+    const virtualPath = overlay.resolveVirtualPathByMountId('url-giant');
+    if (virtualPath === null) throw new Error('expected virtualPath');
+    const page = overlay.readVirtualPage(virtualPath);
+    expect(page).not.toBeNull();
+    if (page === null) throw new Error('expected page');
+    expect(estimateEquivBytes(page.sourceLabel)).toBeLessThanOrEqual(200);
+    expect(estimateEquivBytes(page.text)).toBeLessThanOrEqual(MAX_VIRTUAL_REF_VIEW_EQUIV_BYTES);
+
+    // End-to-end wiring through real createRuntimeTextEditorFs + makeTextEditorTool
+    // when `references/` does NOT exist in `fsMap` on disk.
+    const { fs, fsMap } = createRuntimeTextEditorFs({
+      db: null,
+      designId: null,
+      generationId: 'gen-overlay-e2e',
+      previousSource: 'export default function App() { return <div />; }',
+      referenceOverlay: overlay,
+      sendEvent: vi.fn(),
+      logger: { error: vi.fn() },
+    });
+    expect(fsMap.has(virtualPath)).toBe(false);
+
+    const editor = makeTextEditorTool(fs);
+    const dirView = await editor.execute('dir-refs', { command: 'view', path: 'references' });
+    expect(dirView.content[0]?.type === 'text' ? dirView.content[0].text : '').toContain(
+      '_extracted/url-example.com.txt',
+    );
+    const fileView = await editor.execute('read-ref', { command: 'view', path: virtualPath });
+    expect(fileView.content[0]?.type === 'text' ? fileView.content[0].text : '').toContain(
+      'Line one.',
+    );
+    const blocked = await editor.execute('write-ref', {
+      command: 'create',
+      path: virtualPath,
+      file_text: 'overwrite',
+    });
+    expect(blocked.details).toMatchObject({
+      result: { blocked: true, reason: 'read_only_reference' },
+    });
   });
 });

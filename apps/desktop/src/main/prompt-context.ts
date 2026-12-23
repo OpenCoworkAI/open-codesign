@@ -582,12 +582,16 @@ async function openAttachment(
  * the model is never left to plan around a file it did not read. Formats this does not read
  * (PDF, the legacy binary Office formats) keep the filename note.
  */
+interface AttachmentReadResult {
+  attachment: AttachmentContext;
+  mounted?: MountedReferenceEntry | undefined;
+}
+
 async function readDocumentAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
   format: OoxmlFormat,
-  mountedReferences: MountedReferenceEntry[],
-): Promise<AttachmentContext> {
+): Promise<AttachmentReadResult> {
   const label = format.toUpperCase();
   let bytes: Buffer;
   let promptPath = file.path;
@@ -645,41 +649,46 @@ async function readDocumentAttachment(
 
   const full = cleanText(formatDocumentText(text, format), Number.MAX_SAFE_INTEGER);
   if (full.length === 0) {
-    return { name: file.name, path: promptPath, note: `${label} file with no text in it.` };
+    return {
+      attachment: { name: file.name, path: promptPath, note: `${label} file with no text in it.` },
+    };
   }
   const truncated = full.length > MAX_ATTACHMENT_CHARS;
   const shouldMount = full.length > MIN_VIRTUAL_MOUNT_CHARS;
   const mountId = shouldMount ? `att-${randomUUID()}` : undefined;
-  if (mountId !== undefined) {
-    mountedReferences.push({
-      mountId,
-      suggestedFilename: file.name,
-      sourceLabel: file.name,
-      sourceKind: 'attachment',
-      fullText: full,
-      ...(truncated
-        ? {
-            extractionTruncatedNote: `Text extracted from ${label} under bounded document limits.`,
-          }
-        : {}),
-    });
-  }
+  const mounted: MountedReferenceEntry | undefined =
+    mountId !== undefined
+      ? {
+          mountId,
+          suggestedFilename: file.name,
+          sourceLabel: file.name,
+          sourceKind: 'attachment',
+          fullText: full,
+          ...(truncated
+            ? {
+                extractionTruncatedNote: `Text extracted from ${label} under bounded document limits.`,
+              }
+            : {}),
+        }
+      : undefined;
   return {
-    name: file.name,
-    path: promptPath,
-    excerpt: full.slice(0, MAX_ATTACHMENT_CHARS),
-    ...(mountId !== undefined ? { mountId } : {}),
-    note: `Text extracted from a ${label} file; layout, images and charts are not included.${
-      truncated ? ` Excerpt truncated to the first ${MAX_ATTACHMENT_CHARS} characters.` : ''
-    }`,
+    attachment: {
+      name: file.name,
+      path: promptPath,
+      excerpt: full.slice(0, MAX_ATTACHMENT_CHARS),
+      ...(mountId !== undefined ? { mountId } : {}),
+      note: `Text extracted from a ${label} file; layout, images and charts are not included.${
+        truncated ? ` Excerpt truncated to the first ${MAX_ATTACHMENT_CHARS} characters.` : ''
+      }`,
+    },
+    ...(mounted !== undefined ? { mounted } : {}),
   };
 }
 
 async function readAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
-  mountedReferences: MountedReferenceEntry[],
-): Promise<AttachmentContext> {
+): Promise<AttachmentReadResult> {
   const extension = extname(file.name).toLowerCase();
   const imageMimeType = IMAGE_MIME_TYPES[extension];
 
@@ -700,7 +709,7 @@ async function readAttachment(
 
   const documentFormat = DOCUMENT_FORMATS[extension];
   if (documentFormat !== undefined) {
-    return readDocumentAttachment(file, workspaceRoot, documentFormat, mountedReferences);
+    return readDocumentAttachment(file, workspaceRoot, documentFormat);
   }
 
   let buffer: Buffer;
@@ -774,42 +783,50 @@ async function readAttachment(
     const resolvedImageMime = sniffImageMimeType(buffer) ?? imageMimeType;
     if (resolvedImageMime) {
       return {
-        name: file.name,
-        path: promptPath,
-        note: 'Image bytes are embedded as multimodal content when the active model accepts image input; otherwise only the filename is available as a hint.',
-        mediaType: resolvedImageMime,
-        imageDataUrl: `data:${resolvedImageMime};base64,${buffer.toString('base64')}`,
+        attachment: {
+          name: file.name,
+          path: promptPath,
+          note: 'Image bytes are embedded as multimodal content when the active model accepts image input; otherwise only the filename is available as a hint.',
+          mediaType: resolvedImageMime,
+          imageDataUrl: `data:${resolvedImageMime};base64,${buffer.toString('base64')}`,
+        },
       };
     }
     return {
-      name: file.name,
-      path: promptPath,
-      note: `Binary or unsupported format (${extension || 'unknown'}). Use the filename as a hint, not quoted content.`,
+      attachment: {
+        name: file.name,
+        path: promptPath,
+        note: `Binary or unsupported format (${extension || 'unknown'}). Use the filename as a hint, not quoted content.`,
+      },
     };
   }
 
   const fullText = buffer.toString('utf8');
   const shouldMount = !inWorkspace && fullText.length > MIN_VIRTUAL_MOUNT_CHARS;
   const mountId = shouldMount ? `att-${randomUUID()}` : undefined;
-  if (mountId !== undefined) {
-    mountedReferences.push({
-      mountId,
-      suggestedFilename: file.name,
-      sourceLabel: file.name,
-      sourceKind: 'attachment',
-      fullText,
-    });
-  }
+  const mounted: MountedReferenceEntry | undefined =
+    mountId !== undefined
+      ? {
+          mountId,
+          suggestedFilename: file.name,
+          sourceLabel: file.name,
+          sourceKind: 'attachment',
+          fullText,
+        }
+      : undefined;
   return {
-    name: file.name,
-    path: promptPath,
-    excerpt: cleanText(fullText, MAX_ATTACHMENT_CHARS),
-    workspaceReadable: inWorkspace,
-    ...(mountId !== undefined ? { mountId } : {}),
-    note:
-      Buffer.byteLength(fullText, 'utf8') > MAX_ATTACHMENT_CHARS
-        ? 'Excerpt truncated to the most relevant leading content.'
-        : undefined,
+    attachment: {
+      name: file.name,
+      path: promptPath,
+      excerpt: cleanText(fullText, MAX_ATTACHMENT_CHARS),
+      workspaceReadable: inWorkspace,
+      ...(mountId !== undefined ? { mountId } : {}),
+      note:
+        Buffer.byteLength(fullText, 'utf8') > MAX_ATTACHMENT_CHARS
+          ? 'Excerpt truncated to the most relevant leading content.'
+          : undefined,
+    },
+    ...(mounted !== undefined ? { mounted } : {}),
   };
 }
 
@@ -1092,11 +1109,13 @@ export async function preparePromptContext(input: {
   fetchReference?: ReferenceFetcher | undefined;
   workspaceRoot?: string | undefined;
 }): Promise<PreparedPromptContext> {
-  const mountedReferences: MountedReferenceEntry[] = [];
-  const attachments = await Promise.all(
-    (input.attachments ?? []).map((file) =>
-      readAttachment(file, input.workspaceRoot, mountedReferences),
-    ),
+  const attachmentResults = await Promise.all(
+    (input.attachments ?? []).map((file) => readAttachment(file, input.workspaceRoot)),
+  );
+  const attachments = attachmentResults.map((result) => result.attachment);
+  // Collect mounted references in deterministic input order rather than Promise resolution order.
+  const mountedReferences: MountedReferenceEntry[] = attachmentResults.flatMap((result) =>
+    result.mounted ? [result.mounted] : [],
   );
   const referenceUrl =
     typeof input.referenceUrl === 'string' && input.referenceUrl.trim().length > 0
