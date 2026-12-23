@@ -802,7 +802,7 @@
       "open": "打开文件",
       "updateNow": "立即更新",
       "enabled": "启用记忆",
-      "enabledHint": "生成时使用工作区 MEMORY.md、全局用户记忆和压缩的 session brief。",
+      "enabledHint": "生成时使用工作区 MEMORY.md 和全局用户记忆。",
       "workspaceAutoUpdate": "自动更新工作区记忆",
       "workspaceAutoUpdateHint": "生成成功后更新 MEMORY.md。",
       "userAutoUpdate": "自动更新用户记忆",

@@ -55,7 +55,6 @@ import {
   CodesignError,
   canonicalBaseUrl,
   DEFAULT_SOURCE_ENTRY,
-  type DesignRunPreferencesV1,
   ERROR_CODES,
   formatDesignMdForPrompt,
   LEGACY_SOURCE_ENTRY,
@@ -81,15 +80,7 @@ import {
 } from './lib/artifact-collect.js';
 import { NOOP_LOGGER } from './logger.js';
 import { resolveModelCost } from './model-cost.js';
-import {
-  composeSystemPrompt,
-  formatTurnPreferencesContext,
-  type PromptFeatureConfidence,
-  type PromptFeatureMode,
-  type PromptFeatureProfile,
-  type PromptFeatureProvenance,
-  type PromptFeatureSetting,
-} from './prompts/index.js';
+import { composeSystemPrompt } from './prompts/index.js';
 import { collectResourceManifest } from './resource-manifest.js';
 import {
   assertFinalizationGate,
@@ -360,45 +351,6 @@ function buildPiModel(
 
 const MAX_DONE_ERROR_ROUNDS = 3;
 
-function featureMode(mode: DesignRunPreferencesV1['tweaks'] | undefined): PromptFeatureMode {
-  if (mode === 'yes') return 'enabled';
-  if (mode === 'no') return 'disabled';
-  return 'auto';
-}
-
-function featureSetting(
-  preferences: DesignRunPreferencesV1 | undefined,
-  key: 'tweaks' | 'bitmapAssets' | 'reusableSystem',
-): PromptFeatureSetting {
-  const routing = preferences?.routing?.[key];
-  return {
-    mode: featureMode(preferences?.[key]),
-    provenance: (routing?.provenance ?? 'default') as PromptFeatureProvenance,
-    confidence: (routing?.confidence ?? 'low') as PromptFeatureConfidence,
-    ...(routing?.reason !== undefined ? { reason: routing.reason } : {}),
-  };
-}
-
-function featureProfileFromRunPreferences(
-  preferences: DesignRunPreferencesV1 | undefined,
-): PromptFeatureProfile {
-  return {
-    tweaks: featureSetting(preferences, 'tweaks'),
-    bitmapAssets: featureSetting(preferences, 'bitmapAssets'),
-    reusableSystem: featureSetting(preferences, 'reusableSystem'),
-    ...(preferences?.visualDirection ? { visualDirection: preferences.visualDirection } : {}),
-  };
-}
-
-function explicitDisabled(setting: PromptFeatureProfile['tweaks']): boolean {
-  return (
-    typeof setting !== 'string' &&
-    setting.mode === 'disabled' &&
-    setting.provenance === 'explicit' &&
-    setting.confidence === 'high'
-  );
-}
-
 function isAutoDesignName(name: string | undefined): boolean {
   return name === 'Untitled design' || /^Untitled design \d+$/.test(name ?? '');
 }
@@ -527,7 +479,7 @@ function agenticToolGuidance(input: { inspectWorkspace: boolean }): string {
     `- Write the primary visual design source to \`${DEFAULT_SOURCE_ENTRY}\` using \`str_replace_based_edit_tool\`; document-only outputs need no visual shell.`,
     '- Use `create` for new files; follow-up edits use `view`, `str_replace`, or `insert`.',
     '- Before editing an existing file, `view` its current contents in this run. Keep `old_str` small and unique. Successful edits need no redundant readback; inspect when subsequent work needs context.',
-    '- Respect the turn preferences for `tweaks()`; when controls are enabled or improve iteration (and not explicitly declined), call `tweaks()` after implementing source-backed bindings.',
+    '- Honor explicit user declines of EDITMODE tweak controls or generated bitmap assets (do not create controls/call `tweaks()` or call `generate_image_asset` when explicitly declined). Use `tweaks()` after implementing source-backed bindings when controls are requested or improve iteration, preserve requested visual direction, and maintain `DESIGN.md` for reusable systems.',
     '- Use only available tools and their live schemas. Batch independent reads; sequence dependent edits and preview checks.',
     `- After the final relevant source mutation, use \`preview(path)\` when available, then \`done(path)\`. If done reports errors, repair them, but stop after ${MAX_DONE_ERROR_ROUNDS} error rounds and report the unresolved failure.`,
   ].join('\n');
@@ -829,6 +781,7 @@ function buildWorkspaceBrief(
   if (!fs) return null;
   const files = workspaceFiles(fs);
   const sources = sourceCandidates(files, fs);
+  const hasOtherWorkspaceFiles = files.some((file) => !isVirtualTemplatePath(file));
   const hasDesignMd = fs.view('DESIGN.md') !== null;
   const hasAgentsMd = fs.view('AGENTS.md') !== null;
   const hasSettingsJson = fs.view('.codesign/settings.json') !== null;
@@ -850,7 +803,9 @@ function buildWorkspaceBrief(
       : '- Current design title: unknown.',
     sources.length > 0
       ? `- Existing source candidates: ${sources.join(', ')}`
-      : `- No existing design source was found. Create ${DEFAULT_SOURCE_ENTRY} for visual/web work, or create the requested document/handoff file for document-first work.`,
+      : hasOtherWorkspaceFiles
+        ? `- No visual entry file was found, but available workspace/reference files are already present. Inspect available files before requesting uploads; create ${DEFAULT_SOURCE_ENTRY} for visual/web work, or create the requested document/handoff file for document-first work.`
+        : `- No existing design source was found. Create ${DEFAULT_SOURCE_ENTRY} for visual/web work, or create the requested document/handoff file for document-first work.`,
     `- DESIGN.md: ${hasDesignMd ? 'present; treat it as the design baton for this workspace.' : 'absent.'}`,
     `- AGENTS.md: ${hasAgentsMd ? 'present' : 'absent'}`,
     `- .codesign/settings.json: ${hasSettingsJson ? 'present' : 'absent'}`,
@@ -860,10 +815,14 @@ function buildWorkspaceBrief(
     needsTitle
       ? sources.length > 0
         ? 'This workspace has source files, but the visible design title is still an auto-generated placeholder. First call `set_title` once, then inspect/view/edit. Preserve and extend existing source unless the user explicitly asks for a rebuild.'
-        : `This is an empty auto-named workspace. First call \`set_title\` once, then create ${DEFAULT_SOURCE_ENTRY} for visual/web work or the requested document file for document-first work. Use set_todos for multi-step work.`
+        : hasOtherWorkspaceFiles
+          ? `This workspace has no visual entry file yet, but has available files and an auto-generated title. First call \`set_title\` once, then inspect available files before requesting uploads and create ${DEFAULT_SOURCE_ENTRY} for visual/web work or the requested document file for document-first work. Use set_todos for multi-step work.`
+          : `This is an empty auto-named workspace. First call \`set_title\` once, then create ${DEFAULT_SOURCE_ENTRY} for visual/web work or the requested document file for document-first work. Use set_todos for multi-step work.`
       : sources.length > 0
         ? 'Before editing existing source files, inspect the workspace when available, then view the current source file. Use set_todos when the edit has multiple steps. Existing-source sequence: optional `set_todos` -> `inspect_workspace` when available -> `view` the source -> `str_replace`/`insert`. For continuation or existing-source turns, do not call `set_title`; preserve and extend the current design unless the user explicitly asks for a rebuild.'
-        : `This is an empty workspace. For visual/web work, create ${DEFAULT_SOURCE_ENTRY} when the first pass is ready; for document-first work, create the requested document file. Use set_todos for multi-step work.`,
+        : hasOtherWorkspaceFiles
+          ? `This workspace has no visual entry file yet, but has available files. Inspect available files before requesting uploads; create ${DEFAULT_SOURCE_ENTRY} when the first pass is ready for visual/web work, or create the requested document file for document-first work. Use set_todos for multi-step work.`
+          : `This is an empty workspace. For visual/web work, create ${DEFAULT_SOURCE_ENTRY} when the first pass is ready; for document-first work, create the requested document file. Use set_todos for multi-step work.`,
   );
   if (hasDesignMd) {
     lines.push(
@@ -1054,12 +1013,6 @@ async function generateViaAgentInternal(
     prompt: input.prompt,
     historyCount: input.history.length,
     workspaceState: { hasSource: protocolSourceFiles.length > 0 },
-    runPreferences: input.runPreferences ?? {
-      schemaVersion: 1,
-      tweaks: 'auto',
-      bitmapAssets: 'auto',
-      reusableSystem: 'auto',
-    },
     attachmentCount: input.attachments?.length ?? 0,
     hasReferenceUrl: input.referenceUrl !== null && input.referenceUrl !== undefined,
     hasDesignSystem:
@@ -1070,10 +1023,6 @@ async function generateViaAgentInternal(
     requiresTodosBeforeMutation: runProtocol.requiresTodosBeforeMutation,
     todosSet: false,
   };
-  const featureProfile = featureProfileFromRunPreferences(input.runPreferences);
-  const turnPreferences = input.runPreferences
-    ? formatTurnPreferencesContext(featureProfile)
-    : null;
   const preparedProjectDesign = validateAndFormatProjectDesignContext(input.projectContext);
   const systemPrompt =
     input.systemPrompt ??
@@ -1189,9 +1138,7 @@ async function generateViaAgentInternal(
       ),
     );
   }
-  const imageExplicitlyDisabled = explicitDisabled(featureProfile.bitmapAssets);
-  const tweaksExplicitlyDisabled = explicitDisabled(featureProfile.tweaks);
-  if (deps.generateImageAsset && !imageExplicitlyDisabled) {
+  if (deps.generateImageAsset) {
     defaultToolsByName.set(
       'generate_image_asset',
       wrapPlanningGate(
@@ -1209,7 +1156,7 @@ async function generateViaAgentInternal(
       makeInspectWorkspaceTool(input.inspectWorkspace) as unknown as AgentTool<TSchema, unknown>,
     );
   }
-  if (input.readWorkspaceFiles && !tweaksExplicitlyDisabled) {
+  if (input.readWorkspaceFiles) {
     defaultToolsByName.set(
       'tweaks',
       wrapPlanningGate(
@@ -1234,9 +1181,9 @@ async function generateViaAgentInternal(
     research: deps.research !== undefined,
     fs: trackedFs !== undefined,
     preview: input.runPreview !== undefined,
-    image: deps.generateImageAsset !== undefined && !imageExplicitlyDisabled,
+    image: deps.generateImageAsset !== undefined,
     workspaceInspector: input.inspectWorkspace !== undefined,
-    workspaceReader: input.readWorkspaceFiles !== undefined && !tweaksExplicitlyDisabled,
+    workspaceReader: input.readWorkspaceFiles !== undefined,
     ask: input.askBridge !== undefined,
   })
     .map((name) => defaultToolsByName.get(name))
@@ -1326,7 +1273,6 @@ async function generateViaAgentInternal(
       : {}),
     tools,
     baseUserPrompt,
-    ...(turnPreferences !== null ? { turnPreferences } : {}),
     ...(preparedProjectDesign.formattedDesignMd !== undefined
       ? { formattedDesignMd: preparedProjectDesign.formattedDesignMd }
       : {}),

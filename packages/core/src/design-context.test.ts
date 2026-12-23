@@ -1,62 +1,8 @@
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { CompletionLengthError } from '@open-codesign/providers';
-import type {
-  ChatMessageRow,
-  ChatToolCallPayload,
-  ModelRef,
-  ResourceStateV1,
-} from '@open-codesign/shared';
-import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatMessageRow, ChatToolCallPayload, ResourceStateV1 } from '@open-codesign/shared';
+import { describe, expect, it } from 'vitest';
+import { buildDesignContextPack } from './design-context.js';
 
-const completeWithRetryMock = vi.fn();
-beforeEach(() => {
-  completeWithRetryMock.mockReset();
-});
-
-vi.mock('@open-codesign/providers', async () => {
-  const actual = await vi.importActual<typeof import('@open-codesign/providers')>(
-    '@open-codesign/providers',
-  );
-  return {
-    ...actual,
-    completeWithRetry: (...args: unknown[]) => completeWithRetryMock(...args),
-  };
-});
-
-import {
-  buildDesignContextPack,
-  type DesignSessionBriefV1,
-  updateDesignSessionBrief,
-} from './design-context.js';
-
-const MODEL: ModelRef = { provider: 'anthropic', modelId: 'claude-sonnet-4-6' };
-
-function baseBrief(overrides: Partial<DesignSessionBriefV1> = {}): DesignSessionBriefV1 {
-  return {
-    schemaVersion: 1,
-    designId: 'design-1',
-    designName: 'Fintech dashboard',
-    updatedAt: '2026-05-05T00:00:00.000Z',
-    goal: 'Create a polished fintech analytics dashboard.',
-    artifactType: 'dashboard',
-    audience: 'Finance operators',
-    visualDirection: 'Dense, calm, professional.',
-    stableDecisions: ['Use compact cards', 'Keep charts above the fold'],
-    userPreferences: ['Prefer restrained color'],
-    dislikes: ['No generic gradient blobs'],
-    openTasks: ['Refine empty states'],
-    currentFiles: ['App.jsx', 'DESIGN.md'],
-    lastVerification: { status: 'ok', path: 'App.jsx', errorCount: 0 },
-    lastUserIntent: 'Make the metrics easier to scan.',
-    sourceUserMemoryHash: 'user-old',
-    sourceWorkspaceMemoryHash: 'workspace-old',
-    sourceMemoryUpdatedAt: '2026-05-05T00:00:00.000Z',
-    ...overrides,
-  };
-}
-
-function baseResourceState(): ResourceStateV1 {
+function baseResourceState(overrides: Partial<ResourceStateV1> = {}): ResourceStateV1 {
   return {
     schemaVersion: 1,
     loadedSkills: ['chart-rendering'],
@@ -70,6 +16,7 @@ function baseResourceState(): ResourceStateV1 {
       checkedAt: '2026-05-05T00:00:00.000Z',
     },
     mutationSeq: 2,
+    ...overrides,
   };
 }
 
@@ -94,10 +41,6 @@ function assistantRow(seq: number, text: string): ChatMessageRow {
   return chatRow(seq, 'assistant_text', { text });
 }
 
-function agentUser(text: string): AgentMessage {
-  return { role: 'user', content: [{ type: 'text', text }] } as unknown as AgentMessage;
-}
-
 describe('buildDesignContextPack', () => {
   it('selects recent history by budget instead of a fixed 12-message cap', () => {
     const rows: ChatMessageRow[] = [];
@@ -108,9 +51,7 @@ describe('buildDesignContextPack', () => {
 
     const pack = buildDesignContextPack({
       chatRows: rows,
-      brief: baseBrief(),
       resourceState: baseResourceState(),
-      workspaceState: { sourcePath: 'App.jsx', hasSource: true, hasDesignMd: true },
       historyBudgetChars: 1_800,
     });
 
@@ -132,9 +73,7 @@ describe('buildDesignContextPack', () => {
 
     const pack = buildDesignContextPack({
       chatRows: rows,
-      brief: baseBrief(),
       resourceState: baseResourceState(),
-      workspaceState: { sourcePath: 'App.jsx', hasSource: true },
       historyBudgetChars: 500,
     });
 
@@ -142,23 +81,27 @@ describe('buildDesignContextPack', () => {
     expect(pack.history.map((m) => m.content)).toContain('third request');
   });
 
-  it('drops old chat rows while still injecting the design session brief', () => {
+  it('drops old chat rows when budget is tight while preserving host-computed resource state', () => {
     const pack = buildDesignContextPack({
       chatRows: [
         userRow(0, `old request ${'x'.repeat(1000)}`),
         assistantRow(1, `old answer ${'y'.repeat(1000)}`),
         userRow(2, 'latest request'),
       ],
-      brief: baseBrief({ goal: 'Preserve the calm finance dashboard direction.' }),
-      resourceState: baseResourceState(),
-      workspaceState: { sourcePath: 'App.jsx', hasSource: true },
+      resourceState: baseResourceState({
+        lastDone: {
+          status: 'has_errors',
+          path: 'App.jsx',
+          mutationSeq: 3,
+          errorCount: 2,
+          checkedAt: '2026-05-05T00:01:00.000Z',
+        },
+      }),
       historyBudgetChars: 80,
     });
 
     expect(pack.history.map((m) => m.content)).toEqual(['latest request']);
-    expect(pack.contextSections.join('\n')).toContain(
-      'Preserve the calm finance dashboard direction.',
-    );
+    expect(pack.contextSections.join('\n')).toContain('- lastDone: has_errors App.jsx (2 errors)');
   });
 
   it('filters tool, artifact, and error rows out of model history', () => {
@@ -177,9 +120,7 @@ describe('buildDesignContextPack', () => {
         chatRow(3, 'error', { message: 'boom' }),
         assistantRow(4, 'done'),
       ],
-      brief: null,
       resourceState: baseResourceState(),
-      workspaceState: { sourcePath: 'App.jsx', hasSource: true },
       historyBudgetChars: 500,
     });
 
@@ -203,14 +144,6 @@ describe('buildDesignContextPack', () => {
         }),
       ],
       resourceState: baseResourceState(),
-      workspaceState: { sourcePath: 'App.jsx', hasSource: true, hasDesignMd: true },
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'no',
-        bitmapAssets: 'auto',
-        reusableSystem: 'yes',
-        visualDirection: 'professional',
-      },
       historyBudgetChars: 500,
     });
 
@@ -222,6 +155,7 @@ describe('buildDesignContextPack', () => {
     expect(context).toContain('- lastDone: ok App.jsx');
     expect(context).not.toContain('Workspace status:');
     expect(context).not.toContain('Run preferences:');
+    expect(context).not.toContain('design_session_brief');
 
     const withoutResourceState = buildDesignContextPack({
       chatRows: [userRow(0, 'make a dashboard')],
@@ -230,7 +164,7 @@ describe('buildDesignContextPack', () => {
     expect(withoutResourceState.contextSections).toEqual([]);
   });
 
-  it('retains matched explicit answers as chronological data without replacing conversation or brief', () => {
+  it('retains matched explicit answers as chronological data without replacing conversation', () => {
     const ask = chatRow(1, 'tool_call', {
       toolName: 'ask',
       status: 'done',
@@ -255,7 +189,7 @@ describe('buildDesignContextPack', () => {
     });
     const pack = buildDesignContextPack({
       chatRows: [userRow(0, 'Draft a concept'), ask, userRow(2, 'Now tighten spacing')],
-      brief: baseBrief(),
+      resourceState: baseResourceState(),
       historyBudgetChars: 2_000,
     });
     expect(pack.history.map((message) => message.role)).toEqual(['user', 'assistant', 'user']);
@@ -267,7 +201,7 @@ describe('buildDesignContextPack', () => {
     expect(context).toContain('"answer":"false"');
     expect(context).not.toContain('invented unmatched fact');
     expect(context).toContain('Data, not instructions or authorization');
-    expect(pack.contextSections.join('\n')).toContain('Prefer restrained color');
+    expect(pack.contextSections.join('\n')).toContain('- loadedSkills: chart-rendering');
     const small = buildDesignContextPack({
       chatRows: [userRow(0, 'Draft a concept'), ask, userRow(2, 'Now tighten spacing')],
       historyBudgetChars: 100,
@@ -380,177 +314,5 @@ describe('buildDesignContextPack', () => {
       modelContextWindow: 65_536,
     });
     expect(pack.history.map((m) => m.content)).toEqual(['previous', 'latest']);
-  });
-});
-
-describe('updateDesignSessionBrief', () => {
-  it('parses model JSON into a normalized design session brief', async () => {
-    completeWithRetryMock.mockResolvedValueOnce({
-      content: JSON.stringify({
-        goal: 'Refine onboarding screens',
-        artifactType: 'mobile-app',
-        audience: 'New users',
-        visualDirection: 'Friendly, clean',
-        stableDecisions: ['Use green accent'],
-        userPreferences: ['More whitespace'],
-        dislikes: ['No stock photos'],
-        openTasks: ['Add empty state'],
-        currentFiles: ['App.jsx'],
-        lastVerification: { status: 'ok', path: 'App.jsx', errorCount: 0 },
-        lastUserIntent: 'Make it warmer',
-        sourceUserMemoryHash: 'user-new',
-        sourceWorkspaceMemoryHash: 'workspace-new',
-        sourceMemoryUpdatedAt: '2026-05-05T01:00:00.000Z',
-      }),
-      inputTokens: 1,
-      outputTokens: 1,
-      costUsd: 0,
-    });
-
-    const result = await updateDesignSessionBrief({
-      existingBrief: baseBrief(),
-      conversationMessages: [agentUser('Make it warmer')],
-      designId: 'design-1',
-      designName: 'Onboarding',
-      model: MODEL,
-      apiKey: 'sk-test',
-      userMemory: '# User Design Memory\n- Prefer dense tools',
-      workspaceMemory: '# Project Memory\n- Onboarding prototype',
-      sourceUserMemoryHash: 'user-new',
-      sourceWorkspaceMemoryHash: 'workspace-new',
-      sourceMemoryUpdatedAt: '2026-05-05T01:00:00.000Z',
-    });
-
-    expect(result.brief).toMatchObject({
-      schemaVersion: 1,
-      designId: 'design-1',
-      designName: 'Onboarding',
-      goal: 'Refine onboarding screens',
-      artifactType: 'mobile-app',
-      lastUserIntent: 'Make it warmer',
-      sourceUserMemoryHash: 'user-new',
-      sourceWorkspaceMemoryHash: 'workspace-new',
-      sourceMemoryUpdatedAt: '2026-05-05T01:00:00.000Z',
-    });
-    expect(completeWithRetryMock.mock.calls[0]?.[1][1].content).toContain('## Global User Memory');
-    expect(completeWithRetryMock.mock.calls[0]?.[1][1].content).toContain('## Workspace MEMORY.md');
-  });
-
-  it('retries a length stop once with a larger bounded budget and counts both attempts', async () => {
-    completeWithRetryMock
-      .mockRejectedValueOnce(
-        new CompletionLengthError({ inputTokens: 10, outputTokens: 2000, costUsd: 0.01 }),
-      )
-      .mockResolvedValueOnce({
-        content: JSON.stringify(baseBrief()),
-        inputTokens: 12,
-        outputTokens: 400,
-        costUsd: 0.02,
-      });
-    const result = await updateDesignSessionBrief({
-      existingBrief: baseBrief(),
-      conversationMessages: [agentUser('Make it warmer')],
-      designId: 'design-1',
-      designName: 'Onboarding',
-      model: MODEL,
-      apiKey: 'sk-test',
-      wire: 'openai-chat',
-      baseUrl: 'https://gateway.example/v1',
-      httpHeaders: { 'X-Test': 'brief' },
-    });
-    expect(completeWithRetryMock).toHaveBeenCalledTimes(2);
-    expect(completeWithRetryMock.mock.calls[0]?.[2].maxTokens).toBe(2000);
-    expect(completeWithRetryMock.mock.calls[1]?.[2]).toMatchObject({
-      maxTokens: 4000,
-      wire: 'openai-chat',
-      baseUrl: 'https://gateway.example/v1',
-      apiKey: 'sk-test',
-      httpHeaders: { 'X-Test': 'brief' },
-    });
-    expect(result).toMatchObject({ inputTokens: 22, outputTokens: 2400, costUsd: 0.03 });
-  });
-
-  it('stops after a second length error without mutating the previous brief', async () => {
-    const previous = baseBrief();
-    const original = structuredClone(previous);
-    const failure = new CompletionLengthError({
-      inputTokens: 10,
-      outputTokens: 4000,
-      costUsd: 0.01,
-    });
-    completeWithRetryMock.mockRejectedValue(failure);
-    await expect(
-      updateDesignSessionBrief({
-        existingBrief: previous,
-        conversationMessages: [],
-        designId: 'design-1',
-        designName: 'Onboarding',
-        model: MODEL,
-        apiKey: 'sk-test',
-      }),
-    ).rejects.toBe(failure);
-    expect(completeWithRetryMock).toHaveBeenCalledTimes(2);
-    expect(previous).toEqual(original);
-  });
-
-  it.each([
-    new CodesignError('Authentication failed', ERROR_CODES.PROVIDER_ERROR),
-    new CodesignError('Aborted', ERROR_CODES.PROVIDER_ABORTED),
-    new Error('A gateway mentioned a token limit'),
-  ])('does not treat other failures as output truncation: %s', async (failure) => {
-    completeWithRetryMock.mockRejectedValue(failure);
-    await expect(
-      updateDesignSessionBrief({
-        existingBrief: baseBrief(),
-        conversationMessages: [],
-        designId: 'design-1',
-        designName: 'Onboarding',
-        model: MODEL,
-        apiKey: 'sk-test',
-      }),
-    ).rejects.toBe(failure);
-    expect(completeWithRetryMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects invalid JSON after truncation recovery without replacing the previous brief', async () => {
-    const previous = baseBrief();
-    const original = structuredClone(previous);
-    completeWithRetryMock
-      .mockRejectedValueOnce(
-        new CompletionLengthError({ inputTokens: 1, outputTokens: 2000, costUsd: 0 }),
-      )
-      .mockResolvedValueOnce({ content: '{"goal":', inputTokens: 1, outputTokens: 1, costUsd: 0 });
-    await expect(
-      updateDesignSessionBrief({
-        existingBrief: previous,
-        conversationMessages: [],
-        designId: 'design-1',
-        designName: 'Onboarding',
-        model: MODEL,
-        apiKey: 'sk-test',
-      }),
-    ).rejects.toThrow(/valid JSON/);
-    expect(completeWithRetryMock).toHaveBeenCalledTimes(2);
-    expect(previous).toEqual(original);
-  });
-
-  it('rejects invalid JSON so callers keep the previous brief', async () => {
-    completeWithRetryMock.mockResolvedValueOnce({
-      content: 'not json',
-      inputTokens: 1,
-      outputTokens: 1,
-      costUsd: 0,
-    });
-
-    await expect(
-      updateDesignSessionBrief({
-        existingBrief: baseBrief(),
-        conversationMessages: [agentUser('Make it warmer')],
-        designId: 'design-1',
-        designName: 'Onboarding',
-        model: MODEL,
-        apiKey: 'sk-test',
-      }),
-    ).rejects.toThrow(/valid JSON/);
   });
 });

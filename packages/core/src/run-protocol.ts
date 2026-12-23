@@ -1,4 +1,3 @@
-import type { DesignRunPreferencesV1 } from '@open-codesign/shared';
 import type { AskAnswer, AskInput } from './tools/ask.js';
 
 export interface RunProtocolWorkspaceState {
@@ -9,7 +8,6 @@ export interface RunProtocolPreflightInput {
   prompt: string;
   historyCount: number;
   workspaceState: RunProtocolWorkspaceState;
-  runPreferences: DesignRunPreferencesV1;
   /** Legacy opt-in caller contract; the desktop no longer supplies router questions. */
   routerQuestions?: AskInput['questions'] | undefined;
   attachmentCount?: number | undefined;

@@ -2,7 +2,7 @@
  * Main-process memory I/O.
  *
  * Global user memory lives under userData. Workspace MEMORY.md lives beside
- * App.jsx / DESIGN.md and is user-readable. Session briefs remain in JSONL.
+ * App.jsx / DESIGN.md and is user-readable.
  */
 
 import { createHash } from 'node:crypto';
@@ -20,6 +20,7 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   formatMemoryContext,
+  serializeMessagesForMemory,
   type UpdateUserMemoryInput,
   type UpdateWorkspaceMemoryInput,
   updateUserMemory,
@@ -80,6 +81,14 @@ export interface UserMemoryConsolidationResult {
   updated: boolean;
   candidateCount: number;
 }
+
+export type WorkspaceMemoryUpdateOutcome =
+  | { status: 'created' | 'updated'; memory: MemoryFileRead }
+  | {
+      status: 'skipped';
+      reason: 'empty_conversation' | 'empty_model_output' | 'conflict';
+      memory: MemoryFileRead | null;
+    };
 
 function hashContent(content: string): string {
   return createHash('sha256').update(content).digest('hex');
@@ -194,11 +203,12 @@ export async function loadMemoryContext(
   return { sections, userMemory, workspaceMemory };
 }
 
-const workspaceUpdateLocks = new Map<string, Promise<MemoryFileRead | null>>();
+const workspaceUpdateLocks = new Map<string, Promise<WorkspaceMemoryUpdateOutcome>>();
 
 async function runWorkspaceMemoryUpdateOnce(
   opts: TriggerWorkspaceMemoryUpdateOpts,
   existing: MemoryFileRead | null,
+  serializedConversation: string,
   mergeDraft?: string,
 ): Promise<{
   result: Awaited<ReturnType<typeof updateWorkspaceMemory>>;
@@ -207,6 +217,7 @@ async function runWorkspaceMemoryUpdateOnce(
   const result = await updateWorkspaceMemory({
     existingMemory: existing?.content ?? null,
     conversationMessages: opts.conversationMessages,
+    serializedConversation,
     workspaceName: opts.workspaceName,
     designId: opts.designId,
     designName: opts.designName,
@@ -232,9 +243,40 @@ async function runWorkspaceMemoryUpdateOnce(
 
 async function doWorkspaceMemoryUpdate(
   opts: TriggerWorkspaceMemoryUpdateOpts,
-): Promise<MemoryFileRead | null> {
+): Promise<WorkspaceMemoryUpdateOutcome> {
+  const serializedConversation =
+    opts.serializedConversation ?? serializeMessagesForMemory(opts.conversationMessages);
+  if (serializedConversation.trim().length === 0) {
+    log.info('workspace-memory.update.skip', {
+      designId: opts.designId,
+      workspacePath: opts.workspacePath,
+      reason: 'empty_conversation',
+    });
+    return {
+      status: 'skipped',
+      reason: 'empty_conversation',
+      memory: await readWorkspaceMemoryFile(opts.workspacePath),
+    };
+  }
   const before = await readWorkspaceMemoryFile(opts.workspacePath);
-  const first = await runWorkspaceMemoryUpdateOnce(opts, before);
+  const first = await runWorkspaceMemoryUpdateOnce(opts, before, serializedConversation);
+  if (first.result.content.trim().length === 0) {
+    log.warn('workspace-memory.update.skip', {
+      designId: opts.designId,
+      workspacePath: opts.workspacePath,
+      reason: 'empty_model_output',
+      inputTokens: first.result.inputTokens,
+      outputTokens: first.result.outputTokens,
+      costUsd: first.result.costUsd,
+      costKnown: first.result.costKnown ?? false,
+      effectiveReasoning: first.result.effectiveReasoning ?? 'unknown',
+    });
+    return {
+      status: 'skipped',
+      reason: 'empty_model_output',
+      memory: await readWorkspaceMemoryFile(opts.workspacePath),
+    };
+  }
   const current = await readWorkspaceMemoryFile(opts.workspacePath);
   if ((before?.hash ?? null) === (current?.hash ?? null)) {
     await writeWorkspaceMemoryFileAtomic(opts.workspacePath, first.result.content);
@@ -243,9 +285,16 @@ async function doWorkspaceMemoryUpdate(
       designId: opts.designId,
       workspacePath: opts.workspacePath,
       outputLen: first.result.content.length,
-      cost: first.result.costUsd,
+      inputTokens: first.result.inputTokens,
+      outputTokens: first.result.outputTokens,
+      costUsd: first.result.costUsd,
+      costKnown: first.result.costKnown ?? false,
+      effectiveReasoning: first.result.effectiveReasoning ?? 'unknown',
     });
-    return written;
+    if (written === null) {
+      return { status: 'skipped', reason: 'conflict', memory: null };
+    }
+    return { status: before === null ? 'created' : 'updated', memory: written };
   }
 
   log.warn('workspace-memory.update.conflict.retry', {
@@ -253,22 +302,67 @@ async function doWorkspaceMemoryUpdate(
     workspacePath: opts.workspacePath,
   });
   const retryBase = current;
-  const second = await runWorkspaceMemoryUpdateOnce(opts, retryBase, first.result.content);
+  const second = await runWorkspaceMemoryUpdateOnce(
+    opts,
+    retryBase,
+    serializedConversation,
+    first.result.content,
+  );
+  const combinedCostKnown = (first.result.costKnown ?? false) && (second.result.costKnown ?? false);
+  const combinedEffectiveReasoning =
+    second.result.effectiveReasoning ?? first.result.effectiveReasoning ?? 'unknown';
+  if (second.result.content.trim().length === 0) {
+    log.warn('workspace-memory.update.skip', {
+      designId: opts.designId,
+      workspacePath: opts.workspacePath,
+      reason: 'empty_model_output',
+      inputTokens: first.result.inputTokens + second.result.inputTokens,
+      outputTokens: first.result.outputTokens + second.result.outputTokens,
+      costUsd: first.result.costUsd + second.result.costUsd,
+      costKnown: combinedCostKnown,
+      effectiveReasoning: combinedEffectiveReasoning,
+    });
+    return {
+      status: 'skipped',
+      reason: 'empty_model_output',
+      memory: await readWorkspaceMemoryFile(opts.workspacePath),
+    };
+  }
   const currentAfterRetry = await readWorkspaceMemoryFile(opts.workspacePath);
   if ((retryBase?.hash ?? null) !== (currentAfterRetry?.hash ?? null)) {
     log.warn('workspace-memory.update.conflict.skip', {
       designId: opts.designId,
       workspacePath: opts.workspacePath,
+      inputTokens: first.result.inputTokens + second.result.inputTokens,
+      outputTokens: first.result.outputTokens + second.result.outputTokens,
+      costUsd: first.result.costUsd + second.result.costUsd,
+      costKnown: combinedCostKnown,
+      effectiveReasoning: combinedEffectiveReasoning,
     });
-    return currentAfterRetry;
+    return { status: 'skipped', reason: 'conflict', memory: currentAfterRetry };
   }
   await writeWorkspaceMemoryFileAtomic(opts.workspacePath, second.result.content);
-  return readWorkspaceMemoryFile(opts.workspacePath);
+  const written = await readWorkspaceMemoryFile(opts.workspacePath);
+  log.info('workspace-memory.update.ok', {
+    designId: opts.designId,
+    workspacePath: opts.workspacePath,
+    outputLen: second.result.content.length,
+    retriedConflict: true,
+    inputTokens: first.result.inputTokens + second.result.inputTokens,
+    outputTokens: first.result.outputTokens + second.result.outputTokens,
+    costUsd: first.result.costUsd + second.result.costUsd,
+    costKnown: combinedCostKnown,
+    effectiveReasoning: combinedEffectiveReasoning,
+  });
+  if (written === null) {
+    return { status: 'skipped', reason: 'conflict', memory: null };
+  }
+  return { status: retryBase === null ? 'created' : 'updated', memory: written };
 }
 
 export function triggerWorkspaceMemoryUpdate(
   opts: TriggerWorkspaceMemoryUpdateOpts,
-): Promise<MemoryFileRead | null> {
+): Promise<WorkspaceMemoryUpdateOutcome> {
   const key = normalizeWorkspacePath(opts.workspacePath);
   const previous = workspaceUpdateLocks.get(key) ?? Promise.resolve(null);
   const next = previous.catch(() => null).then(() => doWorkspaceMemoryUpdate(opts));
@@ -375,10 +469,17 @@ async function doUserMemoryConsolidation(
   const lastUpdated = existing?.mtimeMs ?? 0;
   const dueByAge =
     candidates.length > 0 && Date.now() - lastUpdated > USER_MEMORY_CONSOLIDATION_INTERVAL_MS;
+  if (candidates.length === 0) {
+    log.info('user-memory.consolidation.skip', { reason: 'no_candidates', candidateCount: 0 });
+    return { updated: false, candidateCount: 0 };
+  }
   if (opts.force !== true && candidates.length < USER_MEMORY_CANDIDATE_THRESHOLD && !dueByAge) {
+    log.info('user-memory.consolidation.skip', {
+      reason: 'below_threshold',
+      candidateCount: candidates.length,
+    });
     return { updated: false, candidateCount: candidates.length };
   }
-  if (candidates.length === 0) return { updated: false, candidateCount: 0 };
 
   const result = await updateUserMemory({
     existingMemory: existing?.content ?? null,
@@ -397,8 +498,29 @@ async function doUserMemoryConsolidation(
       error: (event, data) => log.error(event, data),
     },
   });
+  if (result.content.trim().length === 0) {
+    log.warn('user-memory.consolidation.skip', {
+      reason: 'empty_model_output',
+      candidateCount: candidates.length,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      costUsd: result.costUsd,
+      costKnown: result.costKnown ?? false,
+      effectiveReasoning: result.effectiveReasoning ?? 'unknown',
+    });
+    return { updated: false, candidateCount: candidates.length };
+  }
   await writeUserMemoryFileAtomic(result.content);
   await rm(userCandidatesPath(), { force: true });
+  log.info('user-memory.consolidation.ok', {
+    candidateCount: candidates.length,
+    outputLen: result.content.length,
+    inputTokens: result.inputTokens,
+    outputTokens: result.outputTokens,
+    costUsd: result.costUsd,
+    costKnown: result.costKnown ?? false,
+    effectiveReasoning: result.effectiveReasoning ?? 'unknown',
+  });
   return { updated: true, candidateCount: candidates.length };
 }
 

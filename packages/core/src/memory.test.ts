@@ -1,11 +1,27 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { describe, expect, it } from 'vitest';
+import { CompletionLengthError } from '@open-codesign/providers';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const completeWithRetryMock = vi.fn();
+
+vi.mock('@open-codesign/providers', async () => {
+  const actual = await vi.importActual<typeof import('@open-codesign/providers')>(
+    '@open-codesign/providers',
+  );
+  return {
+    ...actual,
+    completeWithRetry: (...args: unknown[]) => completeWithRetryMock(...args),
+  };
+});
+
 import { parseUntrustedContext } from './lib/context-format.js';
 import {
   formatMemoryContext,
   serializeMessagesForMemory,
   USER_MEMORY_INJECT_MAX_EQUIV_BYTES,
   USER_MEMORY_SYSTEM_PROMPT,
+  updateUserMemory,
+  updateWorkspaceMemory,
   WORKSPACE_MEMORY_INJECT_MAX_EQUIV_BYTES,
   WORKSPACE_MEMORY_SYSTEM_PROMPT,
 } from './memory.js';
@@ -228,5 +244,138 @@ describe('formatMemoryContext', () => {
     // No broken entity fragments left behind after slicing.
     expect(userPayload.replace(/&(amp|lt|gt);/g, '')).not.toContain('&');
     expect(workspacePayload.replace(/&(amp|lt|gt);/g, '')).not.toContain('&');
+  });
+});
+
+describe('auxiliary memory updaters', () => {
+  afterEach(() => {
+    completeWithRetryMock.mockReset();
+  });
+
+  it('marks auxiliary mode, uses pre-serialized conversation, and logs usage without memory bodies', async () => {
+    completeWithRetryMock.mockResolvedValueOnce({
+      content: '# Project Memory\n- Updated state',
+      inputTokens: 320,
+      outputTokens: 90,
+      costUsd: 0.002,
+      effectiveReasoning: 'off',
+      costKnown: true,
+    });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const res = await updateWorkspaceMemory({
+      existingMemory: '# Existing Secret Token Line',
+      conversationMessages: [],
+      serializedConversation: '[user]\nTighten card density',
+      workspaceName: 'Fintech',
+      designId: 'design-1',
+      designName: 'Overview',
+      userMemory: null,
+      designMdSummary: null,
+      model: { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      apiKey: 'sk-test',
+      reasoningLevel: 'high',
+      logger,
+    });
+
+    expect(completeWithRetryMock).toHaveBeenCalledTimes(1);
+    expect(completeWithRetryMock.mock.calls[0]?.[2]).toMatchObject({
+      auxiliary: true,
+      reasoning: 'high',
+      maxTokens: 2_000,
+    });
+    expect(completeWithRetryMock.mock.calls[0]?.[1][1].content).toContain(
+      '[user]\nTighten card density',
+    );
+    expect(res).toMatchObject({
+      content: '# Project Memory\n- Updated state',
+      inputTokens: 320,
+      outputTokens: 90,
+      costUsd: 0.002,
+      effectiveReasoning: 'off',
+      costKnown: true,
+    });
+    expect(logger.info).toHaveBeenCalledWith(
+      '[workspace-memory] step=summarize.ok',
+      expect.objectContaining({
+        inputTokens: 320,
+        outputTokens: 90,
+        costUsd: 0.002,
+        costKnown: true,
+        effectiveReasoning: 'off',
+      }),
+    );
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain('Existing Secret Token Line');
+  });
+
+  it('logs CompletionLengthError usage on user-memory failure before remapping', async () => {
+    completeWithRetryMock.mockRejectedValueOnce(
+      new CompletionLengthError({
+        inputTokens: 200,
+        outputTokens: 2_000,
+        costUsd: 0.005,
+        effectiveReasoning: 'low',
+        costKnown: true,
+      }),
+    );
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await expect(
+      updateUserMemory({
+        existingMemory: '# User Memory',
+        candidates: ['I prefer compact tables'],
+        model: { provider: 'openai', modelId: 'gpt-5.4' },
+        apiKey: 'sk-test',
+        wire: 'openai-responses',
+        logger,
+      }),
+    ).rejects.toBeInstanceOf(CompletionLengthError);
+
+    expect(completeWithRetryMock.mock.calls[0]?.[2]).toMatchObject({ auxiliary: true });
+    expect(logger.error).toHaveBeenCalledWith(
+      '[user-memory] step=summarize.fail',
+      expect.objectContaining({
+        inputTokens: 200,
+        outputTokens: 2_000,
+        costUsd: 0.005,
+        costKnown: true,
+        effectiveReasoning: 'low',
+      }),
+    );
+  });
+
+  it('logs summarize.empty warning instead of summarize.ok when model returns blank content', async () => {
+    completeWithRetryMock.mockResolvedValueOnce({
+      content: '  \n ',
+      inputTokens: 100,
+      outputTokens: 2,
+      costUsd: 0.0001,
+      effectiveReasoning: 'off',
+      costKnown: true,
+    });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await updateWorkspaceMemory({
+      existingMemory: '# Existing',
+      conversationMessages: [],
+      serializedConversation: '[user]\nHi',
+      workspaceName: 'Test',
+      designId: 'd1',
+      designName: 'Test',
+      userMemory: null,
+      designMdSummary: null,
+      model: { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      apiKey: 'sk-test',
+      logger,
+    });
+
+    expect(logger.info).not.toHaveBeenCalledWith(
+      '[workspace-memory] step=summarize.ok',
+      expect.anything(),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[workspace-memory] step=summarize.empty',
+      expect.objectContaining({ inputTokens: 100, outputTokens: 2, effectiveReasoning: 'off' }),
+    );
   });
 });

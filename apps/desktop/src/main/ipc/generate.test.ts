@@ -7,7 +7,6 @@ vi.mock('../electron-runtime', () => ({
 }));
 
 import {
-  buildRunPreferenceAskInput,
   dropCurrentPromptEchoFromChatRows,
   normalizeGenerationFailure,
   shouldRunUserMemoryCandidateCapture,
@@ -93,27 +92,7 @@ describe('generate IPC memory preference helpers', () => {
   });
 });
 
-describe('generate IPC run preference preflight helpers', () => {
-  it('builds clarification input from semantic router questions', () => {
-    const input = buildRunPreferenceAskInput(
-      [
-        {
-          id: 'bitmapAssets',
-          type: 'text-options',
-          prompt: 'Generate bitmap assets?',
-          options: ['auto', 'no', 'yes'],
-        },
-      ],
-      'This decides whether the first pass needs generated imagery.',
-    );
-    expect(input.rationale).toBe('This decides whether the first pass needs generated imagery.');
-    expect(input.questions[0]).toMatchObject({
-      id: 'bitmapAssets',
-      type: 'text-options',
-      options: ['auto', 'no', 'yes'],
-    });
-  });
-
+describe('generate IPC chat-row preflight helpers', () => {
   it('drops the optimistic current user row before main-process planning', () => {
     const rows = [
       {

@@ -161,10 +161,10 @@ describe('planTieredContextBudget', () => {
   });
 
   it('is a zero-mutation pass-through when headroom is ample', () => {
-    const brief = formatUntrustedContext(
-      'design_session_brief',
-      'The following is the durable brief for this design session.',
-      JSON.stringify({ goal: 'Calm fintech dashboard' }),
+    const resourcePack = formatUntrustedContext(
+      'design_context_pack',
+      'The following is host-computed resource state for this design session.',
+      'Resource state:\n- loadedSkills: chart-rendering',
     );
     const result = planTieredContextBudget({
       contextWindow: 200_000,
@@ -173,7 +173,7 @@ describe('planTieredContextBudget', () => {
       agentsMd: '# Agents\nFollow design baton.',
       tools: [],
       baseUserPrompt: 'Refine spacing',
-      sessionContext: [brief],
+      sessionContext: [resourcePack],
       memoryContext: formatMemoryContext({
         userMemory: '# User\n- Calm spacing',
         workspaceMemory: '# Project\n- Draft ready',
@@ -184,17 +184,12 @@ describe('planTieredContextBudget', () => {
 
     expect(result.degradations).toEqual([]);
     expect(result.warnings).toEqual([]);
-    expect(result.userPrompt).toContain('Calm fintech dashboard');
+    expect(result.userPrompt).toContain('chart-rendering');
     expect(result.userPrompt).toContain('Calm spacing');
     expect(result.systemPrompt).toContain('Follow design baton.');
   });
 
-  it('gently drops only Tier 1 session brief when headroom dips below threshold while preserving design system editor and resource state', () => {
-    const brief = formatUntrustedContext(
-      'design_session_brief',
-      'The following is the durable brief for this design session.',
-      JSON.stringify({ goal: 'Brief summary', notes: 'b'.repeat(4_000) }),
-    );
+  it('gently preserves design system editor, resource state, and memory with no warning when headroom dips without a redundant candidate scan', () => {
     const resourcePack = formatUntrustedContext(
       'design_context_pack',
       'The following is host-computed resource state for this design session.',
@@ -203,14 +198,14 @@ describe('planTieredContextBudget', () => {
     const editorContract = '# Design system editor\nKeep DESIGN.md and App.jsx consistent.';
 
     // Window 8,192 -> outputReserve 2,048 -> maxInput 6,144.
-    // system 3,000 + user + brief (~1,400) leaves ~1,500 < 2,048 gentle headroom (but >= 0).
+    // system 4,400 + user + session + memory leaves < 2,048 gentle headroom (but >= 0).
     const result = planTieredContextBudget({
       contextWindow: 8_192,
       maxOutputTokens: 32_000,
-      baseSystemPrompt: 's'.repeat(12_000), // 3,000 tokens
+      baseSystemPrompt: 's'.repeat(17_600), // 4,400 tokens
       tools: [],
       baseUserPrompt: 'Update button hover state',
-      sessionContext: [brief, resourcePack, editorContract],
+      sessionContext: [resourcePack, editorContract],
       memoryContext: formatMemoryContext({
         userMemory: null,
         workspaceMemory: '# Project Memory\n- Keep warm palette',
@@ -219,12 +214,43 @@ describe('planTieredContextBudget', () => {
       history: [],
     });
 
-    expect(result.degradations.map((d) => d.kind)).toEqual(['drop_session_brief']);
-    expect(result.warnings).toEqual([]); // internal cache drop does not emit UI warning
-    expect(result.userPrompt).not.toContain('design_session_brief');
+    expect(result.degradations).toEqual([]);
+    expect(result.warnings).toEqual([]);
     expect(result.userPrompt).toContain('design_context_pack');
     expect(result.userPrompt).toContain('# Design system editor');
-    // Must not touch memory when headroom is non-negative!
+    expect(result.userPrompt).toContain('Keep warm palette');
+  });
+
+  it('gently drops only the redundant candidate design-system scan at Tier 1 when authoritative DESIGN.md exists', () => {
+    const resourcePack = formatUntrustedContext(
+      'design_context_pack',
+      'The following is host-computed resource state for this design session.',
+      'Resource state:\n- loadedSkills: chart-rendering',
+    );
+    const editorContract = '# Design system editor\nKeep DESIGN.md and App.jsx consistent.';
+
+    const result = planTieredContextBudget({
+      contextWindow: 8_192,
+      maxOutputTokens: 32_000,
+      baseSystemPrompt: 's'.repeat(16_000), // 4,000 tokens
+      tools: [],
+      baseUserPrompt: 'Update button hover state',
+      formattedDesignMd: '---\nversion: alpha\n---\n# Design System\n- Primary: #1d4ed8',
+      designSystem: makeDesignSystem(1_200),
+      sessionContext: [resourcePack, editorContract],
+      memoryContext: formatMemoryContext({
+        userMemory: null,
+        workspaceMemory: '# Project Memory\n- Keep warm palette',
+      }),
+      promptImages: 0,
+      history: [],
+    });
+
+    expect(result.degradations.map((d) => d.kind)).toEqual(['drop_candidate_design_system']);
+    expect(result.warnings).toEqual([]);
+    expect(result.userPrompt).toContain('#1d4ed8');
+    expect(result.userPrompt).toContain('design_context_pack');
+    expect(result.userPrompt).toContain('# Design system editor');
     expect(result.userPrompt).toContain('Keep warm palette');
   });
 

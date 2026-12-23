@@ -17,7 +17,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActiveRunMessages } from './active-messages';
 import { buildDesignContextPack } from './design-context';
-import { formatUntrustedContext } from './lib/context-format';
 import { formatMemoryContext } from './memory';
 import { inspectWorkspaceFiles } from './workspace-inspection';
 
@@ -788,11 +787,6 @@ describe('generateViaAgent()', () => {
       { length: 80 },
       (_, i) => `- 需求条目 ${i + 1}：需要展示实时资金流折线图与明细筛选表格`,
     ).join('\n');
-    const brief = formatUntrustedContext(
-      'design_session_brief',
-      'The following is the durable brief for this design session.',
-      JSON.stringify({ goal: 'Fintech dashboard', notes: 'b'.repeat(4_000) }),
-    );
     const fsFiles = new Map<string, string>([
       ['MEMORY.md', longMemory],
       ['references/prd.md', prdText],
@@ -810,7 +804,6 @@ describe('generateViaAgent()', () => {
       insert: () => ({ path: 'App.jsx' }),
       listDir: () => Array.from(fsFiles.keys()),
     };
-
     const output = await generateViaAgent(
       {
         prompt: '根据附件 PRD 优化首页看板',
@@ -820,7 +813,6 @@ describe('generateViaAgent()', () => {
         baseUrl: 'http://127.0.0.1:1234/v1',
         wire: 'openai-chat',
         contextWindow: 16_384,
-        sessionContext: [brief],
         memoryContext: formatMemoryContext({
           userMemory: `# User Memory\n${'- 偏好简洁\n'.repeat(200)}`,
           workspaceMemory: longMemory,
@@ -851,7 +843,6 @@ describe('generateViaAgent()', () => {
     expect(agentCalls).toHaveLength(1);
     const sentPrompt = String(agentCalls[0]?.prompts[0]?.message ?? '');
     const sentImages = agentCalls[0]?.prompts[0]?.images ?? [];
-    expect(sentPrompt).not.toContain('design_session_brief');
     expect(sentPrompt).toContain('https://example.com/ref');
     expect(sentPrompt).toContain('references/prd.md');
     expect(sentImages).toHaveLength(1);
@@ -2209,24 +2200,22 @@ describe('generateViaAgent()', () => {
     expect(names).not.toContain('verify_html');
   });
 
-  it('hides tweaks and image tools only for explicit high-confidence refusals', async () => {
+  it('exposes configured image and tweaks tools steadily and documents static refusal guidance', async () => {
     scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+    const imageGen = async () => ({
+      path: 'assets/hero.png',
+      dataUrl: 'data:image/png;base64,aW1n',
+      mimeType: 'image/png',
+      model: 'gpt-image-2',
+      provider: 'openai',
+    });
+
     await generateViaAgent(
       {
-        prompt: 'design a landing page',
+        prompt: 'design a landing page without generated images or tweaks',
         history: [],
         model: MODEL,
         apiKey: 'sk-test',
-        runPreferences: {
-          schemaVersion: 1,
-          tweaks: 'no',
-          bitmapAssets: 'no',
-          reusableSystem: 'auto',
-          routing: {
-            tweaks: { provenance: 'explicit', confidence: 'high' },
-            bitmapAssets: { provenance: 'explicit', confidence: 'high' },
-          },
-        },
         runPreview: async () => ({
           ok: true,
           consoleErrors: [],
@@ -2237,93 +2226,67 @@ describe('generateViaAgent()', () => {
       },
       {
         fs: makeStubFs({ 'App.jsx': SAMPLE_HTML }),
-        generateImageAsset: async () => ({
-          path: 'assets/hero.png',
-          dataUrl: 'data:image/png;base64,aW1n',
-          mimeType: 'image/png',
-          model: 'gpt-image-2',
-          provider: 'openai',
-        }),
+        generateImageAsset: imageGen,
       },
     );
 
-    const tools = (agentCalls[0]?.options.initialState?.tools ?? []) as Array<{ name?: string }>;
-    const names = tools.map((tool) => tool.name);
-    expect(names).not.toContain('tweaks');
-    expect(names).not.toContain('generate_image_asset');
+    const configuredNames = (
+      (agentCalls[0]?.options.initialState?.tools ?? []) as Array<{ name?: string }>
+    ).map((tool) => tool.name);
+    expect(configuredNames).toContain('tweaks');
+    expect(configuredNames).toContain('generate_image_asset');
     const sys = agentCalls[0]?.options.initialState?.systemPrompt as string;
     const user = agentCalls[0]?.prompts[0]?.message as string;
-    expect(sys).not.toContain('User-routed preferences');
-    expect(sys).not.toContain('Bitmap asset generation');
-    expect(user).toContain('User-routed preferences');
-    expect(user).toContain('Do not create controls or call `tweaks()` this turn');
-    expect(user).toContain('explicitly declined generated bitmap assets');
-  });
+    expect(sys).toContain(
+      'Honor explicit user declines of EDITMODE tweak controls or generated bitmap assets',
+    );
+    expect(sys).toContain('preserve requested visual direction');
+    expect(sys).toContain('maintain `DESIGN.md` for reusable systems');
+    expect(sys).not.toContain('Respect the turn preferences');
+    expect(user).not.toContain('User-routed preferences');
 
-  it('keeps semantic tools available for inferred low-confidence refusals', async () => {
-    scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+    // When image generation is disabled in Settings, generate_image_asset is not registered.
     await generateViaAgent(
       {
-        prompt: 'design a landing page',
+        prompt: 'design a landing page with photos',
         history: [],
         model: MODEL,
         apiKey: 'sk-test',
-        runPreferences: {
-          schemaVersion: 1,
-          tweaks: 'no',
-          bitmapAssets: 'no',
-          reusableSystem: 'auto',
-          routing: {
-            tweaks: { provenance: 'inferred', confidence: 'low' },
-            bitmapAssets: { provenance: 'inferred', confidence: 'low' },
-          },
-        },
         readWorkspaceFiles: async () => [],
       },
+      { fs: makeStubFs({ 'App.jsx': SAMPLE_HTML }) },
+    );
+    const disabledNames = (
+      (agentCalls[1]?.options.initialState?.tools ?? []) as Array<{ name?: string }>
+    ).map((tool) => tool.name);
+    expect(disabledNames).toContain('tweaks');
+    expect(disabledNames).not.toContain('generate_image_asset');
+  });
+
+  it('tells the agent to inspect existing files in a docs-only workspace instead of calling it empty', async () => {
+    scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+    await generateViaAgent(
       {
-        fs: makeStubFs({ 'App.jsx': SAMPLE_HTML }),
-        generateImageAsset: async () => ({
-          path: 'assets/hero.png',
-          dataUrl: 'data:image/png;base64,aW1n',
-          mimeType: 'image/png',
-          model: 'gpt-image-2',
-          provider: 'openai',
+        prompt: 'Build the campaign page from the local brief',
+        history: [],
+        model: MODEL,
+        apiKey: 'sk-test',
+        currentDesignName: 'Untitled design 1',
+      },
+      {
+        fs: makeStubFs({
+          'product-brief.md': '# Product Brief\nLaunch details.',
+          'DESIGN.md': VALID_DESIGN_MD,
         }),
       },
     );
 
-    const tools = (agentCalls[0]?.options.initialState?.tools ?? []) as Array<{ name?: string }>;
-    const names = tools.map((tool) => tool.name);
-    expect(names).toContain('tweaks');
-    expect(names).toContain('generate_image_asset');
-    const sys = agentCalls[0]?.options.initialState?.systemPrompt as string;
     const user = agentCalls[0]?.prompts[0]?.message as string;
-    expect(sys).not.toContain('User-routed preferences');
-    expect(user).toContain('User-routed preferences');
-    expect(user).not.toContain('The user explicitly declined');
-    expect(user).toContain('this is a soft preference, not a prohibition');
-    expect(user).not.toContain('Do not create controls');
-    expect(user).not.toContain('Do not call `tweaks()`');
-  });
-
-  it('keeps selective tweaks guidance in auto mode inside user turn preferences', async () => {
-    scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
-    await generateViaAgent({
-      prompt: 'design a landing page',
-      history: [],
-      model: MODEL,
-      apiKey: 'sk-test',
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
-    });
-    const sys = agentCalls[0]?.options.initialState?.systemPrompt as string;
-    const user = agentCalls[0]?.prompts[0]?.message as string;
-    expect(sys).not.toContain('User-routed preferences');
-    expect(user).toContain('Use tweak controls only when they materially improve iteration');
+    expect(user).toContain(
+      'No visual entry file was found, but available workspace/reference files are already present',
+    );
+    expect(user).toContain('Inspect available files before requesting uploads');
+    expect(user).not.toContain('This is an empty auto-named workspace.');
   });
 
   it('injects apply-comment supporting context only once through the agent boundary', async () => {
@@ -2496,7 +2459,7 @@ Use a deep indigo welcome-email system.`,
     expect(user).toContain('project: Studio Loop Welcome Email');
   });
 
-  it('keeps systemPrompt and ordered desktop tool schemas byte-identical across turns when DESIGN.md, title, and soft routed preferences change', async () => {
+  it('keeps systemPrompt and ordered desktop tool schemas byte-identical across turns when DESIGN.md, title, memory, and refusal wording change', async () => {
     scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
     const sharedProject = {
       agentsMd: 'Always keep spacing tight.',
@@ -2536,15 +2499,10 @@ Use a deep indigo welcome-email system.`,
           ...sharedProject,
           designMd: VALID_DESIGN_MD,
         },
-        runPreferences: {
-          schemaVersion: 1,
-          tweaks: 'auto',
-          bitmapAssets: 'auto',
-          reusableSystem: 'auto',
-          routing: {
-            tweaks: { provenance: 'default', confidence: 'low', reason: 'First turn default' },
-          },
-        },
+        memoryContext: formatMemoryContext({
+          userMemory: null,
+          workspaceMemory: '# Project Memory\n- Initial billing layout',
+        }),
       },
       sharedDeps,
     );
@@ -2552,7 +2510,8 @@ Use a deep indigo welcome-email system.`,
     const updatedDesignMd = VALID_DESIGN_MD.replace('#111111', '#1d4ed8');
     await generateViaAgent(
       {
-        prompt: 'Add invoice filters and update the accent color',
+        prompt:
+          'Add invoice filters, update the accent color, and do not generate bitmap images or tweaks',
         history: [
           { role: 'user', content: 'Design a billing screen' },
           { role: 'assistant', content: 'Created billing screen.' },
@@ -2565,25 +2524,10 @@ Use a deep indigo welcome-email system.`,
           ...sharedProject,
           designMd: updatedDesignMd,
         },
-        runPreferences: {
-          schemaVersion: 1,
-          tweaks: 'yes',
-          bitmapAssets: 'no',
-          reusableSystem: 'yes',
-          visualDirection: 'professional',
-          routing: {
-            tweaks: {
-              provenance: 'inferred',
-              confidence: 'medium',
-              reason: 'Second turn inferred differently',
-            },
-            bitmapAssets: {
-              provenance: 'inferred',
-              confidence: 'low',
-              reason: 'Dashboard has no hero photos',
-            },
-          },
-        },
+        memoryContext: formatMemoryContext({
+          userMemory: null,
+          workspaceMemory: '# Project Memory\n- User declined generated images on turn 2',
+        }),
       },
       sharedDeps,
     );
@@ -2600,21 +2544,13 @@ Use a deep indigo welcome-email system.`,
     expect(sys2).toBe(sys1);
     expect(serializeTools(1)).toEqual(serializeTools(0));
     expect(user2).toContain('#1d4ed8');
-    expect(user2).toContain('User-routed preferences');
-    expect(user2).not.toContain('Second turn inferred differently');
+    expect(user2).toContain('User declined generated images on turn 2');
+    expect(user2).not.toContain('User-routed preferences');
     expect(user2.match(/type="project_design_system"/g) ?? []).toHaveLength(1);
-    expect(user2.match(/# User-routed preferences/g) ?? []).toHaveLength(1);
   });
 
-  it('avoids duplicate workspace status and run preference sections when combining Design Context Pack with agent turn context', async () => {
+  it('avoids duplicate workspace status when combining Design Context Pack with agent turn context', async () => {
     scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
-    const runPreferences = {
-      schemaVersion: 1 as const,
-      tweaks: 'yes' as const,
-      bitmapAssets: 'auto' as const,
-      reusableSystem: 'yes' as const,
-      visualDirection: 'editorial' as const,
-    };
     const pack = buildDesignContextPack({
       chatRows: [],
       resourceState: {
@@ -2625,14 +2561,6 @@ Use a deep indigo welcome-email system.`,
         lastDone: null,
         mutationSeq: 0,
       },
-      workspaceState: {
-        sourcePath: 'App.jsx',
-        hasSource: true,
-        hasDesignMd: true,
-        hasAgentsMd: true,
-        hasSettingsJson: true,
-      },
-      runPreferences,
     });
     await generateViaAgent(
       {
@@ -2641,7 +2569,6 @@ Use a deep indigo welcome-email system.`,
         model: MODEL,
         apiKey: 'sk-test',
         sessionContext: pack.contextSections,
-        runPreferences,
         projectContext: {
           agentsMd: 'Use compact tables.',
           designMd: VALID_DESIGN_MD,
@@ -2655,7 +2582,7 @@ Use a deep indigo welcome-email system.`,
     const user = agentCalls[0]?.prompts[0]?.message as string;
     expect(sys).not.toContain('# User-routed preferences');
     expect(sys).not.toContain('type="project_design_system"');
-    expect(user.match(/# User-routed preferences/g) ?? []).toHaveLength(1);
+    expect(user).not.toContain('# User-routed preferences');
     expect(user.match(/type="project_design_system"/g) ?? []).toHaveLength(1);
     expect(user).toContain('Resource state:');
     expect(user).not.toContain('Workspace status:');
