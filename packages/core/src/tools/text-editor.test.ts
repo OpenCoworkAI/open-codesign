@@ -357,4 +357,65 @@ describe('str_replace_based_edit_tool', () => {
       'View App.jsx before editing it in this run',
     );
   });
+
+  it('re-enables a fresh full-file view when the shared viewCountByPath entry is evicted', async () => {
+    const viewCountByPath = new Map<string, number>();
+    const fullSource = Array.from({ length: 40 }, (_, i) => `const line${i} = ${i};`).join('\n');
+    const tool = makeTextEditorTool(makeFs(fullSource), { viewCountByPath });
+
+    const first = await tool.execute('v1', { command: 'view', path: 'App.jsx' });
+    expect(first.content[0]?.type === 'text' ? first.content[0].text : '').toBe(fullSource);
+
+    const repeat = await tool.execute('v2', { command: 'view', path: 'App.jsx' });
+    expect(repeat.content[0]?.type === 'text' ? repeat.content[0].text : '').toContain(
+      'already viewed 1 time(s)',
+    );
+    expect(repeat.details).toMatchObject({
+      command: 'view',
+      path: 'App.jsx',
+      result: { summarized: true },
+    });
+
+    // Simulate context-prune evicting the prior full view.
+    viewCountByPath.delete('App.jsx');
+
+    const reloaded = await tool.execute('v3', { command: 'view', path: 'App.jsx' });
+    expect(reloaded.content[0]?.type === 'text' ? reloaded.content[0].text : '').toBe(fullSource);
+
+    // Consecutive repeat after reload is still summarized while the reloaded copy is live.
+    const repeatAgain = await tool.execute('v4', { command: 'view', path: 'App.jsx' });
+    expect(repeatAgain.content[0]?.type === 'text' ? repeatAgain.content[0].text : '').toContain(
+      'already viewed 1 time(s)',
+    );
+  });
+
+  it('omits raw base64 image data URLs when viewing binary image files via text-editor', async () => {
+    const dataUrl = `data:image/png;base64,${'A'.repeat(2000)}`;
+    const fs = makeFs('one', { 'source.png': dataUrl, 'assets/hero.png': dataUrl });
+    const tool = makeTextEditorTool(fs);
+
+    const fullView = await tool.execute('img-1', { command: 'view', path: 'source.png' });
+    const fullText = fullView.content[0]?.type === 'text' ? fullView.content[0].text : '';
+    expect(fullText).toContain('source.png is a binary image (image/png');
+    expect(fullText).toContain('omitted from text view');
+    expect(fullText).not.toContain('AAAA');
+    expect(fullView.details).toMatchObject({
+      command: 'view',
+      path: 'source.png',
+      result: { binaryImage: true, mimeType: 'image/png' },
+    });
+
+    // Even view_range cannot leak raw base64 bytes into context.
+    const rangeView = await tool.execute('img-2', {
+      command: 'view',
+      path: 'assets/hero.png',
+      view_range: [1, 1],
+    });
+    const rangeText = rangeView.content[0]?.type === 'text' ? rangeView.content[0].text : '';
+    expect(rangeText).toContain('assets/hero.png is a binary image');
+    expect(rangeText).not.toContain('AAAA');
+
+    // Underlying virtual fs retains the raw data URL for internal tools like visual parity.
+    expect(fs.view('source.png')?.content).toBe(dataUrl);
+  });
 });

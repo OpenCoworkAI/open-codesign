@@ -104,6 +104,8 @@ export interface ContextPruneOptions {
   availableBudgetBytes?: number | undefined;
   /** Called when a loaded `skill` toolResult has no remaining uncompacted copy in context, allowing future reload. */
   onSkillEvicted?: ((skillName: string) => void) | undefined;
+  /** Called when a full-file `str_replace_based_edit_tool` `view` result has no remaining uncompacted copy in context, re-enabling a fresh full view. */
+  onFileViewEvicted?: ((filePath: string) => void) | undefined;
 }
 
 export interface ResolvedPruneThresholds {
@@ -435,6 +437,27 @@ function loadedSkillNameOf(m: AgentMessage | undefined): string | null {
   return name;
 }
 
+function viewedFullFilePathOf(m: AgentMessage | undefined): string | null {
+  if (m === undefined || m.role !== 'toolResult') return null;
+  const rec = m as unknown as { toolName?: unknown; details?: unknown };
+  if (rec.toolName !== 'str_replace_based_edit_tool') return null;
+  const details = rec.details;
+  if (details === null || typeof details !== 'object') return null;
+  const detailsRec = details as Record<string, unknown>;
+  if (detailsRec['command'] !== 'view') return null;
+  const filePath = detailsRec['path'];
+  if (typeof filePath !== 'string' || filePath.length === 0) return null;
+  const result = detailsRec['result'];
+  if (result === null || typeof result !== 'object') return null;
+  const resultRec = result as Record<string, unknown>;
+  if (typeof resultRec['numLines'] !== 'number') return null;
+  if (resultRec['viewRange'] !== undefined) return null;
+  if (resultRec['summarized'] === true) return null;
+  if (resultRec['entries'] !== undefined) return null;
+  if (resultRec['binaryImage'] === true) return null;
+  return filePath;
+}
+
 function stripLeadingFrontmatter(text: string): string {
   const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n*/.exec(text);
   return match ? text.slice(match[0].length) : text;
@@ -488,6 +511,7 @@ function compactToolResult(
   };
   if (!Array.isArray(original.content)) return m;
   const skillName = loadedSkillNameOf(m);
+  const viewedFilePath = skillName === null ? viewedFullFilePathOf(m) : null;
   let changed = false;
   const nextContent = original.content.map((rawBlock) => {
     if (rawBlock === null || typeof rawBlock !== 'object') return rawBlock;
@@ -501,7 +525,9 @@ function compactToolResult(
       const nextText =
         skillName !== null
           ? `[skill "${skillName}" dropped (${text.length}B) — call skill("${skillName}") again if needed]`
-          : stubText(text, 'tool result dropped — use view() for current state');
+          : viewedFilePath !== null
+            ? `[file "${viewedFilePath}" view dropped (${text.length}B) — call view("${viewedFilePath}") or view("${viewedFilePath}", view_range: [start, end]) if needed]`
+            : stubText(text, 'tool result dropped — use view() for current state');
       recordCompaction(stats, 'tool_result_text', origEquiv, estimateEquivBytes(nextText));
       return { ...block, text: nextText };
     }
@@ -960,6 +986,27 @@ export function buildTransformContext(
       for (const skillName of compactedSkills) {
         if (!liveSkills.has(skillName)) {
           options.onSkillEvicted(skillName);
+        }
+      }
+    }
+
+    // Notify caller when a full-file `view()` has no remaining uncompacted copy
+    // in `currentView`, so `text-editor` re-enables a fresh full-file read.
+    if (options?.onFileViewEvicted) {
+      const liveFullViews = new Set<string>();
+      const compactedFullViews = new Set<string>();
+      for (let i = 0; i < messages.length; i += 1) {
+        const filePath = viewedFullFilePathOf(messages[i]);
+        if (filePath === null) continue;
+        if (currentView[i] === messages[i]) {
+          liveFullViews.add(filePath);
+        } else {
+          compactedFullViews.add(filePath);
+        }
+      }
+      for (const filePath of compactedFullViews) {
+        if (!liveFullViews.has(filePath)) {
+          options.onFileViewEvicted(filePath);
         }
       }
     }

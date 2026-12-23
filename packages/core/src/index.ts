@@ -186,6 +186,7 @@ export { makeSetTitleTool, normalizeTitle, type SetTitleDetails } from './tools/
 export { makeSetTodosTool, type SetTodosDetails } from './tools/set-todos.js';
 export { makeSkillTool, type SkillDetails } from './tools/skill.js';
 export {
+  type MakeTextEditorToolOptions,
   makeTextEditorTool,
   type TextEditorDetails,
   type TextEditorFsCallbacks,

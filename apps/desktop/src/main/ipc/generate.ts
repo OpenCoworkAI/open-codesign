@@ -6,7 +6,6 @@ import {
   buildApplyCommentUserPrompt,
   buildDesignContextPack,
   type CoreLogger,
-  composeSystemPrompt,
   type GenerateImageAssetRequest,
   type GenerateImageAssetResult,
   generateTitle,
@@ -128,11 +127,109 @@ function resolveTlsBypassFor(cfg: Config, providerId: string): boolean {
   return entry !== undefined && entry.builtin !== true && entry.tlsRejectUnauthorized === true;
 }
 
+export const APPLY_COMMENT_HISTORY_BUDGET_CHARS = 6_000;
+export const WORKSPACE_MEMORY_UPDATE_TURN_INTERVAL = 3;
+
 export function shouldRunUserMemoryCandidateCapture(prefs: {
   memoryEnabled: boolean;
   userMemoryAutoUpdate: boolean;
 }): boolean {
   return prefs.memoryEnabled === true && prefs.userMemoryAutoUpdate === true;
+}
+
+export interface TurnMemorySignals {
+  designMdChanged: boolean;
+  hasAskClarificationInTurn: boolean;
+}
+
+export function inspectTurnMemorySignals(
+  messages: ReadonlyArray<{ role: string; toolName?: unknown; details?: unknown }>,
+): TurnMemorySignals {
+  let designMdChanged = false;
+  let hasAskClarificationInTurn = false;
+  for (const message of messages) {
+    if (message.role !== 'toolResult') continue;
+    const details =
+      typeof message.details === 'object' && message.details !== null
+        ? (message.details as Record<string, unknown>)
+        : null;
+    if (details === null) continue;
+    if (message.toolName === 'ask' && details['status'] === 'answered') {
+      hasAskClarificationInTurn = true;
+      continue;
+    }
+    if (message.toolName !== 'str_replace_based_edit_tool') continue;
+    const command = details['command'];
+    if (command !== 'create' && command !== 'str_replace' && command !== 'insert') continue;
+    const rawPath = details['path'];
+    if (typeof rawPath !== 'string') continue;
+    const normalized = rawPath.replace(/\\/g, '/').toLowerCase();
+    if (normalized !== 'design.md' && !normalized.endsWith('/design.md')) continue;
+    const result =
+      typeof details['result'] === 'object' && details['result'] !== null
+        ? (details['result'] as Record<string, unknown>)
+        : null;
+    if (
+      result?.['failed'] === true ||
+      result?.['blocked'] === true ||
+      result?.['requiresView'] === true
+    ) {
+      continue;
+    }
+    designMdChanged = true;
+  }
+  return { designMdChanged, hasAskClarificationInTurn };
+}
+
+export interface ShouldUpdateWorkspaceMemoryInput {
+  hasExistingWorkspaceMemory: boolean;
+  aggressivePruneDetected: boolean;
+  designMdChanged: boolean;
+  hasAskClarificationInTurn: boolean;
+  turnsSinceLastUpdate: number;
+  interval?: number | undefined;
+}
+
+export interface WorkspaceMemoryUpdateDecision {
+  shouldUpdate: boolean;
+  reason:
+    | 'initial_create'
+    | 'aggressive_prune'
+    | 'design_md_changed'
+    | 'ask_clarification'
+    | 'turn_interval'
+    | 'throttled';
+}
+
+export function shouldUpdateWorkspaceMemory(
+  input: ShouldUpdateWorkspaceMemoryInput,
+): WorkspaceMemoryUpdateDecision {
+  const interval = Math.max(1, input.interval ?? WORKSPACE_MEMORY_UPDATE_TURN_INTERVAL);
+  if (!input.hasExistingWorkspaceMemory) {
+    return { shouldUpdate: true, reason: 'initial_create' };
+  }
+  if (input.aggressivePruneDetected) {
+    return { shouldUpdate: true, reason: 'aggressive_prune' };
+  }
+  if (input.designMdChanged) {
+    return { shouldUpdate: true, reason: 'design_md_changed' };
+  }
+  if (input.hasAskClarificationInTurn) {
+    return { shouldUpdate: true, reason: 'ask_clarification' };
+  }
+  if (input.turnsSinceLastUpdate >= interval) {
+    return { shouldUpdate: true, reason: 'turn_interval' };
+  }
+  return { shouldUpdate: false, reason: 'throttled' };
+}
+
+function workspaceMemoryCounterKey(workspaceRoot: string): string {
+  const resolved = path_module.resolve(workspaceRoot);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isAutoDesignTitle(name: string | undefined): boolean {
+  return name === 'Untitled design' || /^Untitled design \d+$/.test(name ?? '');
 }
 
 function chatRowText(row: ReturnType<typeof listSessionChatMessages>[number]): string {
@@ -1171,6 +1268,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
   const inFlight = new Map<string, AbortController>();
   const inFlightByDesign = new Map<string, { generationId: string; startedAt: number }>();
   const inFlightByWorkspace = new Map<string, { generationId: string; startedAt: number }>();
+  const workspaceMemoryTurnsSinceUpdate = new Map<string, number>();
   const unregisterDesignSystemBusyCheck = registerDesignSystemLibraryBusyCheck((id) =>
     inFlightByDesign.has(id),
   );
@@ -1482,86 +1580,124 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                     reason: 'empty_conversation',
                   });
                 } else {
-                  const startedAt = Date.now();
-                  workspaceMemoryUpdate = withTlsBypass(tlsBypass, () =>
-                    triggerWorkspaceMemoryUpdate({
-                      workspacePath: memoryWorkspaceRoot,
-                      workspaceName: workspaceNameFromPath(memoryWorkspaceRoot),
+                  const memoryKey = workspaceMemoryCounterKey(memoryWorkspaceRoot);
+                  const turnsSinceLastUpdate =
+                    (workspaceMemoryTurnsSinceUpdate.get(memoryKey) ?? 0) + 1;
+                  const signals = inspectTurnMemorySignals(
+                    messagesForMemory as ReadonlyArray<{
+                      role: string;
+                      toolName?: unknown;
+                      details?: unknown;
+                    }>,
+                  );
+                  const memoryDecision = shouldUpdateWorkspaceMemory({
+                    hasExistingWorkspaceMemory: memoryContext?.workspaceMemory != null,
+                    aggressivePruneDetected,
+                    designMdChanged: signals.designMdChanged,
+                    hasAskClarificationInTurn: signals.hasAskClarificationInTurn,
+                    turnsSinceLastUpdate,
+                  });
+                  if (!memoryDecision.shouldUpdate) {
+                    workspaceMemoryTurnsSinceUpdate.set(memoryKey, turnsSinceLastUpdate);
+                    logIpc.info('workspace-memory.update.skip', {
+                      generationId: id,
                       designId,
-                      designName,
-                      conversationMessages: messagesForMemory,
-                      serializedConversation,
-                      userMemory: memoryContext?.userMemory?.content ?? null,
-                      designMdSummary: designMdSummaryForMemory(promptContext.projectContext),
-                      model: active.model,
-                      apiKey,
-                      ...(baseUrl !== undefined ? { baseUrl } : {}),
-                      wire: active.wire,
-                      ...(active.httpHeaders !== undefined
-                        ? { httpHeaders: active.httpHeaders }
-                        : {}),
-                      ...(active.reasoningLevel !== undefined
-                        ? { reasoningLevel: active.reasoningLevel }
-                        : {}),
-                      ...(active.thinkingLevelMap !== undefined
-                        ? { thinkingLevelMap: active.thinkingLevelMap }
-                        : {}),
-                      ...(allowKeyless ? { allowKeyless: true } : {}),
-                    }),
-                  )
-                    .then((outcome) => {
-                      if (outcome.status === 'created' || outcome.status === 'updated') {
-                        const command = outcome.status === 'created' ? 'create' : 'update';
+                      reason: memoryDecision.reason,
+                      turnsSinceLastUpdate,
+                      interval: WORKSPACE_MEMORY_UPDATE_TURN_INTERVAL,
+                    });
+                  } else {
+                    const startedAt = Date.now();
+                    logIpc.info('workspace-memory.update.trigger', {
+                      generationId: id,
+                      designId,
+                      reason: memoryDecision.reason,
+                      turnsSinceLastUpdate,
+                    });
+                    workspaceMemoryUpdate = withTlsBypass(tlsBypass, () =>
+                      triggerWorkspaceMemoryUpdate({
+                        workspacePath: memoryWorkspaceRoot,
+                        workspaceName: workspaceNameFromPath(memoryWorkspaceRoot),
+                        designId,
+                        designName,
+                        conversationMessages: messagesForMemory,
+                        serializedConversation,
+                        userMemory: memoryContext?.userMemory?.content ?? null,
+                        designMdSummary: designMdSummaryForMemory(promptContext.projectContext),
+                        model: active.model,
+                        apiKey,
+                        ...(baseUrl !== undefined ? { baseUrl } : {}),
+                        wire: active.wire,
+                        ...(active.httpHeaders !== undefined
+                          ? { httpHeaders: active.httpHeaders }
+                          : {}),
+                        ...(active.reasoningLevel !== undefined
+                          ? { reasoningLevel: active.reasoningLevel }
+                          : {}),
+                        ...(active.thinkingLevelMap !== undefined
+                          ? { thinkingLevelMap: active.thinkingLevelMap }
+                          : {}),
+                        ...(allowKeyless ? { allowKeyless: true } : {}),
+                      }),
+                    )
+                      .then((outcome) => {
+                        if (outcome.status === 'created' || outcome.status === 'updated') {
+                          workspaceMemoryTurnsSinceUpdate.set(memoryKey, 0);
+                          const command = outcome.status === 'created' ? 'create' : 'update';
+                          sendHostActivity({
+                            designId,
+                            generationId: id,
+                            toolName: 'workspace_memory',
+                            command,
+                            args: { path: 'MEMORY.md' },
+                            status: 'done',
+                            durationMs: Date.now() - startedAt,
+                            verbGroup: 'Memory',
+                            result: {
+                              content: [
+                                {
+                                  type: 'text',
+                                  text: `${command === 'create' ? 'Created' : 'Updated'} workspace memory at MEMORY.md.`,
+                                },
+                              ],
+                              details: {
+                                path: 'MEMORY.md',
+                                bytes: outcome.memory.content.length,
+                                source: outcome.memory.source,
+                                status: outcome.status,
+                              },
+                            },
+                          });
+                        } else {
+                          workspaceMemoryTurnsSinceUpdate.set(memoryKey, turnsSinceLastUpdate);
+                        }
+                        return outcome;
+                      })
+                      .catch((err) => {
+                        workspaceMemoryTurnsSinceUpdate.set(memoryKey, turnsSinceLastUpdate);
+                        const message = err instanceof Error ? err.message : String(err);
                         sendHostActivity({
                           designId,
                           generationId: id,
                           toolName: 'workspace_memory',
-                          command,
+                          command: 'update',
                           args: { path: 'MEMORY.md' },
-                          status: 'done',
+                          status: 'error',
                           durationMs: Date.now() - startedAt,
                           verbGroup: 'Memory',
+                          message,
                           result: {
-                            content: [
-                              {
-                                type: 'text',
-                                text: `${command === 'create' ? 'Created' : 'Updated'} workspace memory at MEMORY.md.`,
-                              },
-                            ],
-                            details: {
-                              path: 'MEMORY.md',
-                              bytes: outcome.memory.content.length,
-                              source: outcome.memory.source,
-                              status: outcome.status,
-                            },
+                            content: [{ type: 'text', text: message }],
+                            details: { path: 'MEMORY.md', status: 'error' },
                           },
                         });
-                      }
-                      return outcome;
-                    })
-                    .catch((err) => {
-                      const message = err instanceof Error ? err.message : String(err);
-                      sendHostActivity({
-                        designId,
-                        generationId: id,
-                        toolName: 'workspace_memory',
-                        command: 'update',
-                        args: { path: 'MEMORY.md' },
-                        status: 'error',
-                        durationMs: Date.now() - startedAt,
-                        verbGroup: 'Memory',
-                        message,
-                        result: {
-                          content: [{ type: 'text', text: message }],
-                          details: { path: 'MEMORY.md', status: 'error' },
-                        },
+                        logIpc.warn('workspace-memory.update.fail', {
+                          generationId: id,
+                          message,
+                        });
+                        return null;
                       });
-                      logIpc.warn('workspace-memory.update.fail', {
-                        generationId: id,
-                        message,
-                      });
-                      return null;
-                    });
+                  }
                 }
               }
 
@@ -1684,9 +1820,9 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
           const baseUrl = canonicalInvokeBaseUrl(active.baseUrl, active.wire);
           const tlsBypass = resolveTlsBypassFor(cfg, active.model.provider);
 
-          const { workspaceRoot, promptContext } = await withStableWorkspacePath(
-            payload.designId,
-            async () => {
+          const prefs = await readPreferences();
+          const { workspaceRoot, promptContext, memoryContext, memoryLoadWarning } =
+            await withStableWorkspacePath(payload.designId, async () => {
               const { workspaceRoot } = requireWorkspaceRootForDesign(payload.designId);
               const promptContext = await preparePromptContext({
                 attachments: payload.attachments,
@@ -1694,9 +1830,21 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                 designSystem: cfg.designSystem ?? null,
                 workspaceRoot,
               });
-              return { workspaceRoot, promptContext };
-            },
-          );
+              let memoryContext: Awaited<ReturnType<typeof loadMemoryContext>> | undefined;
+              let memoryLoadWarning: string | undefined;
+              if (prefs.memoryEnabled) {
+                try {
+                  memoryContext = await loadMemoryContext(workspaceRoot);
+                } catch (err) {
+                  memoryLoadWarning = `Project memory unavailable: ${err instanceof Error ? err.message : String(err)}`;
+                  logIpc.warn('memory.load.fail', {
+                    generationId: id,
+                    message: err instanceof Error ? err.message : String(err),
+                  });
+                }
+              }
+              return { workspaceRoot, promptContext, memoryContext, memoryLoadWarning };
+            });
 
           logIpc.info('applyComment', {
             generationId: id,
@@ -1713,10 +1861,30 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             baseUrl: baseUrl ?? '<default>',
           });
 
-          const systemPrompt = composeSystemPrompt({ mode: 'revise' });
           const userPrompt = buildApplyCommentUserPrompt({
             comment: payload.comment,
             selection: payload.selection,
+          });
+          const chatRows = chatRowsForDesign(payload.designId);
+          const resourceState = deriveResourceStateFromChatRows(chatRows);
+          const contextPack = buildDesignContextPack({
+            chatRows,
+            resourceState,
+            historyBudgetChars: APPLY_COMMENT_HISTORY_BUDGET_CHARS,
+            modelContextWindow: resolveContextWindow(active.model, baseUrl, active.contextWindow),
+          });
+          const rawDesignName =
+            db !== null ? (getDesign(db, payload.designId)?.name ?? undefined) : undefined;
+          // Omit auto-placeholder names so a targeted comment edit never emits a
+          // spurious preflight `set_title` from the revise prompt text.
+          const currentDesignName =
+            rawDesignName !== undefined && !isAutoDesignTitle(rawDesignName)
+              ? rawDesignName
+              : undefined;
+          logIpc.info('applyComment.context', {
+            generationId: id,
+            ...contextPack.trace,
+            hasMemory: memoryContext !== undefined,
           });
 
           const t0 = Date.now();
@@ -1734,11 +1902,15 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
               runGenerate(
                 {
                   prompt: userPrompt,
-                  systemPrompt,
-                  sessionContext: designSystemEditingContext(
-                    db ? getDesign(db, payload.designId)?.designSystemId : undefined,
-                  ),
-                  history: [],
+                  sessionContext: [
+                    ...contextPack.contextSections,
+                    ...designSystemEditingContext(
+                      db ? getDesign(db, payload.designId)?.designSystemId : undefined,
+                    ),
+                  ],
+                  history: contextPack.history,
+                  ...(memoryContext !== undefined ? { memoryContext: memoryContext.sections } : {}),
+                  ...(currentDesignName !== undefined ? { currentDesignName } : {}),
                   model: active.model,
                   apiKey,
                   ...(isCodex
@@ -1748,9 +1920,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                   referenceUrl: promptContext.referenceUrl,
                   designSystem: promptContext.designSystem ?? null,
                   projectContext: promptContext.projectContext,
-                  initialResourceState: deriveResourceStateFromChatRows(
-                    chatRowsForDesign(payload.designId),
-                  ),
+                  initialResourceState: resourceState,
                   ...(baseUrl !== undefined ? { baseUrl } : {}),
                   wire: active.wire,
                   ...(active.httpHeaders !== undefined ? { httpHeaders: active.httpHeaders } : {}),
@@ -1781,6 +1951,12 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
               artifacts: result.artifacts.length,
               cost: result.costUsd,
             });
+            if (memoryLoadWarning !== undefined) {
+              return {
+                ...result,
+                warnings: [...(result.warnings ?? []), memoryLoadWarning],
+              };
+            }
             return result;
           } catch (err) {
             const failure = normalizeGenerationFailure({
