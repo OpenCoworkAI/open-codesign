@@ -57,11 +57,11 @@ describe.skipIf(!chromeAvailable)('built-in design systems in the real preview r
     expect(report.consoleErrors.filter((e) => e.level === 'error')).toEqual([]);
     expect(report.assetErrors).toEqual([]);
     expect(report.steps?.every((step) => step.ok)).toBe(true);
-    expect(report.screenshot).toContain('data:image/png;base64,');
+    expect(report.screenshot).toContain('data:image/jpeg;base64,');
     const evidence = path.join(root, 'evidence');
     await mkdir(evidence, { recursive: true });
     await writeFile(
-      path.join(evidence, `${slug}.png`),
+      path.join(evidence, `${slug}.jpg`),
       Buffer.from((report.screenshot ?? '').split(',')[1] ?? '', 'base64'),
     );
     expect(await readFile(path.join(workspace, 'App.jsx'), 'utf8')).toBe(detail.previewSource);
