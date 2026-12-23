@@ -4,10 +4,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildTransformContext,
   DEFAULT_HARD_CAP_BYTES,
+  DEFAULT_RECLAIMABLE_TRIGGER_BYTES,
   DEFAULT_SOFT_HIGH_WATER_BYTES,
   estimateContextBytes,
+  LARGE_WINDOW_HARD_CAP_BYTES,
+  LARGE_WINDOW_SOFT_HIGH_WATER_BYTES,
   resolvePruneThresholds,
   resolveSoftHighWaterBytes,
+  XL_WINDOW_HARD_CAP_BYTES,
+  XL_WINDOW_RECLAIMABLE_TRIGGER_BYTES,
+  XL_WINDOW_SOFT_HIGH_WATER_BYTES,
 } from './context-prune.js';
 import type { CoreLogger } from './logger.js';
 import { makeSkillTool } from './tools/skill.js';
@@ -535,16 +541,36 @@ describe('buildTransformContext — cache-friendly segmented compaction', () => 
     expect(out[1]).not.toHaveProperty('nativeSearch');
   });
 
-  it('derives both soft and hard thresholds from remaining conversation budget for small models', () => {
+  it('derives tiered soft, reclaimable, and hard thresholds across small, 200K, and 1M windows', () => {
+    // No window provided: preserves legacy 120KB soft / 200KB hard defaults.
+    const fallback = resolvePruneThresholds();
+    expect(fallback.hardCapBytes).toBe(DEFAULT_HARD_CAP_BYTES);
+    expect(fallback.softHighWaterBytes).toBe(DEFAULT_SOFT_HIGH_WATER_BYTES);
+    expect(fallback.reclaimableTriggerBytes).toBe(DEFAULT_RECLAIMABLE_TRIGGER_BYTES);
+
     // 8192 window with 2048 output reserve and ~2000 system/tool tokens -> ~16,576B remaining.
     const small = resolvePruneThresholds({ availableBudgetBytes: 16_576 });
     expect(small.hardCapBytes).toBeLessThan(16_576);
     expect(small.softHighWaterBytes).toBeLessThan(small.hardCapBytes);
 
-    // Large 200K model keeps default 120KB soft / 200KB hard thresholds.
-    const large = resolvePruneThresholds({ availableBudgetBytes: 600_000 });
-    expect(large.hardCapBytes).toBe(DEFAULT_HARD_CAP_BYTES);
-    expect(large.softHighWaterBytes).toBe(DEFAULT_SOFT_HIGH_WATER_BYTES);
+    // 200K window scales up to 40K soft (160KB) / 80K hard (320KB) while keeping reclaimable tight (12K).
+    const large = resolvePruneThresholds({
+      contextWindowTokens: 200_000,
+      availableBudgetBytes: 600_000,
+    });
+    expect(large.hardCapBytes).toBe(LARGE_WINDOW_HARD_CAP_BYTES);
+    expect(large.softHighWaterBytes).toBe(LARGE_WINDOW_SOFT_HIGH_WATER_BYTES);
+    expect(large.reclaimableTriggerBytes).toBe(DEFAULT_RECLAIMABLE_TRIGGER_BYTES);
+
+    // 1M window scales up to 60K soft (240KB) / 16K reclaimable (64KB) / 120K hard (480KB),
+    // staying below the 200K long-context pricing cliff & context-rot zone.
+    const xl = resolvePruneThresholds({
+      contextWindowTokens: 1_000_000,
+      availableBudgetBytes: 3_600_000,
+    });
+    expect(xl.hardCapBytes).toBe(XL_WINDOW_HARD_CAP_BYTES);
+    expect(xl.softHighWaterBytes).toBe(XL_WINDOW_SOFT_HIGH_WATER_BYTES);
+    expect(xl.reclaimableTriggerBytes).toBe(XL_WINDOW_RECLAIMABLE_TRIGGER_BYTES);
   });
 
   it('resets boundaries safely if message history is replaced', async () => {
@@ -606,16 +632,67 @@ describe('buildTransformContext — cache-friendly segmented compaction', () => 
     expect(turn1.length).toBe(7);
   });
 
-  it('scales softHighWaterBytes safely for small context windows while capping at default for large windows', () => {
+  it('scales softHighWaterBytes safely across small, 200K, and 1M context windows', () => {
     expect(resolveSoftHighWaterBytes()).toBe(DEFAULT_SOFT_HIGH_WATER_BYTES);
     expect(resolveSoftHighWaterBytes({ contextWindowTokens: 200_000 })).toBe(
-      DEFAULT_SOFT_HIGH_WATER_BYTES,
+      LARGE_WINDOW_SOFT_HIGH_WATER_BYTES,
+    );
+    expect(resolveSoftHighWaterBytes({ contextWindowTokens: 1_000_000 })).toBe(
+      XL_WINDOW_SOFT_HIGH_WATER_BYTES,
     );
     expect(resolveSoftHighWaterBytes({ contextWindowTokens: 32_768 })).toBeLessThan(
       DEFAULT_SOFT_HIGH_WATER_BYTES,
     );
     expect(resolveSoftHighWaterBytes({ contextWindowTokens: 8_192 })).toBeLessThan(16_000);
     expect(resolveSoftHighWaterBytes({ softHighWaterBytes: 80_000 })).toBe(80_000);
+  });
+
+  it('measures CJK assistant prose and tool results in equiv-bytes so Chinese dumps compact on time', async () => {
+    const log = mockLogger();
+    const transform = buildTransformContext(log, undefined, {
+      softHighWaterBytes: 40_000,
+      reclaimableTriggerBytes: 12_000,
+    });
+
+    // 2,000 Chinese chars = 12,000 equiv-bytes (> 8,192 TEXT_BLOCK_LIMIT) -> compacted immediately.
+    const zhProse = '设'.repeat(2_000);
+    const out1 = await transform([userMsg('开始设计'), assistantText(zhProse)]);
+    const lastText = (out1[1] as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+    expect(lastText).toContain('[prior assistant output dropped');
+
+    // 3,000 Chinese chars in an aged tool result = 18,000 equiv-bytes (>= 12,000 reclaimable trigger).
+    const messages: AgentMessage[] = [
+      userMsg('继续'),
+      assistantWithArgs('t1', 'view'),
+      toolResult('t1', '计'.repeat(3_000)),
+      assistantWithArgs('t2', 'edit'),
+      toolResult('t2', 'ok'),
+      assistantWithArgs('t3', 'edit'),
+      toolResult('t3', 'ok'),
+    ];
+    expect(estimateContextBytes(messages)).toBeGreaterThan(18_000);
+    const out2 = await transform(messages);
+    const agedRes = (out2[2] as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+    expect(agedRes).toContain('[tool result dropped');
+  });
+
+  it('avoids unpaired surrogates in compacted previews and enforces availableBudgetBytes on follow-up tool turns', async () => {
+    const transform = buildTransformContext(undefined, undefined, {
+      availableBudgetBytes: 12_000,
+    });
+    const emojiHead = `${'a'.repeat(79)}🎨${'x'.repeat(9_000)}`;
+    const out1 = await transform([userMsg('u'.repeat(9_200)), assistantText(emojiHead)]);
+    const stub = (out1[1] as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+    expect(stub.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')).not.toMatch(/[\uD800-\uDFFF]/);
+
+    // Tight 8K follow-up: user message + toolCall + 600-char Chinese result (3,600 equiv-bytes)
+    // exceeds availableBudgetBytes (12,000) -> extreme fallback caps the recent tool result so total fits.
+    const followUp = await transform([
+      userMsg('u'.repeat(9_200)),
+      assistantWithArgs('v1', 'view'),
+      toolResult('v1', '中'.repeat(600)),
+    ]);
+    expect(estimateContextBytes(followUp)).toBeLessThanOrEqual(12_000);
   });
 
   it('keeps real skill rules readable under tight budgets and allows reloading after eviction', async () => {

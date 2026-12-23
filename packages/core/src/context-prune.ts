@@ -46,6 +46,13 @@
 
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { type CoreLogger, NOOP_LOGGER } from './logger.js';
+import {
+  estimateEquivBytes,
+  estimateValueEquivBytes,
+  IMAGE_EQUIV_BYTES,
+  sliceCodePointsSafe,
+  sliceToEquivBytes,
+} from './token-estimate.js';
 
 export const TEXT_BLOCK_LIMIT = 8 * 1024;
 export const TOOL_INPUT_LIMIT = 24 * 1024;
@@ -53,6 +60,13 @@ export const TOOL_RESULT_LIMIT = 8 * 1024;
 export const DEFAULT_SOFT_HIGH_WATER_BYTES = 120_000;
 export const DEFAULT_RECLAIMABLE_TRIGGER_BYTES = 48_000;
 export const DEFAULT_HARD_CAP_BYTES = 200_000;
+/** Tiered ceilings for 128K–<400K context windows (40K soft / 80K hard, stays well under 200K pricing cliff). */
+export const LARGE_WINDOW_SOFT_HIGH_WATER_BYTES = 160_000;
+export const LARGE_WINDOW_HARD_CAP_BYTES = 320_000;
+/** Tiered ceilings for >=400K / 1M context windows (60K soft / 16K reclaimable / 120K hard, stays under 200K cliff & context-rot zone). */
+export const XL_WINDOW_SOFT_HIGH_WATER_BYTES = 240_000;
+export const XL_WINDOW_RECLAIMABLE_TRIGGER_BYTES = 64_000;
+export const XL_WINDOW_HARD_CAP_BYTES = 480_000;
 export const AGGRESSIVE_BLOCK_LIMIT = 2 * 1024;
 export const EXTREME_FALLBACK_BLOCK_LIMIT = 512;
 export const DEFAULT_RECENT_WINDOW = 3;
@@ -60,14 +74,19 @@ export const DEFAULT_MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 
 /**
  * Token-equivalent byte weight for inline image blocks (~1,200 tokens * 4 B/tok,
- * matching `context-budget.ts`). Counting raw base64 PNG strings (150–400 KB)
- * as text bytes would falsely trip compaction after a single vision `preview`.
- * A separate `maxInlineImageBytes` guard bounds actual serialized wire size.
+ * matching `token-estimate.ts` / `context-budget.ts`). Counting raw base64 PNG
+ * strings (150–400 KB) as text bytes would falsely trip compaction after a
+ * single vision `preview`. A separate `maxInlineImageBytes` guard bounds actual
+ * serialized wire size.
  */
-const IMAGE_BLOCK_EQUIV_BYTES = 4_800;
+const IMAGE_BLOCK_EQUIV_BYTES = IMAGE_EQUIV_BYTES;
 const MIN_HARD_CAP_BYTES = 8_000;
 const MIN_SOFT_HIGH_WATER_BYTES = 4_000;
 const MIN_CHECKPOINT_GROWTH_BYTES = 4_000;
+const LARGE_WINDOW_TOKENS = 128_000;
+const XL_WINDOW_TOKENS = 400_000;
+const LARGE_AVAILABLE_BUDGET_BYTES = 384_000;
+const XL_AVAILABLE_BUDGET_BYTES = 1_200_000;
 
 export interface ContextPruneOptions {
   softHighWaterBytes?: number | undefined;
@@ -131,27 +150,78 @@ function statsForLog(stats: CompactionStats): Record<string, unknown> {
   };
 }
 
+function resolveWindowCeilings(options?: ContextPruneOptions): {
+  hardCapCeiling: number;
+  softCeiling: number;
+  reclaimableCeiling: number;
+} {
+  const windowTokens = options?.contextWindowTokens;
+  if (windowTokens !== undefined && windowTokens > 0) {
+    if (windowTokens >= XL_WINDOW_TOKENS) {
+      return {
+        hardCapCeiling: XL_WINDOW_HARD_CAP_BYTES,
+        softCeiling: XL_WINDOW_SOFT_HIGH_WATER_BYTES,
+        reclaimableCeiling: XL_WINDOW_RECLAIMABLE_TRIGGER_BYTES,
+      };
+    }
+    if (windowTokens >= LARGE_WINDOW_TOKENS) {
+      return {
+        hardCapCeiling: LARGE_WINDOW_HARD_CAP_BYTES,
+        softCeiling: LARGE_WINDOW_SOFT_HIGH_WATER_BYTES,
+        reclaimableCeiling: DEFAULT_RECLAIMABLE_TRIGGER_BYTES,
+      };
+    }
+    return {
+      hardCapCeiling: DEFAULT_HARD_CAP_BYTES,
+      softCeiling: DEFAULT_SOFT_HIGH_WATER_BYTES,
+      reclaimableCeiling: DEFAULT_RECLAIMABLE_TRIGGER_BYTES,
+    };
+  }
+
+  const availBytes = options?.availableBudgetBytes;
+  if (availBytes !== undefined && availBytes > 0) {
+    if (availBytes >= XL_AVAILABLE_BUDGET_BYTES) {
+      return {
+        hardCapCeiling: XL_WINDOW_HARD_CAP_BYTES,
+        softCeiling: XL_WINDOW_SOFT_HIGH_WATER_BYTES,
+        reclaimableCeiling: XL_WINDOW_RECLAIMABLE_TRIGGER_BYTES,
+      };
+    }
+    if (availBytes >= LARGE_AVAILABLE_BUDGET_BYTES) {
+      return {
+        hardCapCeiling: LARGE_WINDOW_HARD_CAP_BYTES,
+        softCeiling: LARGE_WINDOW_SOFT_HIGH_WATER_BYTES,
+        reclaimableCeiling: DEFAULT_RECLAIMABLE_TRIGGER_BYTES,
+      };
+    }
+  }
+
+  return {
+    hardCapCeiling: DEFAULT_HARD_CAP_BYTES,
+    softCeiling: DEFAULT_SOFT_HIGH_WATER_BYTES,
+    reclaimableCeiling: DEFAULT_RECLAIMABLE_TRIGGER_BYTES,
+  };
+}
+
 export function resolvePruneThresholds(options?: ContextPruneOptions): ResolvedPruneThresholds {
-  let derivedHardCap = DEFAULT_HARD_CAP_BYTES;
+  const { hardCapCeiling, softCeiling, reclaimableCeiling } = resolveWindowCeilings(options);
+  let derivedHardCap = hardCapCeiling;
   if (options?.availableBudgetBytes !== undefined && options.availableBudgetBytes > 0) {
     derivedHardCap = Math.min(
-      DEFAULT_HARD_CAP_BYTES,
+      hardCapCeiling,
       Math.max(MIN_HARD_CAP_BYTES, Math.floor(options.availableBudgetBytes * 0.85)),
     );
   } else if (options?.contextWindowTokens !== undefined && options.contextWindowTokens > 0) {
     // Without exact system/tool overhead, conservatively reserve 25% output + 20% overhead.
     const approxAvailableBytes = Math.floor(options.contextWindowTokens * 4 * 0.55);
-    derivedHardCap = Math.min(
-      DEFAULT_HARD_CAP_BYTES,
-      Math.max(MIN_HARD_CAP_BYTES, approxAvailableBytes),
-    );
+    derivedHardCap = Math.min(hardCapCeiling, Math.max(MIN_HARD_CAP_BYTES, approxAvailableBytes));
   }
 
   const hardCapBytes =
     options?.hardCapBytes !== undefined ? Math.max(1, options.hardCapBytes) : derivedHardCap;
 
   const defaultSoft = Math.min(
-    DEFAULT_SOFT_HIGH_WATER_BYTES,
+    softCeiling,
     Math.max(MIN_SOFT_HIGH_WATER_BYTES, Math.floor(hardCapBytes * 0.6)),
   );
   const softHighWaterBytes =
@@ -160,7 +230,7 @@ export function resolvePruneThresholds(options?: ContextPruneOptions): ResolvedP
       : Math.min(hardCapBytes, defaultSoft);
 
   const defaultReclaimable = Math.min(
-    DEFAULT_RECLAIMABLE_TRIGGER_BYTES,
+    reclaimableCeiling,
     Math.max(MIN_CHECKPOINT_GROWTH_BYTES, Math.floor(softHighWaterBytes * 0.4)),
   );
   const reclaimableTriggerBytes =
@@ -199,12 +269,7 @@ export function resolveSoftHighWaterBytes(options?: ContextPruneOptions): number
 }
 
 function safeJsonLength(value: unknown, fallback = TEXT_BLOCK_LIMIT + 1): number {
-  try {
-    return JSON.stringify(value)?.length ?? 0;
-  } catch {
-    // Circular or unserializable object: return conservative non-zero fallback so caps still apply.
-    return fallback;
-  }
+  return estimateValueEquivBytes(value, fallback);
 }
 
 function imageBlockRawBytes(block: Record<string, unknown>): number {
@@ -286,7 +351,7 @@ export function estimateContextBytes(messages: ReadonlyArray<AgentMessage>): num
 
 function preview(text: string): string {
   const firstLine = text.split('\n')[0] ?? '';
-  return firstLine.slice(0, 80);
+  return sliceCodePointsSafe(firstLine, 80);
 }
 
 function stubText(text: string, label: string): string {
@@ -312,10 +377,11 @@ function compactAssistant(
     const type = block['type'];
     if (type === 'text') {
       const text = typeof block['text'] === 'string' ? (block['text'] as string) : '';
-      if (text.length <= textLimit) return rawBlock;
+      const origEquiv = estimateEquivBytes(text);
+      if (origEquiv <= textLimit) return rawBlock;
       changed = true;
       const nextText = stubText(text, 'prior assistant output dropped');
-      recordCompaction(stats, 'assistant_text', text.length, nextText.length);
+      recordCompaction(stats, 'assistant_text', origEquiv, estimateEquivBytes(nextText));
       return { ...block, text: nextText };
     }
     if (type === 'toolCall' && toolLimit !== null) {
@@ -328,8 +394,8 @@ function compactAssistant(
       let head = '';
       try {
         const serialized = JSON.stringify(input ?? null);
-        origBytes = serialized.length;
-        head = serialized.slice(0, 80);
+        origBytes = estimateEquivBytes(serialized);
+        head = sliceCodePointsSafe(serialized, 80);
       } catch {
         origBytes = toolLimit + 1;
         head = '[unserializable payload]';
@@ -377,7 +443,7 @@ function stripLeadingFrontmatter(text: string): string {
 function compactTailSkillToBudget(
   m: AgentMessage,
   skillName: string,
-  maxChars: number,
+  maxEquivBytes: number,
   stats: CompactionStats,
 ): AgentMessage {
   const original = m as unknown as {
@@ -387,19 +453,22 @@ function compactTailSkillToBudget(
   if (!Array.isArray(original.content)) return m;
   let changed = false;
   const suffix = `\n...[skill "${skillName}" truncated to fit context budget — call skill("${skillName}") again to reload]`;
-  const keepChars = Math.max(120, maxChars - suffix.length);
+  const keepEquiv = Math.max(120, maxEquivBytes - estimateEquivBytes(suffix));
   const nextContent = original.content.map((rawBlock) => {
     if (rawBlock === null || typeof rawBlock !== 'object') return rawBlock;
     const block = rawBlock as Record<string, unknown>;
     if (block['type'] !== 'text') return rawBlock;
     const text = typeof block['text'] === 'string' ? (block['text'] as string) : '';
-    if (text.length <= maxChars) return rawBlock;
+    const origEquiv = estimateEquivBytes(text);
+    if (origEquiv <= maxEquivBytes) return rawBlock;
     changed = true;
     const body = stripLeadingFrontmatter(text).trimStart();
     const source = body.length > 0 ? body : text;
     const nextText =
-      source.length <= maxChars ? source : `${source.slice(0, keepChars).trimEnd()}${suffix}`;
-    recordCompaction(stats, 'tool_result_text', text.length, nextText.length);
+      estimateEquivBytes(source) <= maxEquivBytes
+        ? source
+        : `${sliceToEquivBytes(source, keepEquiv).trimEnd()}${suffix}`;
+    recordCompaction(stats, 'tool_result_text', origEquiv, estimateEquivBytes(nextText));
     return { ...block, text: nextText };
   });
   if (!changed) return m;
@@ -426,19 +495,25 @@ function compactToolResult(
     const type = block['type'];
     if (type === 'text' && limit !== null) {
       const text = typeof block['text'] === 'string' ? (block['text'] as string) : '';
-      if (text.length <= limit) return rawBlock;
+      const origEquiv = estimateEquivBytes(text);
+      if (origEquiv <= limit) return rawBlock;
       changed = true;
       const nextText =
         skillName !== null
           ? `[skill "${skillName}" dropped (${text.length}B) — call skill("${skillName}") again if needed]`
           : stubText(text, 'tool result dropped — use view() for current state');
-      recordCompaction(stats, 'tool_result_text', text.length, nextText.length);
+      recordCompaction(stats, 'tool_result_text', origEquiv, estimateEquivBytes(nextText));
       return { ...block, text: nextText };
     }
     if (dropImages && isImageBlock(block)) {
       changed = true;
       const nextText = '[prior tool image dropped — use view() or text-only preview if needed]';
-      recordCompaction(stats, 'tool_result_image', IMAGE_BLOCK_EQUIV_BYTES, nextText.length);
+      recordCompaction(
+        stats,
+        'tool_result_image',
+        IMAGE_BLOCK_EQUIV_BYTES,
+        estimateEquivBytes(nextText),
+      );
       return { type: 'text', text: nextText };
     }
     return rawBlock;
@@ -788,6 +863,30 @@ export function buildTransformContext(
             );
             aggressiveMetrics = measureContext(aggressivePass.messages);
           }
+        }
+
+        // Tight-window safety net: if total conversation still exceeds the real remaining
+        // `availableBudgetBytes` (e.g. a small 8K model on follow-up tool turns), extend
+        // the 512 B extreme cap across recent non-preserved tool blocks as well.
+        if (
+          options?.availableBudgetBytes !== undefined &&
+          options.availableBudgetBytes > 0 &&
+          aggressiveMetrics.estimatedBytes > options.availableBudgetBytes &&
+          targetAggressiveEnd > nextExtremeEnd
+        ) {
+          nextExtremeEnd = targetAggressiveEnd;
+          effectiveBlockLimit = EXTREME_FALLBACK_BLOCK_LIMIT;
+          aggressivePass = projectMessages(
+            messages,
+            {
+              compactedPrefixEnd: nextCompactedEnd,
+              aggressivePrefixEnd: nextAggressiveEnd,
+              extremePrefixEnd: nextExtremeEnd,
+            },
+            preserveLatestImage ? tailIdx : -1,
+            Math.min(previousAggressive, extremePrefixEnd),
+          );
+          aggressiveMetrics = measureContext(aggressivePass.messages);
         }
 
         // If a freshly loaded tail skill still pushes the conversation above `hardCapBytes`

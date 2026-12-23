@@ -337,18 +337,49 @@ describe('buildDesignContextPack', () => {
     ).toEqual([]);
   });
 
-  it('uses model context window only to reduce small-model history budgets', () => {
-    const largeModel = buildDesignContextPack({
+  it('scales history budget conservatively for small models and expands gently for >= 200K windows', () => {
+    const xlModel = buildDesignContextPack({
       chatRows: [userRow(0, 'request')],
       modelContextWindow: 1_000_000,
+    });
+    const largeModel = buildDesignContextPack({
+      chatRows: [userRow(0, 'request')],
+      modelContextWindow: 200_000,
     });
     const smallModel = buildDesignContextPack({
       chatRows: [userRow(0, 'request')],
       modelContextWindow: 80_000,
     });
 
-    expect(largeModel.trace.contextBudgetChars).toBe(12_000);
+    expect(xlModel.trace.contextBudgetChars).toBe(24_000);
+    expect(largeModel.trace.contextBudgetChars).toBe(24_000);
     expect(smallModel.trace.contextBudgetChars).toBe(4_800);
+  });
+
+  it('weights Chinese history messages in equiv-bytes so CJK history respects token budget', () => {
+    const rows = Array.from({ length: 10 }, (_, i) =>
+      userRow(i, `第${i}轮：${'优化卡片布局与字体层级'.repeat(20)}`),
+    );
+    // Each message is ~204 CJK chars ≈ 1,224 equiv-bytes. Budget 3,000 keeps at most 2 messages.
+    const pack = buildDesignContextPack({
+      chatRows: rows,
+      historyBudgetChars: 3_000,
+    });
+    expect(pack.history.length).toBeLessThanOrEqual(2);
+    expect(pack.trace.historyChars).toBeLessThanOrEqual(3_000);
+    expect(pack.history.at(-1)?.content).toContain('第9轮');
+  });
+
+  it('preserves the newest user intent even when an intervening CJK assistant reply exceeds budget', () => {
+    const pack = buildDesignContextPack({
+      chatRows: [
+        userRow(0, 'previous'),
+        assistantRow(1, '中'.repeat(700)), // 4,200 equiv-bytes > 4,000 budget at 64K window
+        userRow(2, 'latest'),
+      ],
+      modelContextWindow: 65_536,
+    });
+    expect(pack.history.map((m) => m.content)).toEqual(['previous', 'latest']);
   });
 });
 
