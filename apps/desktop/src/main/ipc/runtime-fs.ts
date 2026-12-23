@@ -4,6 +4,7 @@ import type { AttachmentContext, CoreLogger, GenerateImageAssetRequest } from '@
 import { CodesignError, DEFAULT_SOURCE_ENTRY, LEGACY_SOURCE_ENTRY } from '@open-codesign/shared';
 import { withWorkspaceFileWriter } from '@open-codesign/shared/workspace-file-lock';
 import type { AgentStreamEvent } from '../../preload/index';
+import type { ReferenceOverlay } from '../reference-overlay';
 import {
   type Database,
   getDesign,
@@ -83,6 +84,8 @@ interface CreateRuntimeTextEditorFsOptions {
   designId: string | null;
   previousSource: string | null;
   initialFiles?: ReadonlyArray<{ file: string; contents: string }>;
+  /** Isolated per-run read-only overlay for paged extracted references (never enters `fsMap`). */
+  referenceOverlay?: ReferenceOverlay | undefined;
   attachments?: ReadonlyArray<AttachmentContext> | undefined;
   sendEvent: (event: AgentStreamEvent) => void;
   logger: Pick<CoreLogger, 'error'>;
@@ -128,6 +131,7 @@ export function createRuntimeTextEditorFs({
   designId,
   previousSource,
   initialFiles = [],
+  referenceOverlay,
   attachments = [],
   sendEvent,
   logger,
@@ -335,6 +339,14 @@ export function createRuntimeTextEditorFs({
       if (content === undefined) return null;
       return { content, numLines: content.split('\n').length };
     },
+    ...(referenceOverlay
+      ? {
+          readVirtualPage: (path: string, viewRange?: [number, number]) =>
+            referenceOverlay.readVirtualPage(path, viewRange),
+          isReadOnlyPath: (path: string) => referenceOverlay.isReadOnlyPath(path),
+          listVirtualDir: (dir: string) => referenceOverlay.listEditorDir(dir),
+        }
+      : {}),
     async create(filePath: string, content: string) {
       const path = canonicalFilePath(filePath);
       return withFileMutation(path, () => saveFile(path, content));

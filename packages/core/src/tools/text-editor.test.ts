@@ -418,4 +418,75 @@ describe('str_replace_based_edit_tool', () => {
     // Underlying virtual fs retains the raw data URL for internal tools like visual parity.
     expect(fs.view('source.png')?.content).toBe(dataUrl);
   });
+
+  it('serves paged virtual references read-only and blocks writes before view/retry gates', async () => {
+    const fs = makeFs('one');
+    fs.isReadOnlyPath = (p) => p.toLowerCase().startsWith('references/_extracted/');
+    fs.listVirtualDir = (dir) =>
+      dir === '.'
+        ? ['references/_extracted/prd.txt']
+        : dir === 'references'
+          ? ['_extracted/prd.txt']
+          : [];
+    fs.readVirtualPage = (p, range) =>
+      p === 'references/_extracted/prd.txt'
+        ? {
+            text: `paged ${p} ${range ? range.join('-') : 'full'}`,
+            numLines: 100,
+            shownRange: range
+              ? [range[0], Math.min(range[1] === -1 ? 100 : range[1], range[0] + 19)]
+              : [1, 20],
+            truncated: true,
+            sourceLabel: 'prd.docx',
+          }
+        : null;
+
+    const tool = makeTextEditorTool(fs);
+
+    const paged = await tool.execute('vref-1', {
+      command: 'view',
+      path: 'references/_extracted/prd.txt',
+      view_range: [1, 20],
+    });
+    expect(paged.details).toMatchObject({
+      command: 'view',
+      path: 'references/_extracted/prd.txt',
+      result: {
+        virtualReference: true,
+        numLines: 100,
+        viewRange: [1, 20],
+        sourceLabel: 'prd.docx',
+      },
+    });
+
+    // Directory views merge virtual descendants cleanly.
+    const rootDir = await tool.execute('dir-1', { command: 'view', path: '.' });
+    expect(rootDir.content[0]?.type === 'text' ? rootDir.content[0].text : '').toContain(
+      'references/_extracted/prd.txt',
+    );
+
+    // All mutations are rejected BEFORE view/retry gates with read_only_reference.
+    const c = await tool.execute('ro-c', {
+      command: 'create',
+      path: 'references/_extracted/new.txt',
+      file_text: 'nope',
+    });
+    expect(c.details).toMatchObject({ result: { blocked: true, reason: 'read_only_reference' } });
+
+    const r = await tool.execute('ro-r', {
+      command: 'str_replace',
+      path: 'references/_extracted/prd.txt',
+      old_str: 'a',
+      new_str: 'b',
+    });
+    expect(r.details).toMatchObject({ result: { blocked: true, reason: 'read_only_reference' } });
+
+    const ins = await tool.execute('ro-i', {
+      command: 'insert',
+      path: 'references/_extracted/prd.txt',
+      insert_line: 1,
+      new_str: 'x',
+    });
+    expect(ins.details).toMatchObject({ result: { blocked: true, reason: 'read_only_reference' } });
+  });
 });

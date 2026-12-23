@@ -76,6 +76,7 @@ import { runPreview } from '../preview-runtime';
 import { preparePromptContext } from '../prompt-context';
 import { createProviderContextStore, mergeFinalProviderContext } from '../provider-context';
 import { resolveActiveModel } from '../provider-settings';
+import { createReferenceOverlay, type MountedReferenceEntry } from '../reference-overlay';
 import { makeUiKitRenderer } from '../render-ui-kit';
 import { resolveActiveApiKey, resolveCredentialForProvider } from '../resolve-api-key';
 import { projectRunEventHistory, projectRunEventToChat } from '../run-event-chat';
@@ -800,6 +801,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
       onAggressivePrune?: () => void;
       onComplete?: (messages: MemoryConversationMessages) => void;
     },
+    mountedReferences?: ReadonlyArray<MountedReferenceEntry>,
   ): ReturnType<typeof generateViaAgent> => {
     const sendEvent = (event: AgentStreamEvent) => {
       publishEvent(event);
@@ -813,11 +815,25 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
     const requestTimeoutMs = generationRequestTimeoutMs(
       (await readPreferences()).generationTimeoutSec,
     );
-    const [frames, designSkills, initialWorkspaceFiles] = await Promise.all([
+    const [frames, designSkills, initialWorkspaceFiles, listedWorkspaceFiles] = await Promise.all([
       loadFrameTemplates(path_module.join(templatesRoot, 'frames')),
       loadDesignSkills(path_module.join(templatesRoot, 'design-skills')),
       withStableWorkspacePath(designId, () => readWorkspaceFilesAt(currentWorkspaceRoot())),
+      mountedReferences && mountedReferences.length > 0
+        ? withStableWorkspacePath(designId, () =>
+            listWorkspaceFilesAt(currentWorkspaceRoot()).catch(() => []),
+          )
+        : Promise.resolve([]),
     ]);
+    const referenceOverlay =
+      mountedReferences && mountedReferences.length > 0
+        ? await withStableWorkspacePath(designId, () =>
+            createReferenceOverlay(mountedReferences, {
+              workspaceRoot: currentWorkspaceRoot(),
+              existingWorkspacePaths: listedWorkspaceFiles.map((item) => item.path),
+            }),
+          )
+        : undefined;
     const { fs, fsMap, syncWorkspaceTextFile } = createRuntimeTextEditorFs({
       db,
       designId,
@@ -826,6 +842,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
       ...(input.signal ? { signal: input.signal } : {}),
       previousSource,
       initialFiles: initialWorkspaceFiles,
+      ...(referenceOverlay ? { referenceOverlay } : {}),
       attachments: attachmentsForRuntimeFs ?? input.attachments,
       sendEvent,
       frames,
@@ -957,6 +974,12 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
     return generateViaAgent(
       {
         ...input,
+        ...(referenceOverlay
+          ? {
+              resolveVirtualRefPath: (mountId: string) =>
+                referenceOverlay.resolveVirtualPathByMountId(mountId),
+            }
+          : {}),
         requestTimeoutMs,
         templatesRoot,
         askBridge: (askInput, signal) =>
@@ -1537,6 +1560,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                     capturedMessages = messages;
                   },
                 },
+                promptContext.mountedReferences,
               ),
             );
             logIpc.info('generate.ok', {
@@ -1943,6 +1967,8 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                 workspaceRoot,
                 researchRun,
                 promptContext.attachments,
+                undefined,
+                promptContext.mountedReferences,
               ),
             );
             logIpc.info('applyComment.ok', {

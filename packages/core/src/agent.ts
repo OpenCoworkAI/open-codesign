@@ -496,8 +496,16 @@ function trackFsMutations(
   resourceState: ResourceStateV1,
   signal?: AbortSignal,
 ): TextEditorFsCallbacks {
+  const readVirtualPage = fs.readVirtualPage;
+  const isReadOnlyPath = fs.isReadOnlyPath;
+  const listVirtualDir = fs.listVirtualDir;
   return {
     view: (path) => fs.view(path),
+    ...(readVirtualPage
+      ? { readVirtualPage: (path, viewRange) => readVirtualPage(path, viewRange) }
+      : {}),
+    ...(isReadOnlyPath ? { isReadOnlyPath: (path) => isReadOnlyPath(path) } : {}),
+    ...(listVirtualDir ? { listVirtualDir: (dir) => listVirtualDir(dir) } : {}),
     listDir: (dir) => fs.listDir(dir),
     async create(path, content) {
       signal?.throwIfAborted();
@@ -1064,11 +1072,10 @@ async function generateViaAgentInternal(
     'scaffold',
     wrapPlanningGate(
       wrapScaffoldState(
-        makeScaffoldTool(
-          getWorkspaceRoot,
-          () => scaffoldsRoot,
-          input.onScaffolded ? { onScaffolded: input.onScaffolded } : {},
-        ) as unknown as AgentTool<TSchema, unknown>,
+        makeScaffoldTool(getWorkspaceRoot, () => scaffoldsRoot, {
+          ...(input.onScaffolded ? { onScaffolded: input.onScaffolded } : {}),
+          ...(trackedFs?.isReadOnlyPath ? { isReadOnlyDestPath: trackedFs.isReadOnlyPath } : {}),
+        }) as unknown as AgentTool<TSchema, unknown>,
         resourceState,
       ),
       runProtocolState,
@@ -1287,6 +1294,9 @@ async function generateViaAgentInternal(
     ...(input.designSystem !== undefined ? { designSystem: input.designSystem } : {}),
     ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
     ...(input.referenceUrl !== undefined ? { referenceUrl: input.referenceUrl } : {}),
+    ...(input.resolveVirtualRefPath !== undefined
+      ? { resolveVirtualRefPath: input.resolveVirtualRefPath }
+      : {}),
     promptImages: promptImages.length,
     history: historyAsAgentMessages,
     ...(trackedFs
