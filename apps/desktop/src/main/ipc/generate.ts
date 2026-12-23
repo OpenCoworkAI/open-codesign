@@ -10,7 +10,6 @@ import {
   type GenerateImageAssetResult,
   generateTitle,
   generateViaAgent,
-  inspectWorkspaceFiles,
   loadDesignSkills,
   loadFrameTemplates,
   resolveContextWindow,
@@ -87,9 +86,11 @@ import {
   appendSessionActiveMessage,
   appendSessionChatMessage,
   appendSessionNativeSearchMessage,
+  getLatestAgentBaseline,
   listSessionActiveMessages,
   listSessionChatMessages,
   readSessionNativeSearchMessages,
+  recordAgentBaselineIfChanged,
   type SessionChatStoreOptions,
 } from '../session-chat';
 import {
@@ -104,6 +105,8 @@ import { withTlsBypass } from '../tls-override';
 import { createResearchHost, createWebResearchAuthorization } from '../web-research';
 import { publicWebUrl, sourceFor } from '../web-research-network';
 import { createWebResearchRun } from '../web-research-run';
+import { captureRawWorkspaceBaseline, computeWorkspaceChangesSummary } from '../workspace-baseline';
+import { inspectWorkspaceAt } from '../workspace-inspection';
 import { withStableWorkspacePath } from '../workspace-path-lock';
 import { listWorkspaceFilesAt, readWorkspaceFilesAt } from '../workspace-reader';
 import { finalAssistantTextForTurn } from './assistant-text';
@@ -450,6 +453,27 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
         });
       });
   };
+  const computeWorkspaceChangesForDesign = async (
+    designId: string,
+    workspaceRoot: string,
+    generationId: string,
+  ): Promise<string | undefined> => {
+    if (db === null) return undefined;
+    try {
+      const baseline = getLatestAgentBaseline(requireChatStore(), designId);
+      if (baseline === null) return undefined;
+      const current = await captureRawWorkspaceBaseline(workspaceRoot, generationId);
+      return computeWorkspaceChangesSummary(baseline, current) ?? undefined;
+    } catch (err) {
+      logIpc.warn('workspace.baseline.diff.fail', {
+        generationId,
+        designId,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    }
+  };
+
   const durableRun = async <T extends Awaited<ReturnType<typeof generateViaAgent>>>(
     id: string,
     designId: string,
@@ -461,9 +485,14 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
       const result = await run();
       await eventDelivery.settled();
       if (deliveryFailures.has(id)) throw deliveryFailures.get(id);
+      // Freeze settlement outcome once so late aborts cannot diverge between
+      // snapshot creation, baseline promotion, and run_settled publication.
+      const outcome: 'completed' | 'cancelled' = controller.signal.aborted
+        ? 'cancelled'
+        : 'completed';
       let snapshotId: string | undefined;
       const artifact = result.artifacts[0];
-      if (journal && db && artifact && !controller.signal.aborted) {
+      if (journal && db && artifact && outcome === 'completed') {
         const parent = listSnapshots(db, designId)[0];
         const rows = listSessionChatMessages({ db, sessionDir: db.sessionDir }, designId);
         const lastUser = rows.filter((row) => row.kind === 'user').at(-1);
@@ -481,12 +510,42 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                 message: result.message,
               }).id;
       }
+      // Stage and promote raw disk baseline BEFORE notifying the renderer with
+      // `run_settled` so subsequent user edits cannot race into the baseline.
+      if (journal && db && outcome === 'completed') {
+        try {
+          await withStableWorkspacePath(designId, async () => {
+            const boundDesign = getDesign(db, designId);
+            if (!boundDesign?.workspacePath) return;
+            const currentRoot = requireWorkspaceRootForDesign(designId).workspaceRoot;
+            const baseline = await captureRawWorkspaceBaseline(currentRoot, id);
+            const recordStatus = recordAgentBaselineIfChanged(
+              requireChatStore(),
+              designId,
+              baseline,
+            );
+            if (recordStatus === 'oversize' || recordStatus === 'invalid') {
+              logIpc.warn('workspace.baseline.record.skip', {
+                generationId: id,
+                designId,
+                reason: recordStatus,
+              });
+            }
+          });
+        } catch (err) {
+          logIpc.warn('workspace.baseline.record.fail', {
+            generationId: id,
+            designId,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
       const response = { ...result, ...(snapshotId ? { snapshotId } : {}) };
       publishEvent({
         designId,
         generationId: id,
         type: 'run_settled',
-        outcome: controller.signal.aborted ? 'cancelled' : 'completed',
+        outcome,
         response: response as GenerateResponse,
       });
       await eventDelivery.settled();
@@ -993,10 +1052,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
           await syncWorkspaceTextFile(details.destPath, details.written);
         },
         inspectWorkspace: async () =>
-          withStableWorkspacePath(designId, async () => {
-            const files = await listWorkspaceFilesAt(currentWorkspaceRoot());
-            return inspectWorkspaceFiles(files.map((file) => ({ file: file.path })));
-          }),
+          withStableWorkspacePath(designId, () => inspectWorkspaceAt(currentWorkspaceRoot())),
         readWorkspaceFiles: (patterns) =>
           withStableWorkspacePath(designId, () =>
             readWorkspaceFilesAt(currentWorkspaceRoot(), patterns),
@@ -1423,35 +1479,47 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
           const tlsBypass = resolveTlsBypassFor(cfg, active.model.provider);
 
           const prefs = await readPreferences();
-          const { designId, workspaceRoot, promptContext, memoryContext, memoryLoadWarning } =
-            await withStableWorkspacePath(payload.designId, async () => {
-              const { designId, workspaceRoot } = requireWorkspaceRootForDesign(payload.designId);
-              const promptContext = await preparePromptContext({
-                attachments: payload.attachments,
-                referenceUrl: payload.referenceUrl,
-                workspaceRoot,
-              });
-              let memoryContext: Awaited<ReturnType<typeof loadMemoryContext>> | undefined;
-              let memoryLoadWarning: string | undefined;
-              if (prefs.memoryEnabled) {
-                try {
-                  memoryContext = await loadMemoryContext(workspaceRoot);
-                } catch (err) {
-                  memoryLoadWarning = `Project memory unavailable: ${err instanceof Error ? err.message : String(err)}`;
-                  logIpc.warn('memory.load.fail', {
-                    generationId: id,
-                    message: err instanceof Error ? err.message : String(err),
-                  });
-                }
-              }
-              return {
-                designId,
-                workspaceRoot,
-                promptContext,
-                memoryContext,
-                memoryLoadWarning,
-              };
+          const {
+            designId,
+            workspaceRoot,
+            promptContext,
+            memoryContext,
+            memoryLoadWarning,
+            workspaceChangesContext,
+          } = await withStableWorkspacePath(payload.designId, async () => {
+            const { designId, workspaceRoot } = requireWorkspaceRootForDesign(payload.designId);
+            const promptContext = await preparePromptContext({
+              attachments: payload.attachments,
+              referenceUrl: payload.referenceUrl,
+              workspaceRoot,
             });
+            let memoryContext: Awaited<ReturnType<typeof loadMemoryContext>> | undefined;
+            let memoryLoadWarning: string | undefined;
+            if (prefs.memoryEnabled) {
+              try {
+                memoryContext = await loadMemoryContext(workspaceRoot);
+              } catch (err) {
+                memoryLoadWarning = `Project memory unavailable: ${err instanceof Error ? err.message : String(err)}`;
+                logIpc.warn('memory.load.fail', {
+                  generationId: id,
+                  message: err instanceof Error ? err.message : String(err),
+                });
+              }
+            }
+            const workspaceChangesContext = await computeWorkspaceChangesForDesign(
+              designId,
+              workspaceRoot,
+              id,
+            );
+            return {
+              designId,
+              workspaceRoot,
+              promptContext,
+              memoryContext,
+              memoryLoadWarning,
+              workspaceChangesContext,
+            };
+          });
           const currentDesignName =
             db !== null ? (getDesign(db, designId)?.name ?? undefined) : undefined;
 
@@ -1524,6 +1592,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                       db ? getDesign(db, designId)?.designSystemId : undefined,
                     ),
                   ],
+                  ...(workspaceChangesContext !== undefined ? { workspaceChangesContext } : {}),
                   ...(memoryContext !== undefined ? { memoryContext: memoryContext.sections } : {}),
                   projectContext: promptContext.projectContext,
                   currentDesignName,
@@ -1843,29 +1912,45 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
           const tlsBypass = resolveTlsBypassFor(cfg, active.model.provider);
 
           const prefs = await readPreferences();
-          const { workspaceRoot, promptContext, memoryContext, memoryLoadWarning } =
-            await withStableWorkspacePath(payload.designId, async () => {
-              const { workspaceRoot } = requireWorkspaceRootForDesign(payload.designId);
-              const promptContext = await preparePromptContext({
-                attachments: payload.attachments,
-                referenceUrl: payload.referenceUrl,
-                workspaceRoot,
-              });
-              let memoryContext: Awaited<ReturnType<typeof loadMemoryContext>> | undefined;
-              let memoryLoadWarning: string | undefined;
-              if (prefs.memoryEnabled) {
-                try {
-                  memoryContext = await loadMemoryContext(workspaceRoot);
-                } catch (err) {
-                  memoryLoadWarning = `Project memory unavailable: ${err instanceof Error ? err.message : String(err)}`;
-                  logIpc.warn('memory.load.fail', {
-                    generationId: id,
-                    message: err instanceof Error ? err.message : String(err),
-                  });
-                }
-              }
-              return { workspaceRoot, promptContext, memoryContext, memoryLoadWarning };
+          const {
+            workspaceRoot,
+            promptContext,
+            memoryContext,
+            memoryLoadWarning,
+            workspaceChangesContext,
+          } = await withStableWorkspacePath(payload.designId, async () => {
+            const { workspaceRoot } = requireWorkspaceRootForDesign(payload.designId);
+            const promptContext = await preparePromptContext({
+              attachments: payload.attachments,
+              referenceUrl: payload.referenceUrl,
+              workspaceRoot,
             });
+            let memoryContext: Awaited<ReturnType<typeof loadMemoryContext>> | undefined;
+            let memoryLoadWarning: string | undefined;
+            if (prefs.memoryEnabled) {
+              try {
+                memoryContext = await loadMemoryContext(workspaceRoot);
+              } catch (err) {
+                memoryLoadWarning = `Project memory unavailable: ${err instanceof Error ? err.message : String(err)}`;
+                logIpc.warn('memory.load.fail', {
+                  generationId: id,
+                  message: err instanceof Error ? err.message : String(err),
+                });
+              }
+            }
+            const workspaceChangesContext = await computeWorkspaceChangesForDesign(
+              payload.designId,
+              workspaceRoot,
+              id,
+            );
+            return {
+              workspaceRoot,
+              promptContext,
+              memoryContext,
+              memoryLoadWarning,
+              workspaceChangesContext,
+            };
+          });
 
           logIpc.info('applyComment', {
             generationId: id,
@@ -1930,6 +2015,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                     ),
                   ],
                   history: contextPack.history,
+                  ...(workspaceChangesContext !== undefined ? { workspaceChangesContext } : {}),
                   ...(memoryContext !== undefined ? { memoryContext: memoryContext.sections } : {}),
                   ...(currentDesignName !== undefined ? { currentDesignName } : {}),
                   model: active.model,

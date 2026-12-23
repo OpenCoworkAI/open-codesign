@@ -772,9 +772,10 @@ function sourceCandidates(
       const score = (file: string): number => {
         const lower = file.toLowerCase();
         if (lower === DEFAULT_SOURCE_ENTRY.toLowerCase()) return 0;
-        if (lower === LEGACY_SOURCE_ENTRY.toLowerCase()) return 1;
-        if (lower.endsWith('/app.jsx') || lower.endsWith('/app.tsx')) return 2;
-        if (lower.endsWith('/index.html')) return 3;
+        if (lower === 'app.tsx') return 1;
+        if (lower === LEGACY_SOURCE_ENTRY.toLowerCase()) return 2;
+        if (lower.endsWith('/app.jsx') || lower.endsWith('/app.tsx')) return 3;
+        if (lower.endsWith('/index.html')) return 4;
         return 10;
       };
       return score(a) - score(b) || a.localeCompare(b);
@@ -1285,6 +1286,9 @@ async function generateViaAgentInternal(
       ? { invalidDesignMd: preparedProjectDesign.invalidDesignMd }
       : {}),
     ...(input.sessionContext !== undefined ? { sessionContext: input.sessionContext } : {}),
+    ...(input.workspaceChangesContext !== undefined
+      ? { workspaceChangesContext: input.workspaceChangesContext }
+      : {}),
     ...(input.memoryContext !== undefined ? { memoryContext: input.memoryContext } : {}),
     ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
     ...(input.referenceUrl !== undefined ? { referenceUrl: input.referenceUrl } : {}),

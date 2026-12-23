@@ -16,6 +16,7 @@ import {
 } from './design-system-sample';
 
 const VALIDATION_VERSION = 2;
+const MAX_BUILTIN_CACHE_ENTRIES = 64;
 
 interface Validation {
   validationVersion?: number;
@@ -46,6 +47,25 @@ interface BuiltinBrandSpec {
   category?: string;
   directory: string;
   designMdFile: string;
+}
+
+interface BuiltinSummaryCacheEntry {
+  mtimeKey: string;
+  description: string;
+  sampleMode: LibraryDesignSystemSampleMode;
+  freshIssues: string[];
+  fullFingerprint?: string;
+  fullFreshIssues?: string[];
+}
+
+const builtinSummaryCache = new Map<string, BuiltinSummaryCacheEntry>();
+
+function setBuiltinCache(key: string, entry: BuiltinSummaryCacheEntry): void {
+  if (builtinSummaryCache.size >= MAX_BUILTIN_CACHE_ENTRIES && !builtinSummaryCache.has(key)) {
+    const oldest = builtinSummaryCache.keys().next().value;
+    if (oldest !== undefined) builtinSummaryCache.delete(oldest);
+  }
+  builtinSummaryCache.set(key, entry);
 }
 
 function dedupeStrings(items: readonly string[]): string[] {
@@ -439,12 +459,192 @@ export class DesignSystemLibrary {
       };
     });
   }
+  private builtinMetadata(spec: BuiltinBrandSpec, description: string): Metadata {
+    const brandMeta = BUILTIN_BRAND_METADATA[spec.slug];
+    return {
+      schemaVersion: 1,
+      id: `builtin:${spec.slug}`,
+      name: spec.name,
+      description,
+      source: {
+        name: `${spec.slug} reference · Not affiliated / 非官方`,
+        ...(brandMeta?.url ? { url: brandMeta.url } : {}),
+        license: 'MIT — VoltAgent/awesome-design-md reference',
+      },
+      sessionDesignId: null,
+    };
+  }
+  private async readBuiltinValidation(slug: string): Promise<Validation | undefined> {
+    try {
+      return JSON.parse(
+        (await boundedRead(path.join(this.root, `.builtin-${slug}.json`))).toString('utf8'),
+      ) as Validation;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw err;
+    }
+  }
+  private async loadBuiltinSummary(spec: BuiltinBrandSpec): Promise<LibraryDesignSystem> {
+    const id = `builtin:${spec.slug}`;
+    await safePath(spec.directory);
+    const validation = await this.readBuiltinValidation(spec.slug);
+    const designMdPath = path.join(spec.directory, spec.designMdFile);
+    const appPath = path.join(spec.directory, 'App.jsx');
+    const designStat = await lstat(designMdPath).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    const appStat = await lstat(appPath).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (designStat?.isSymbolicLink() || appStat?.isSymbolicLink()) {
+      return (await this.readSystemState(id, spec)).detail.system;
+    }
+
+    const mtimeKey = `${designStat?.mtimeMs ?? -1}:${designStat?.size ?? -1}|${appStat?.mtimeMs ?? -1}:${appStat?.size ?? -1}`;
+    const cacheKey = `${this.builtinRoot}::${spec.slug}`;
+    const cached = builtinSummaryCache.get(cacheKey);
+    const cacheHit = cached?.mtimeKey === mtimeKey ? cached : undefined;
+
+    if (validation) {
+      if (
+        cacheHit &&
+        cacheHit.fullFingerprint !== undefined &&
+        cacheHit.fullFreshIssues !== undefined
+      ) {
+        const current =
+          validation.validationVersion === VALIDATION_VERSION &&
+          validation.fingerprint === cacheHit.fullFingerprint;
+        const issues = dedupeStrings([
+          ...cacheHit.fullFreshIssues,
+          ...(current ? validation.issues : []),
+        ]);
+        const warnings = current ? dedupeStrings(validation.warnings ?? []) : [];
+        const metadata = this.builtinMetadata(spec, cacheHit.description);
+        return {
+          schemaVersion: 1,
+          id,
+          name: metadata.name,
+          description: metadata.description,
+          ...(spec.category ? { category: spec.category } : {}),
+          builtin: true,
+          status: issues.length === 0 ? 'ready' : 'draft',
+          source: metadata.source,
+          sessionDesignId: null,
+          workspacePath: spec.directory,
+          thumbnail: current ? (validation.thumbnail ?? null) : null,
+          issues,
+          warnings,
+          sampleMode: cacheHit.sampleMode,
+        };
+      }
+      const state = await this.readSystemState(id, spec);
+      setBuiltinCache(cacheKey, {
+        mtimeKey,
+        description: state.detail.system.description,
+        sampleMode: state.detail.system.sampleMode ?? 'generated',
+        freshIssues: state.freshIssues,
+        fullFingerprint: state.detail.fingerprint,
+        fullFreshIssues: state.freshIssues,
+      });
+      return state.detail.system;
+    }
+
+    if (cacheHit) {
+      const metadata = this.builtinMetadata(spec, cacheHit.description);
+      return {
+        schemaVersion: 1,
+        id,
+        name: metadata.name,
+        description: metadata.description,
+        ...(spec.category ? { category: spec.category } : {}),
+        builtin: true,
+        status: cacheHit.freshIssues.length === 0 ? 'ready' : 'draft',
+        source: metadata.source,
+        sessionDesignId: null,
+        workspacePath: spec.directory,
+        thumbnail: null,
+        issues: [...cacheHit.freshIssues],
+        warnings: [],
+        sampleMode: cacheHit.sampleMode,
+      };
+    }
+
+    const fileIssues: string[] = [];
+    let designMd = '';
+    try {
+      designMd = (await boundedRead(designMdPath)).toString('utf8');
+    } catch (error) {
+      fileIssues.push(
+        `${spec.designMdFile}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    let sampleMode: LibraryDesignSystemSampleMode = 'generated';
+    if (appStat) {
+      if (!appStat.isFile() || appStat.size > MAX_BYTES) {
+        fileIssues.push('App.jsx: Missing or oversized resource: App.jsx');
+      } else {
+        sampleMode = 'custom';
+      }
+    }
+
+    try {
+      for (const resource of assets(designMd)) {
+        const resPath = path.join(spec.directory, resource);
+        try {
+          await safePath(resPath);
+          const info = await lstat(resPath);
+          if (!info.isFile() || info.size > MAX_BYTES) {
+            fileIssues.push(
+              `${resource}: Missing or oversized resource: ${path.basename(resPath)}`,
+            );
+          }
+        } catch (error) {
+          fileIssues.push(`${resource}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    } catch (error) {
+      fileIssues.push(error instanceof Error ? error.message : String(error));
+    }
+
+    const brandMeta = BUILTIN_BRAND_METADATA[spec.slug];
+    const description =
+      brandMeta?.description ?? frontmatterDescription(designMd) ?? `${spec.name} design reference`;
+    const schemaIssues = validateDesignMd(designMd)
+      .filter((f) => f.severity === 'error')
+      .map((f) => `${f.path}: ${f.message}`);
+    const freshIssues = dedupeStrings([...fileIssues, ...schemaIssues]);
+    setBuiltinCache(cacheKey, {
+      mtimeKey,
+      description,
+      sampleMode,
+      freshIssues,
+    });
+    const metadata = this.builtinMetadata(spec, description);
+    return {
+      schemaVersion: 1,
+      id,
+      name: metadata.name,
+      description: metadata.description,
+      ...(spec.category ? { category: spec.category } : {}),
+      builtin: true,
+      status: freshIssues.length === 0 ? 'ready' : 'draft',
+      source: metadata.source,
+      sessionDesignId: null,
+      workspacePath: spec.directory,
+      thumbnail: null,
+      issues: freshIssues,
+      warnings: [],
+      sampleMode,
+    };
+  }
   async list(): Promise<LibraryDesignSystem[]> {
     const builtins = await this.resolveBuiltins();
-    const builtinDetails = await Promise.all(
-      builtins.map((spec) => this.readSystemState(`builtin:${spec.slug}`, spec)),
+    const result: LibraryDesignSystem[] = await Promise.all(
+      builtins.map((spec) => this.loadBuiltinSummary(spec)),
     );
-    const result: LibraryDesignSystem[] = builtinDetails.map((state) => state.detail.system);
     await safePath(this.root);
     const entries = await readdir(this.root, { withFileTypes: true }).catch(
       (err: NodeJS.ErrnoException) => {
@@ -504,41 +704,39 @@ export class DesignSystemLibrary {
     const designMd = await readSource(builtinSpec?.designMdFile ?? 'DESIGN.md', '');
     const brandMeta = slug ? BUILTIN_BRAND_METADATA[slug] : undefined;
     const metadata: Metadata = builtinSpec
-      ? {
-          schemaVersion: 1,
-          id,
-          name: builtinSpec.name,
-          description:
-            brandMeta?.description ??
+      ? this.builtinMetadata(
+          builtinSpec,
+          brandMeta?.description ??
             frontmatterDescription(designMd) ??
             `${builtinSpec.name} design reference`,
-          source: {
-            name: `${builtinSpec.slug} reference · Not affiliated / 非官方`,
-            ...(brandMeta?.url ? { url: brandMeta.url } : {}),
-            license: 'MIT — VoltAgent/awesome-design-md reference',
-          },
-          sessionDesignId: null,
-        }
+        )
       : (JSON.parse(
           (await boundedRead(path.join(directory, 'system.json'))).toString('utf8'),
         ) as Metadata);
     if (slug) {
-      try {
-        metadata.validation = JSON.parse(
-          (await boundedRead(path.join(this.root, `.builtin-${slug}.json`))).toString('utf8'),
-        ) as Validation;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-      }
+      const builtinValidation = await this.readBuiltinValidation(slug);
+      if (builtinValidation) metadata.validation = builtinValidation;
     }
     if (metadata.schemaVersion !== 1 || metadata.id !== id)
       throw new Error('Invalid system metadata');
-    const previewSource = slug
-      ? generateDesignSystemSample(designMd, slug)
-      : await readSource('App.jsx', generateDesignSystemSample(designMd));
-    const sampleMode: LibraryDesignSystemSampleMode = slug
-      ? 'generated'
-      : detectSampleMode(previewSource);
+
+    let previewSource: string;
+    let sampleMode: LibraryDesignSystemSampleMode;
+    if (slug) {
+      try {
+        previewSource = (await boundedRead(path.join(directory, 'App.jsx'))).toString('utf8');
+        sampleMode = 'custom';
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          fileIssues.push(`App.jsx: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        previewSource = generateDesignSystemSample(designMd, slug);
+        sampleMode = 'generated';
+      }
+    } else {
+      previewSource = await readSource('App.jsx', generateDesignSystemSample(designMd));
+      sampleMode = detectSampleMode(previewSource);
+    }
     const hash = createHash('sha256').update(designMd).update('\0').update(previewSource);
     try {
       const resources = new Set([

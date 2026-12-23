@@ -590,6 +590,31 @@ describe('planTieredContextBudget', () => {
     expect(resAtt.degradations.every((d) => d.savedTokens > 0)).toBe(true);
   });
 
+  it('budgets and drops optional workspaceChangesContext at Tier 2 before touching DESIGN.md or AGENTS.md', () => {
+    const res = planTieredContextBudget({
+      contextWindow: 8_192,
+      maxOutputTokens: 2_048,
+      baseSystemPrompt: 's'.repeat(16_000),
+      agentsMd: 'Keep spacing clean.',
+      formattedDesignMd: '---\nname: Brand\n---\n## Tokens\nBlue #2563eb',
+      workspaceChangesContext:
+        '<untrusted_scanned_content type="workspace_changes_since_last_run">\n' +
+        'Modified primary file: App.jsx\n' +
+        'x'.repeat(10_000) +
+        '\n</untrusted_scanned_content>',
+      tools: [],
+      baseUserPrompt: 'Tighten layout',
+      promptImages: 0,
+      history: [],
+    });
+
+    expect(res.degradations.map((d) => d.kind)).toContain('drop_workspace_changes');
+    expect(res.degradations.map((d) => d.kind)).not.toContain('trim_design_md_body');
+    expect(res.degradations.map((d) => d.kind)).not.toContain('trim_agents_md');
+    expect(res.userPrompt).toContain('Blue #2563eb');
+    expect(res.systemPrompt).toContain('Keep spacing clean.');
+  });
+
   it('keeps verified virtual-reference pointers outside untrusted tags and preserves them across Tier 3 trimming/omission', () => {
     const res = planTieredContextBudget({
       contextWindow: 8_192,

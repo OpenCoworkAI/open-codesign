@@ -266,6 +266,30 @@ describe('design system library', () => {
     await expect(customLibrary.get('builtin:sneaky')).rejects.toThrow();
   });
 
+  it('prefers colocated built-in App.jsx with custom sampleMode and falls back on ENOENT', async () => {
+    const customApp = `function App() { return <div data-design-system-canvas>Custom IBM</div>; }
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);`;
+    await writeFile(path.join(dir, 'brands', 'ibm', 'App.jsx'), customApp);
+
+    const listed = await library.list();
+    expect(listed.find((s) => s.id === 'builtin:ibm')?.sampleMode).toBe('custom');
+    expect(listed.find((s) => s.id === 'builtin:vercel')?.sampleMode).toBe('generated');
+
+    const ibmDetail = await library.get('builtin:ibm');
+    expect(ibmDetail.previewSource).toBe(customApp);
+    expect(ibmDetail.system.sampleMode).toBe('custom');
+
+    const forked = await library.fork('builtin:ibm', 'My IBM');
+    expect(forked.previewSource).toBe(customApp);
+    expect(forked.system.sampleMode).toBe('custom');
+
+    const destination = path.join(dir, 'apply-target');
+    await mkdir(destination);
+    await library.apply('builtin:ibm', destination);
+    expect(await readFile(path.join(destination, 'DESIGN.md'), 'utf8')).toContain('Studio');
+    await expect(readFile(path.join(destination, 'App.jsx'))).rejects.toThrow();
+  });
+
   it('requires validationVersion === 2, persists non-blocking warnings, and preserves fresh fileIssues', async () => {
     const personal = await library.create({ name: 'Versioned' });
     // Simulate a legacy v1 validation cache lacking validationVersion.
