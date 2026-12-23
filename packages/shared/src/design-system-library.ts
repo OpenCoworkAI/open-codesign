@@ -3,6 +3,7 @@ export interface LibraryDesignSystem {
   id: string;
   name: string;
   description: string;
+  category?: string;
   builtin: boolean;
   status: 'draft' | 'ready';
   source: { name: string; url?: string; license?: string; systemId?: string };

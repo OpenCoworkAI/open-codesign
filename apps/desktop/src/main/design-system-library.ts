@@ -6,7 +6,7 @@ import type {
   LibraryDesignSystem,
   LibraryDesignSystemDetail,
 } from '@open-codesign/shared';
-import { validateDesignMd } from '@open-codesign/shared/design-md';
+import { parseDesignMd, validateDesignMd } from '@open-codesign/shared/design-md';
 import {
   defaultDesignMd,
   generateDesignSystemSample,
@@ -27,18 +27,199 @@ interface Metadata {
   sessionDesignId: string | null;
   validation?: Validation;
 }
-const BRANDS = ['ibm', 'vercel', 'stripe'] as const;
-const URLS = {
-  ibm: 'https://carbondesignsystem.com',
-  vercel: 'https://vercel.com/geist',
-  stripe: 'https://stripe.com',
-};
-const DESCRIPTIONS = {
-  ibm: 'Precise enterprise layouts / 精确紧凑的企业界面',
-  vercel: 'Minimal monochrome surfaces / 克制的黑白界面',
-  stripe: 'Expressive typography and surfaces / 富有表现力的排版与层次',
+interface BuiltinBrandMetadata {
+  name: string;
+  url: string;
+  description: string;
+  category: string;
+}
+
+interface BuiltinBrandSpec {
+  slug: string;
+  name: string;
+  category?: string;
+  directory: string;
+  designMdFile: string;
+}
+
+const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+const FALLBACK_BRAND_ORDER = ['ibm', 'vercel', 'stripe'] as const;
+
+const BUILTIN_BRAND_METADATA: Record<string, BuiltinBrandMetadata> = {
+  ibm: {
+    name: 'IBM',
+    url: 'https://carbondesignsystem.com',
+    description: 'Precise enterprise layouts / 精确紧凑的企业界面',
+    category: 'Enterprise',
+  },
+  vercel: {
+    name: 'Vercel',
+    url: 'https://vercel.com/geist',
+    description: 'Minimal monochrome surfaces / 克制的黑白界面',
+    category: 'Dev Tools',
+  },
+  stripe: {
+    name: 'Stripe',
+    url: 'https://stripe.com',
+    description: 'Expressive typography and surfaces / 富有表现力的排版与层次',
+    category: 'Fintech',
+  },
+  linear: {
+    name: 'Linear',
+    url: 'https://linear.app',
+    description: 'Keyboard-first dark slate interfaces / 键盘优先的深色石板界面',
+    category: 'Productivity',
+  },
+  figma: {
+    name: 'Figma',
+    url: 'https://figma.com',
+    description: 'Playful color accents with clean tool chrome / 鲜明色彩与克制工具栏',
+    category: 'Design Tools',
+  },
+  notion: {
+    name: 'Notion',
+    url: 'https://notion.so',
+    description: 'Warm paper-like document surfaces / 温暖纸质感的文档界面',
+    category: 'Productivity',
+  },
+  apple: {
+    name: 'Apple',
+    url: 'https://apple.com',
+    description: 'Generous whitespace and optical display type / 充裕留白与精致大字排版',
+    category: 'Consumer',
+  },
+  airbnb: {
+    name: 'Airbnb',
+    url: 'https://airbnb.com',
+    description: 'Warm hospitality grids and tactile coral accents / 温暖旅居网格与珊瑚红强调',
+    category: 'Consumer',
+  },
+  spotify: {
+    name: 'Spotify',
+    url: 'https://spotify.com',
+    description: 'Bold dark media canvas with vibrant green accents / 深色媒体画布与鲜亮绿强调',
+    category: 'Media',
+  },
+  cursor: {
+    name: 'Cursor',
+    url: 'https://cursor.com',
+    description: 'Pure-black monochrome editorial developer chrome / 纯黑单色编辑感开发界面',
+    category: 'Dev Tools',
+  },
+  supabase: {
+    name: 'Supabase',
+    url: 'https://supabase.com',
+    description: 'Warm dark developer console with mint accents / 暖深色开发者台与薄荷绿强调',
+    category: 'Dev Tools',
+  },
+  posthog: {
+    name: 'PostHog',
+    url: 'https://posthog.com',
+    description: 'Cream paper surfaces with crisp neo-brutalist borders / 米白纸面与硬朗新粗野边框',
+    category: 'Dev Tools',
+  },
+  framer: {
+    name: 'Framer',
+    url: 'https://framer.com',
+    description: 'Oversized display type with crisp bright-blue accents / 醒目大字排版与明亮蓝强调',
+    category: 'Design Tools',
+  },
+  runwayml: {
+    name: 'Runway',
+    url: 'https://runwayml.com',
+    description: 'Minimal cinema-black creative studio aesthetic / 极简暗黑影像工作室风格',
+    category: 'AI',
+  },
+  mistral: {
+    name: 'Mistral',
+    url: 'https://mistral.ai',
+    description: 'Warm editorial cream paired with flame-orange accents / 暖色编辑米白与烈焰橙强调',
+    category: 'AI',
+  },
+  elevenlabs: {
+    name: 'ElevenLabs',
+    url: 'https://elevenlabs.io',
+    description: 'Monochrome editorial layout built for audio clarity / 单色编辑感与清晰音频层次',
+    category: 'AI',
+  },
+  coinbase: {
+    name: 'Coinbase',
+    url: 'https://coinbase.com',
+    description: 'Clean institutional finance with confident royal blue / 稳健金融界面与皇家蓝强调',
+    category: 'Fintech',
+  },
+  revolut: {
+    name: 'Revolut',
+    url: 'https://revolut.com',
+    description: 'Crisp modern neobank surfaces and bold display type / 现代数字银行与醒目数字排版',
+    category: 'Fintech',
+  },
+  nike: {
+    name: 'Nike',
+    url: 'https://nike.com',
+    description: 'Sharp editorial sportswear grids and bold headlines / 利落运动杂志网格与粗体标题',
+    category: 'Retail',
+  },
+  ferrari: {
+    name: 'Ferrari',
+    url: 'https://ferrari.com',
+    description:
+      'Cinematic black surfaces with restrained racing red / 电影感纯黑画布与克制法拉利红',
+    category: 'Luxury',
+  },
+  spacex: {
+    name: 'SpaceX',
+    url: 'https://spacex.com',
+    description: 'Stark mission-control dark canvas and spare chrome / 极简任务控制暗黑界面',
+    category: 'Tech',
+  },
+  starbucks: {
+    name: 'Starbucks',
+    url: 'https://starbucks.com',
+    description: 'Heritage house green warmed by ivory editorial bands / 经典深绿与象牙白柔和层次',
+    category: 'Retail',
+  },
+  shopify: {
+    name: 'Shopify',
+    url: 'https://shopify.com',
+    description: 'Calm commerce-focused surfaces with merchant green / 沉稳电商后台与标志性绿强调',
+    category: 'E-commerce',
+  },
+  raycast: {
+    name: 'Raycast',
+    url: 'https://raycast.com',
+    description:
+      'Polished dark command-palette aesthetic with coral red / 精致暗黑命令面板与珊瑚红强调',
+    category: 'Productivity',
+  },
+  'cal-com': {
+    name: 'Cal.com',
+    url: 'https://cal.com',
+    description:
+      'Calm monochrome scheduling UI with geometric headings / 克制单色日程界面与几何标题',
+    category: 'SaaS',
+  },
 };
 const MAX_BYTES = 4 * 1024 * 1024;
+
+function isWithinDir(root: string, candidate: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function fallbackBrandRank(slug: string): number {
+  const index = FALLBACK_BRAND_ORDER.indexOf(slug as (typeof FALLBACK_BRAND_ORDER)[number]);
+  return index === -1 ? FALLBACK_BRAND_ORDER.length : index;
+}
+
+function frontmatterDescription(raw: string): string | undefined {
+  try {
+    const desc = parseDesignMd(raw).frontmatter['description'];
+    return typeof desc === 'string' && desc.trim() ? desc.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Reject junctions as well as final-file symlinks before any read/write/delete. */
 async function safePath(file: string): Promise<void> {
@@ -168,9 +349,84 @@ export class DesignSystemLibrary {
     await writeFile(temp, `${JSON.stringify(metadata, null, 2)}\n`, { flag: 'wx' });
     await rename(temp, path.join(directory, 'system.json'));
   }
+  private async resolveBuiltins(): Promise<BuiltinBrandSpec[]> {
+    await safePath(this.builtinRoot);
+    const manifestPath = path.join(this.builtinRoot, 'manifest.json');
+    try {
+      const raw = (await boundedRead(manifestPath)).toString('utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        Array.isArray((parsed as { brands?: unknown }).brands)
+      ) {
+        const specs: BuiltinBrandSpec[] = [];
+        const seen = new Set<string>();
+        for (const entry of (parsed as { brands: unknown[] }).brands) {
+          if (typeof entry !== 'object' || entry === null) continue;
+          const record = entry as Record<string, unknown>;
+          const slug = typeof record['slug'] === 'string' ? record['slug'].trim() : '';
+          const relPath = typeof record['path'] === 'string' ? record['path'].trim() : '';
+          if (!SLUG_RE.test(slug) || seen.has(slug) || !relPath) continue;
+          const fullPath = path.resolve(this.builtinRoot, relPath);
+          if (!isWithinDir(this.builtinRoot, fullPath) || path.basename(fullPath) !== 'DESIGN.md')
+            continue;
+          const directory = path.dirname(fullPath);
+          if (!isWithinDir(this.builtinRoot, directory)) continue;
+          const meta = BUILTIN_BRAND_METADATA[slug];
+          const name =
+            typeof record['name'] === 'string' && record['name'].trim()
+              ? record['name'].trim()
+              : (meta?.name ?? slug);
+          const category =
+            typeof record['category'] === 'string' && record['category'].trim()
+              ? record['category'].trim()
+              : meta?.category;
+          seen.add(slug);
+          specs.push({
+            slug,
+            name,
+            ...(category ? { category } : {}),
+            directory,
+            designMdFile: path.basename(fullPath),
+          });
+        }
+        return specs;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+
+    const entries = await readdir(this.builtinRoot, { withFileTypes: true }).catch(
+      (err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return [];
+        throw err;
+      },
+    );
+    const slugs = entries
+      .filter((entry) => entry.isDirectory() && SLUG_RE.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((a, b) => {
+        const rankDiff = fallbackBrandRank(a) - fallbackBrandRank(b);
+        return rankDiff !== 0 ? rankDiff : a.localeCompare(b);
+      });
+    return slugs.map((slug) => {
+      const meta = BUILTIN_BRAND_METADATA[slug];
+      return {
+        slug,
+        name: meta?.name ?? slug,
+        ...(meta?.category ? { category: meta.category } : {}),
+        directory: path.join(this.builtinRoot, slug),
+        designMdFile: 'DESIGN.md',
+      };
+    });
+  }
   async list(): Promise<LibraryDesignSystem[]> {
-    const result: LibraryDesignSystem[] = [];
-    for (const slug of BRANDS) result.push((await this.get(`builtin:${slug}`)).system);
+    const builtins = await this.resolveBuiltins();
+    const builtinDetails = await Promise.all(
+      builtins.map((spec) => this.loadDetail(`builtin:${spec.slug}`, spec)),
+    );
+    const result: LibraryDesignSystem[] = builtinDetails.map((detail) => detail.system);
     await safePath(this.root);
     const entries = await readdir(this.root, { withFileTypes: true }).catch(
       (err: NodeJS.ErrnoException) => {
@@ -189,9 +445,21 @@ export class DesignSystemLibrary {
     return result;
   }
   async get(id: string): Promise<LibraryDesignSystemDetail> {
-    const slug = BRANDS.find((s) => id === `builtin:${s}`);
-    if (id.startsWith('builtin:') && !slug) throw new Error('Unknown built-in system');
-    const directory = slug ? path.join(this.builtinRoot, slug) : this.directory(id);
+    if (id.startsWith('builtin:')) {
+      const slug = id.slice('builtin:'.length);
+      const builtins = await this.resolveBuiltins();
+      const spec = builtins.find((entry) => entry.slug === slug);
+      if (!spec) throw new Error('Unknown built-in system');
+      return this.loadDetail(id, spec);
+    }
+    return this.loadDetail(id, null);
+  }
+  private async loadDetail(
+    id: string,
+    builtinSpec: BuiltinBrandSpec | null,
+  ): Promise<LibraryDesignSystemDetail> {
+    const slug = builtinSpec?.slug;
+    const directory = builtinSpec ? builtinSpec.directory : this.directory(id);
     await safePath(directory);
     const fileIssues: string[] = [];
     const readSource = async (name: string, fallback: string): Promise<string> => {
@@ -202,16 +470,20 @@ export class DesignSystemLibrary {
         return fallback;
       }
     };
-    const designMd = await readSource('DESIGN.md', '');
-    const metadata: Metadata = slug
+    const designMd = await readSource(builtinSpec?.designMdFile ?? 'DESIGN.md', '');
+    const brandMeta = slug ? BUILTIN_BRAND_METADATA[slug] : undefined;
+    const metadata: Metadata = builtinSpec
       ? {
           schemaVersion: 1,
           id,
-          name: slug === 'ibm' ? 'IBM' : slug === 'vercel' ? 'Vercel' : 'Stripe',
-          description: DESCRIPTIONS[slug],
+          name: builtinSpec.name,
+          description:
+            brandMeta?.description ??
+            frontmatterDescription(designMd) ??
+            `${builtinSpec.name} design reference`,
           source: {
-            name: `${slug} reference · Not affiliated / 非官方`,
-            url: URLS[slug],
+            name: `${builtinSpec.slug} reference · Not affiliated / 非官方`,
+            ...(brandMeta?.url ? { url: brandMeta.url } : {}),
             license: 'MIT — VoltAgent/awesome-design-md reference',
           },
           sessionDesignId: null,
@@ -267,6 +539,7 @@ export class DesignSystemLibrary {
         id,
         name: metadata.name,
         description: metadata.description,
+        ...(builtinSpec?.category ? { category: builtinSpec.category } : {}),
         builtin: Boolean(slug),
         status: (slug || current) && issues.length === 0 ? 'ready' : 'draft',
         source: metadata.source,

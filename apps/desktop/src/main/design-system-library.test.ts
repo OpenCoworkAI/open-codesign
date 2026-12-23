@@ -212,4 +212,57 @@ describe('design system library', () => {
     await writeFile(path.join(source, 'DESIGN.md'), `${VALID}\n![Logo](missing.svg)`);
     await expect(library.importFile(path.join(source, 'DESIGN.md'), 'Missing')).rejects.toThrow();
   });
+
+  it('loads all 25 bundled manifest brands as ready read-only systems with metadata', async () => {
+    const bundledRoot = path.resolve('resources/templates/brand-refs');
+    const manifest = JSON.parse(
+      await readFile(path.join(bundledRoot, 'manifest.json'), 'utf8'),
+    ) as {
+      brands: Array<{ slug: string; name: string; category: string }>;
+    };
+    const bundledLibrary = new DesignSystemLibrary({
+      root: path.join(dir, 'bundled-library'),
+      builtinRoot: bundledRoot,
+    });
+    const builtins = (await bundledLibrary.list()).filter((s) => s.builtin);
+    expect(builtins).toHaveLength(25);
+    expect(builtins.map((s) => s.id)).toEqual(manifest.brands.map((b) => `builtin:${b.slug}`));
+    for (const system of builtins) {
+      expect(system.status, system.id).toBe('ready');
+      expect(system.issues, system.id).toEqual([]);
+      expect(system.category, system.id).toBeTruthy();
+      expect(system.source.url, system.id).toMatch(/^https:\/\//);
+      expect(system.source.license, system.id).toContain('MIT');
+    }
+    const linear = await bundledLibrary.get('builtin:linear');
+    expect(linear.system.name).toBe('Linear');
+    expect(linear.system.category).toBe('Productivity');
+    expect(linear.previewSource).toContain('ReactDOM.createRoot');
+  });
+
+  it('ignores unsafe manifest entries while loading valid manifest brands', async () => {
+    const manifestRoot = path.join(dir, 'manifest-brands');
+    await mkdir(path.join(manifestRoot, 'acme'), { recursive: true });
+    await writeFile(path.join(manifestRoot, 'acme', 'DESIGN.md'), VALID);
+    await writeFile(
+      path.join(manifestRoot, 'manifest.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        brands: [
+          { slug: 'acme', name: 'Acme', category: 'SaaS', path: 'acme/DESIGN.md' },
+          { slug: '../escape', name: 'Escape', category: 'Bad', path: '../escape/DESIGN.md' },
+          { slug: 'sneaky', name: 'Sneaky', category: 'Bad', path: '../outside/DESIGN.md' },
+        ],
+      }),
+    );
+    const customLibrary = new DesignSystemLibrary({
+      root: path.join(dir, 'manifest-library'),
+      builtinRoot: manifestRoot,
+    });
+    const systems = await customLibrary.list();
+    expect(systems.map((s) => s.id)).toEqual(['builtin:acme']);
+    expect(systems[0]?.name).toBe('Acme');
+    expect(systems[0]?.category).toBe('SaaS');
+    await expect(customLibrary.get('builtin:sneaky')).rejects.toThrow();
+  });
 });

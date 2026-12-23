@@ -1,21 +1,28 @@
-import { useT } from '@open-codesign/i18n';
+import { useT, useTranslation } from '@open-codesign/i18n';
 import { buildPreviewDocument } from '@open-codesign/runtime';
 import type { LibraryDesignSystem, LibraryDesignSystemDetail } from '@open-codesign/shared';
 import { Copy, Download, Plus, Upload, X } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ibmThumbnail from '../../assets/design-systems/ibm.png';
-import stripeThumbnail from '../../assets/design-systems/stripe.png';
-import vercelThumbnail from '../../assets/design-systems/vercel.png';
 import { useCodesignStore } from '../../store';
 import { DesignSystemDetail } from './DesignSystemDetail';
-import { editLibrarySystem, groupDesignSystems } from './design-system-actions';
+import {
+  collectBuiltinCategories,
+  editLibrarySystem,
+  groupDesignSystems,
+} from './design-system-actions';
 import './DesignSystemsTab.css';
 
-const builtinThumbnails: Record<string, string> = {
-  'builtin:ibm': ibmThumbnail,
-  'builtin:vercel': vercelThumbnail,
-  'builtin:stripe': stripeThumbnail,
-};
+const thumbnailModules = import.meta.glob<string>('../../assets/design-systems/*.png', {
+  eager: true,
+  import: 'default',
+});
+
+const builtinThumbnails: Record<string, string> = Object.fromEntries(
+  Object.entries(thumbnailModules).flatMap(([filePath, url]) => {
+    const match = /\/([^/]+)\.png$/i.exec(filePath);
+    return match?.[1] ? [[`builtin:${match[1]}`, url]] : [];
+  }),
+);
 
 export function SystemDialog({
   children,
@@ -59,6 +66,7 @@ export function SystemDialog({
 
 export function DesignSystemsTab() {
   const t = useT();
+  const { i18n } = useTranslation();
   const hubTab = useCodesignStore((s) => s.hubTab);
   const designs = useCodesignStore((s) => s.designs);
   const generating = useCodesignStore((s) => s.generationByDesign);
@@ -69,6 +77,7 @@ export function DesignSystemsTab() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [sourceId, setSourceId] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -105,6 +114,13 @@ export function DesignSystemsTab() {
     };
   }, [hubTab, refresh]);
   const groups = groupDesignSystems(systems);
+  const categories = useMemo(() => collectBuiltinCategories(systems), [systems]);
+  const activeCategory =
+    categoryFilter === 'all' || categories.includes(categoryFilter) ? categoryFilter : 'all';
+  const visibleBuiltins =
+    activeCategory === 'all'
+      ? groups.builtin
+      : groups.builtin.filter((system) => system.category === activeCategory);
   const running = detail?.system.sessionDesignId
     ? Boolean(generating[detail.system.sessionDesignId])
     : false;
@@ -121,6 +137,18 @@ export function DesignSystemsTab() {
       return '';
     }
   }, [detail]);
+
+  function categoryLabel(category: string): string {
+    const key = `library.categories.${category}`;
+    return i18n.exists(key) ? t(key) : category;
+  }
+
+  function cardDescription(system: LibraryDesignSystem): string {
+    if (!system.builtin) return system.description;
+    const slug = system.id.split(':')[1];
+    const key = slug ? `library.brand.${slug}` : undefined;
+    return key && i18n.exists(key) ? t(key) : system.description;
+  }
 
   function show(system: LibraryDesignSystem) {
     setForm(null);
@@ -153,7 +181,7 @@ export function DesignSystemsTab() {
                   {t(system.status === 'ready' ? 'library.ready' : 'library.draft')}
                 </span>
               </div>
-              <p>{system.description}</p>
+              <p>{cardDescription(system)}</p>
               <small>{system.source.name}</small>
             </div>
           </button>
@@ -230,8 +258,30 @@ export function DesignSystemsTab() {
         )}
         {!loaded && <p role="status">{t('library.loading')}</p>}
         <section className="system-group">
-          <h3>{t('library.builtin')}</h3>
-          {cards(groups.builtin)}
+          <div className="system-group-header">
+            <h3>{t('library.builtin')}</h3>
+            {categories.length > 1 && (
+              <div
+                role="tablist"
+                aria-label={t('library.builtin')}
+                className="system-category-filters"
+              >
+                {['all', ...categories].map((category) => (
+                  <button
+                    key={category}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCategory === category}
+                    className="system-category-pill"
+                    onClick={() => setCategoryFilter(category)}
+                  >
+                    {categoryLabel(category)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {cards(visibleBuiltins)}
         </section>
         <section className="system-group">
           <h3>{t('library.mine')}</h3>

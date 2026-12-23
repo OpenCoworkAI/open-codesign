@@ -245,3 +245,42 @@ describe('LiteLLM connection diagnostics', () => {
     await setLocale('en');
   });
 });
+
+describe('design system library brand translations', () => {
+  it.each(
+    availableLocales,
+  )('defines all 25 built-in brand descriptions and categories in %s', async (locale) => {
+    const { i18n } = await import('./index');
+    await initI18n(locale);
+    const englishBrands = i18n.getResource('en', 'translation', 'library.brand') as Record<
+      string,
+      string
+    >;
+    const localizedBrands = i18n.getResource(locale, 'translation', 'library.brand') as Record<
+      string,
+      string
+    >;
+    expect(Object.keys(englishBrands)).toHaveLength(25);
+    expect(Object.keys(localizedBrands).sort()).toEqual(Object.keys(englishBrands).sort());
+    for (const [slug, text] of Object.entries(localizedBrands)) {
+      expect(typeof text, `${locale}:brand:${slug}`).toBe('string');
+      expect(text.trim().length, `${locale}:brand:${slug}`).toBeGreaterThan(0);
+    }
+
+    const englishCategories = i18n.getResource('en', 'translation', 'library.categories') as Record<
+      string,
+      string
+    >;
+    const localizedCategories = i18n.getResource(
+      locale,
+      'translation',
+      'library.categories',
+    ) as Record<string, string>;
+    expect(Object.keys(localizedCategories).sort()).toEqual(Object.keys(englishCategories).sort());
+    for (const [category, text] of Object.entries(localizedCategories)) {
+      expect(typeof text, `${locale}:category:${category}`).toBe('string');
+      expect(text.trim().length, `${locale}:category:${category}`).toBeGreaterThan(0);
+    }
+    await setLocale('en');
+  });
+});
