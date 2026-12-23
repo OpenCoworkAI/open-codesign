@@ -25,6 +25,8 @@ const systems: CodesignApi['designSystems'] = {
   validate: (id) => rpc('design-systems:v1:validate', { id }),
   update: (id, name, description) => rpc('design-systems:v1:update', { id, name, description }),
   import: (designId) => rpc('design-systems:v1:import', { designId }),
+  resetSample: (id, expectedFingerprint) =>
+    rpc('design-systems:v1:reset-sample', { id, expectedFingerprint }),
   remove: (id) => rpc('design-systems:v1:delete', { id }),
   export: (id) => rpc('design-systems:v1:export', { id }),
 };

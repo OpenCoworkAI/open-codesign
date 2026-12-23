@@ -339,20 +339,62 @@
   overflow-wrap: anywhere;
 }
 .system-detail-origin summary,
-.system-detail-issues summary {
+.system-detail-issues summary,
+.system-detail-warnings summary {
   cursor: pointer;
   margin-top: var(--space-2);
 }
 .system-detail-issues {
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-error);
   border-radius: var(--radius-md);
   padding: var(--space-3);
 }
-.system-detail-issues li {
+.system-detail-issues summary {
+  color: var(--color-error);
+  font-weight: 600;
+  margin-top: 0;
+}
+.system-detail-issues li,
+.system-detail-warnings li {
   margin-top: var(--space-2);
   overflow-wrap: anywhere;
+}
+.system-detail-warnings {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-warning, var(--color-border));
+  background: var(--color-background-secondary);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+.system-detail-warnings summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-warning, var(--color-text-primary));
+  font-weight: 600;
+  margin-top: 0;
+}
+.system-detail-sample-mode {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-background-secondary);
+  padding: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+.system-detail-sample-mode strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.system-status-warning {
+  border-color: var(--color-warning, var(--color-border));
+  color: var(--color-warning, var(--color-text-primary));
 }
 .system-detail-preview {
   display: flex;
