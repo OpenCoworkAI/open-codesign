@@ -1433,9 +1433,32 @@ async function generateViaAgentInternal(
   };
   const requestTimeoutMs = input.requestTimeoutMs;
 
+  const { history: budgetedHistory, ...budget } = planContextBudget({
+    contextWindow: piModel.contextWindow,
+    maxOutputTokens: piModel.maxTokens,
+    systemPrompt: augmentedSystemPrompt,
+    tools,
+    prompt: userContent,
+    promptImages: promptImages.length,
+    history: historyAsAgentMessages,
+  });
+  log.info('[generate] step=context_budget', { ...ctx, ...budget });
+  // Request no more output than the budget reserves, so input and output fit the window.
+  piModel.maxTokens = budget.outputReserve;
+
   // Factory for creating agents with a given message history. Used for both
   // the initial agent and retry agents that continue the interrupted transcript.
   const nativeStream = deps.nativeSearch ? createNativeSearchStream(deps.nativeSearch) : undefined;
+  const availableConversationTokens = Math.max(
+    0,
+    piModel.contextWindow - budget.outputReserve - budget.systemTokens - budget.toolTokens,
+  );
+  // Share one segmented transformContext across retries in the same run so
+  // frozen compaction boundaries and provider KV prefix caches survive retries.
+  const transformContext = buildTransformContext(log, deps.onAggressivePrune, {
+    contextWindowTokens: piModel.contextWindow,
+    availableBudgetBytes: availableConversationTokens * 4,
+  });
   const createRetryAgent = (
     messages: AgentMessage[],
     retryThinkingLevel = thinkingLevel,
@@ -1455,7 +1478,7 @@ async function generateViaAgentInternal(
           (m): m is PiAiMessage =>
             m.role === 'user' || m.role === 'assistant' || m.role === 'toolResult',
         ),
-      transformContext: buildTransformContext(log, deps.onAggressivePrune),
+      transformContext,
       beforeToolCall: async (context, signal) => {
         if (input.signal?.aborted || signal?.aborted) {
           return { block: true, reason: 'Generation cancelled' };
@@ -1539,18 +1562,6 @@ async function generateViaAgentInternal(
     return retryAgent;
   };
 
-  const { history: budgetedHistory, ...budget } = planContextBudget({
-    contextWindow: piModel.contextWindow,
-    maxOutputTokens: piModel.maxTokens,
-    systemPrompt: augmentedSystemPrompt,
-    tools,
-    prompt: userContent,
-    promptImages: promptImages.length,
-    history: historyAsAgentMessages,
-  });
-  log.info('[generate] step=context_budget', { ...ctx, ...budget });
-  // Request no more output than the budget reserves, so input and output fit the window.
-  piModel.maxTokens = budget.outputReserve;
   let agent = createRetryAgent(budgetedHistory);
   const admitRun = async (run: () => Promise<void>): Promise<void> => {
     assertNotCancelled();
