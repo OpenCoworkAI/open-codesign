@@ -1,4 +1,4 @@
-import { useT } from '@open-codesign/i18n';
+import { useT, useTranslation } from '@open-codesign/i18n';
 import type { LibraryDesignSystemDetail } from '@open-codesign/shared';
 import { ArrowLeft, Check, ChevronDown, FileText, Maximize2 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
@@ -195,13 +195,15 @@ export function DesignSystemDetail({
   children: ReactNode;
 }) {
   const t = useT();
+  const { i18n } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   const { system } = detail;
   useEffect(() => {
     heading.current?.focus();
   }, []);
   const brand = system.builtin ? system.id.split(':')[1] : undefined;
-  const description = brand ? t(`library.brand.${brand}`) : system.description;
+  const brandKey = brand ? `library.brand.${brand}` : undefined;
+  const description = brandKey && i18n.exists(brandKey) ? t(brandKey) : system.description;
   return (
     <section className="system-detail" aria-label={system.name}>
       <header className="system-detail-header">

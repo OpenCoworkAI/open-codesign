@@ -6,6 +6,19 @@ export function groupDesignSystems<T extends { builtin: boolean }>(
   return { builtin: systems.filter((s) => s.builtin), personal: systems.filter((s) => !s.builtin) };
 }
 
+export function collectBuiltinCategories<T extends { builtin: boolean; category?: string }>(
+  systems: T[],
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const system of systems) {
+    if (!system.builtin || !system.category || seen.has(system.category)) continue;
+    seen.add(system.category);
+    result.push(system.category);
+  }
+  return result;
+}
+
 export async function editLibrarySystem(id: string, prompt?: string): Promise<void> {
   const api = window.codesign?.designSystems;
   if (!api) throw new Error('Design system library unavailable');

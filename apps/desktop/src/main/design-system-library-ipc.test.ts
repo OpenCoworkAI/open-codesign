@@ -98,12 +98,14 @@ describe('design system IPC', () => {
     await expect(call('list')).rejects.toMatchObject({ code: 'IPC_NOT_FOUND' });
     expect(handlers.size).toBe(10);
     vi.mocked(resolveBundledTemplatesDir).mockReturnValue(path.resolve('resources/templates'));
+    const manifest = JSON.parse(
+      await readFile(path.resolve('resources/templates/brand-refs/manifest.json'), 'utf8'),
+    ) as { brands: Array<{ slug: string }> };
     const systems = (await call('list')) as Array<{ id: string }>;
-    expect(systems.map((system) => system.id)).toEqual([
-      'builtin:ibm',
-      'builtin:vercel',
-      'builtin:stripe',
-    ]);
+    expect(systems.map((system) => system.id)).toEqual(
+      manifest.brands.map((brand) => `builtin:${brand.slug}`),
+    );
+    expect(systems).toHaveLength(25);
   });
   it('uses current bundled built-ins without replacing an existing user-owned reference', async () => {
     vi.mocked(app.getPath).mockReturnValue(root);
