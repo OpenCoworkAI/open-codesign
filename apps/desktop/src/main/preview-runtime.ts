@@ -221,14 +221,36 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         }
         // Capture board thumbnails before runBoardProbe clicks an interactive control
         // so validated design-system previews reflect the initial rendered state.
-        let preBoardProbeScreenshot: string | undefined;
-        if (opts.boardProbe && opts.vision) {
-          const png = await boundedPreview(
-            page.screenshot({ type: 'png', encoding: 'base64' }),
+        let preBoardProbeCapture:
+          | { screenshot: string; imageSize?: { width: number; height: number } }
+          | undefined;
+        const captureBoundedScreenshot = async (): Promise<{
+          screenshot: string;
+          imageSize?: { width: number; height: number };
+        }> => {
+          const rawJpeg = await boundedPreview(
+            page.screenshot({
+              type: 'jpeg',
+              quality: DEFAULT_PREVIEW_JPEG_QUALITY,
+              encoding: 'base64',
+            }),
             2000,
             opts.signal,
           );
-          preBoardProbeScreenshot = `data:image/png;base64,${png}`;
+          const encoded = encodeBoundedPreviewImage(Buffer.from(rawJpeg, 'base64'), {
+            maxEdgePx: DEFAULT_MAX_VISUAL_EDGE_PX,
+            jpegQuality: DEFAULT_PREVIEW_JPEG_QUALITY,
+            fallbackMimeType: 'image/jpeg',
+          });
+          return {
+            screenshot: `data:${encoded.mimeType};base64,${encoded.base64}`,
+            ...(encoded.width !== undefined && encoded.height !== undefined
+              ? { imageSize: { width: encoded.width, height: encoded.height } }
+              : {}),
+          };
+        };
+        if (opts.boardProbe && opts.vision) {
+          preBoardProbeCapture = await captureBoundedScreenshot();
         }
         if (opts.boardProbe) {
           boardCheck = await runBoardProbe(page, opts.signal, () => ({
@@ -297,27 +319,10 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         }
 
         if (opts.vision) {
-          if (preBoardProbeScreenshot !== undefined) {
-            result.screenshot = preBoardProbeScreenshot;
-          } else {
-            const rawJpeg = await boundedPreview(
-              page.screenshot({
-                type: 'jpeg',
-                quality: DEFAULT_PREVIEW_JPEG_QUALITY,
-                encoding: 'base64',
-              }),
-              2000,
-              opts.signal,
-            );
-            const encoded = encodeBoundedPreviewImage(Buffer.from(rawJpeg, 'base64'), {
-              maxEdgePx: DEFAULT_MAX_VISUAL_EDGE_PX,
-              jpegQuality: DEFAULT_PREVIEW_JPEG_QUALITY,
-              fallbackMimeType: 'image/jpeg',
-            });
-            result.screenshot = `data:${encoded.mimeType};base64,${encoded.base64}`;
-            if (encoded.width !== undefined && encoded.height !== undefined) {
-              result.imageSize = { width: encoded.width, height: encoded.height };
-            }
+          const captured = preBoardProbeCapture ?? (await captureBoundedScreenshot());
+          result.screenshot = captured.screenshot;
+          if (captured.imageSize !== undefined) {
+            result.imageSize = captured.imageSize;
           }
         }
 
