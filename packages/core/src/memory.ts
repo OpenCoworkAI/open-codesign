@@ -73,6 +73,27 @@ export function serializeMessagesForMemory(messages: AgentMessage[]): string {
       const text = extractTextFromContent((msg as { content?: unknown }).content);
       if (text.length > 0) lines.push(`[${role}]\n${text}`);
     } else if (role === 'toolResult') {
+      const details = (msg as { details?: unknown }).details;
+      const detailsRec =
+        details !== null && typeof details === 'object'
+          ? (details as Record<string, unknown>)
+          : null;
+      const nestedResult =
+        detailsRec && typeof detailsRec['result'] === 'object' && detailsRec['result'] !== null
+          ? (detailsRec['result'] as Record<string, unknown>)
+          : null;
+      if (nestedResult?.['virtualReference'] === true) {
+        const refPath = typeof detailsRec?.['path'] === 'string' ? detailsRec['path'] : 'reference';
+        const range = Array.isArray(nestedResult['viewRange'])
+          ? (nestedResult['viewRange'] as unknown[])
+          : null;
+        const rangePart =
+          range && typeof range[0] === 'number' && typeof range[1] === 'number'
+            ? ` lines ${range[0]}-${range[1]}`
+            : '';
+        lines.push(`[tool_result]\n[read-only extracted reference ${refPath}${rangePart} viewed]`);
+        continue;
+      }
       const text = extractTextFromContent((msg as { content?: unknown }).content);
       if (text.length > 0) {
         const truncated =

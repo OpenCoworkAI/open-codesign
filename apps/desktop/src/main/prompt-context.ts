@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { open, readFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -21,6 +22,7 @@ import {
   stripHtmlTags,
 } from '@open-codesign/shared/html-utils';
 import type { DocumentTextLimits, OoxmlFormat } from './document-text';
+import type { MountedReferenceEntry } from './reference-overlay';
 import { resolveSafeWorkspaceChildPath } from './workspace-reader';
 
 const TEXT_EXTS = new Set([
@@ -110,6 +112,9 @@ const DOCUMENT_FORMATS: Record<string, OoxmlFormat> = {
   '.xlsx': 'xlsx',
 };
 const MAX_URL_EXCERPT_CHARS = 1_200;
+const MAX_URL_TITLE_CHARS = 200;
+const MAX_URL_DESCRIPTION_CHARS = 500;
+const MIN_VIRTUAL_MOUNT_CHARS = 800;
 const MAX_URL_RESPONSE_BYTES = 256_000;
 const MAX_REFERENCE_URL_REDIRECTS = 3;
 const MAX_PROJECT_CONTEXT_CHARS = 10_000;
@@ -581,6 +586,7 @@ async function readDocumentAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
   format: OoxmlFormat,
+  mountedReferences: MountedReferenceEntry[],
 ): Promise<AttachmentContext> {
   const label = format.toUpperCase();
   let bytes: Buffer;
@@ -642,10 +648,27 @@ async function readDocumentAttachment(
     return { name: file.name, path: promptPath, note: `${label} file with no text in it.` };
   }
   const truncated = full.length > MAX_ATTACHMENT_CHARS;
+  const shouldMount = full.length > MIN_VIRTUAL_MOUNT_CHARS;
+  const mountId = shouldMount ? `att-${randomUUID()}` : undefined;
+  if (mountId !== undefined) {
+    mountedReferences.push({
+      mountId,
+      suggestedFilename: file.name,
+      sourceLabel: file.name,
+      sourceKind: 'attachment',
+      fullText: full,
+      ...(truncated
+        ? {
+            extractionTruncatedNote: `Text extracted from ${label} under bounded document limits.`,
+          }
+        : {}),
+    });
+  }
   return {
     name: file.name,
     path: promptPath,
     excerpt: full.slice(0, MAX_ATTACHMENT_CHARS),
+    ...(mountId !== undefined ? { mountId } : {}),
     note: `Text extracted from a ${label} file; layout, images and charts are not included.${
       truncated ? ` Excerpt truncated to the first ${MAX_ATTACHMENT_CHARS} characters.` : ''
     }`,
@@ -655,6 +678,7 @@ async function readDocumentAttachment(
 async function readAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
+  mountedReferences: MountedReferenceEntry[],
 ): Promise<AttachmentContext> {
   const extension = extname(file.name).toLowerCase();
   const imageMimeType = IMAGE_MIME_TYPES[extension];
@@ -675,8 +699,9 @@ async function readAttachment(
   }
 
   const documentFormat = DOCUMENT_FORMATS[extension];
-  if (documentFormat !== undefined)
-    return readDocumentAttachment(file, workspaceRoot, documentFormat);
+  if (documentFormat !== undefined) {
+    return readDocumentAttachment(file, workspaceRoot, documentFormat, mountedReferences);
+  }
 
   let buffer: Buffer;
   let handle: Awaited<ReturnType<typeof open>> | null = null;
@@ -764,11 +789,23 @@ async function readAttachment(
   }
 
   const fullText = buffer.toString('utf8');
+  const shouldMount = !inWorkspace && fullText.length > MIN_VIRTUAL_MOUNT_CHARS;
+  const mountId = shouldMount ? `att-${randomUUID()}` : undefined;
+  if (mountId !== undefined) {
+    mountedReferences.push({
+      mountId,
+      suggestedFilename: file.name,
+      sourceLabel: file.name,
+      sourceKind: 'attachment',
+      fullText,
+    });
+  }
   return {
     name: file.name,
     path: promptPath,
     excerpt: cleanText(fullText, MAX_ATTACHMENT_CHARS),
     workspaceReadable: inWorkspace,
+    ...(mountId !== undefined ? { mountId } : {}),
     note:
       Buffer.byteLength(fullText, 'utf8') > MAX_ATTACHMENT_CHARS
         ? 'Excerpt truncated to the most relevant leading content.'
@@ -962,6 +999,7 @@ async function inspectReferenceUrl(
   url: string,
   resolveReferenceHost: ReferenceHostResolver,
   fetchReference: ReferenceFetcher,
+  mountedReferences: MountedReferenceEntry[],
 ): Promise<ReferenceUrlContext> {
   const initialSafeUrl = parseReferenceHttpUrl(url).toString();
   const controller = new AbortController();
@@ -989,14 +1027,37 @@ async function inspectReferenceUrl(
     }
 
     const html = await readResponseText(response, fetchedUrl);
-    const title = extractHtmlElementInner(html, 'title')?.trim();
-    const description = metaDescription(html);
+    const rawTitle = extractHtmlElementInner(html, 'title')?.trim();
+    const title = rawTitle ? cleanText(rawTitle, MAX_URL_TITLE_CHARS) : undefined;
+    const rawDescription = metaDescription(html);
+    const description = rawDescription
+      ? cleanText(rawDescription, MAX_URL_DESCRIPTION_CHARS)
+      : undefined;
+    const fullStripped = stripHtml(html);
+    const shouldMount = fullStripped.length > MIN_VIRTUAL_MOUNT_CHARS;
+    const mountId = shouldMount ? `url-${randomUUID()}` : undefined;
+    if (mountId !== undefined) {
+      let hostSlug = 'reference-url';
+      try {
+        hostSlug = `url-${new URL(fetchedUrl).hostname}`;
+      } catch {
+        // fallback slug
+      }
+      mountedReferences.push({
+        mountId,
+        suggestedFilename: hostSlug,
+        sourceLabel: fetchedUrl,
+        sourceKind: 'reference_url',
+        fullText: fullStripped,
+      });
+    }
 
     return {
       url: fetchedUrl,
       ...(title ? { title } : {}),
       ...(description ? { description } : {}),
-      excerpt: cleanText(stripHtml(html), MAX_URL_EXCERPT_CHARS),
+      excerpt: cleanText(fullStripped, MAX_URL_EXCERPT_CHARS),
+      ...(mountId !== undefined ? { mountId } : {}),
     };
   } catch (error) {
     if (error instanceof CodesignError) throw error;
@@ -1019,6 +1080,8 @@ export interface PreparedPromptContext {
   attachments: AttachmentContext[];
   referenceUrl: ReferenceUrlContext | null;
   projectContext: ProjectContext;
+  /** Per-run desktop-only sidecar holding full extracted text for large attachments and URLs. */
+  mountedReferences?: MountedReferenceEntry[] | undefined;
 }
 
 export async function preparePromptContext(input: {
@@ -1029,8 +1092,11 @@ export async function preparePromptContext(input: {
   fetchReference?: ReferenceFetcher | undefined;
   workspaceRoot?: string | undefined;
 }): Promise<PreparedPromptContext> {
+  const mountedReferences: MountedReferenceEntry[] = [];
   const attachments = await Promise.all(
-    (input.attachments ?? []).map((file) => readAttachment(file, input.workspaceRoot)),
+    (input.attachments ?? []).map((file) =>
+      readAttachment(file, input.workspaceRoot, mountedReferences),
+    ),
   );
   const referenceUrl =
     typeof input.referenceUrl === 'string' && input.referenceUrl.trim().length > 0
@@ -1038,6 +1104,7 @@ export async function preparePromptContext(input: {
           input.referenceUrl.trim(),
           input.resolveReferenceHost ?? defaultResolveReferenceHost,
           input.fetchReference ?? defaultFetchReference,
+          mountedReferences,
         )
       : null;
   const projectContext = await readProjectContext(input.workspaceRoot);
@@ -1047,5 +1114,6 @@ export async function preparePromptContext(input: {
     attachments,
     referenceUrl,
     projectContext,
+    mountedReferences,
   };
 }
