@@ -1,15 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CompletionLengthError } from '@open-codesign/providers';
 import type { LoadedSkill, ModelRef, StoredDesignSystem } from '@open-codesign/shared';
-import { CodesignError, STORED_DESIGN_SYSTEM_SCHEMA_VERSION } from '@open-codesign/shared';
-import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  composeSystemPrompt,
-  formatTurnPreferencesContext,
-  PROMPT_SECTION_FILES,
-  PROMPT_SECTIONS,
-} from './prompts/index.js';
+  CodesignError,
+  ERROR_CODES,
+  STORED_DESIGN_SYSTEM_SCHEMA_VERSION,
+} from '@open-codesign/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { composeSystemPrompt, PROMPT_SECTION_FILES, PROMPT_SECTIONS } from './prompts/index.js';
 
 const completeMock = vi.fn();
 const loadBuiltinSkillsMock = vi.fn(async (): Promise<LoadedSkill[]> => []);
@@ -22,12 +22,12 @@ vi.mock('@open-codesign/providers', async () => {
     ...actual,
     complete: (...args: unknown[]) => completeMock(...args),
     completeWithRetry: (
-      _model: unknown,
-      _messages: unknown,
-      _opts: unknown,
+      model: unknown,
+      messages: unknown,
+      opts: unknown,
       _retryOpts: unknown,
-      impl: (...args: unknown[]) => unknown,
-    ) => impl(_model, _messages, _opts),
+      impl: (...args: unknown[]) => unknown = completeMock,
+    ) => impl(model, messages, opts),
   };
 });
 
@@ -39,7 +39,12 @@ vi.mock('./skills/loader.js', async () => {
   };
 });
 
-import { applyComment, buildApplyCommentUserPrompt, reasoningForModel } from './index';
+import {
+  applyComment,
+  buildApplyCommentUserPrompt,
+  generateTitle,
+  reasoningForModel,
+} from './index';
 
 const MODEL: ModelRef = { provider: 'anthropic', modelId: 'claude-sonnet-4-6' };
 
@@ -270,25 +275,6 @@ describe('composeSystemPrompt()', () => {
     expect(prompt).toContain('controls are unnecessary or declined');
   });
 
-  it('keeps inferred disabled preferences soft in turn preferences context', () => {
-    const section = formatTurnPreferencesContext({
-      tweaks: 'disabled',
-      bitmapAssets: 'auto',
-      reusableSystem: 'auto',
-    });
-    expect(section).toContain('this is a soft preference, not a prohibition');
-    expect(section).not.toContain('Do not create controls or call `tweaks()`');
-  });
-
-  it('routes turn preferences guidance when tweaks are explicitly enabled', () => {
-    const section = formatTurnPreferencesContext({
-      tweaks: 'enabled',
-      bitmapAssets: 'auto',
-      reusableSystem: 'auto',
-    });
-    expect(section).toContain('Expose useful source-backed EDITMODE decisions');
-  });
-
   it('create mode defines concrete DESIGN.md promotion triggers', () => {
     const prompt = composeSystemPrompt({ mode: 'create' });
     expect(prompt).toContain('Before a second screen');
@@ -402,4 +388,276 @@ describe('prompt section .md vs TS drift', () => {
       expect((tsConstant as string).trim()).toBe(txtContent.trim());
     });
   }
+});
+
+describe('generateTitle', () => {
+  afterEach(() => {
+    completeMock.mockReset();
+  });
+
+  it('marks auxiliary mode, uses 200 maxTokens initially, and logs usage after validating title', async () => {
+    completeMock.mockResolvedValueOnce({
+      content: '"Fintech Cashflow Dashboard"',
+      inputTokens: 45,
+      outputTokens: 8,
+      costUsd: 0.0002,
+      effectiveReasoning: 'off',
+      costKnown: true,
+    });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const title = await generateTitle({
+      prompt: 'Design a calm fintech cashflow dashboard',
+      model: MODEL,
+      apiKey: 'sk-test',
+      reasoningLevel: 'high',
+      logger,
+    });
+
+    expect(title).toBe('Fintech Cashflow Dashboard');
+    expect(completeMock).toHaveBeenCalledTimes(1);
+    expect(completeMock.mock.calls[0]?.[2]).toMatchObject({
+      maxTokens: 200,
+      auxiliary: true,
+      reasoning: 'high',
+    });
+    expect(logger.info).toHaveBeenCalledWith(
+      '[title] step=send_request.ok',
+      expect.objectContaining({
+        attempts: 1,
+        inputTokens: 45,
+        outputTokens: 8,
+        costUsd: 0.0002,
+        costKnown: true,
+        effectiveReasoning: 'off',
+      }),
+    );
+  });
+
+  it('retries CompletionLengthError once with 1,024 maxTokens and aggregates usage without double-counting', async () => {
+    completeMock
+      .mockRejectedValueOnce(
+        new CompletionLengthError({
+          inputTokens: 50,
+          outputTokens: 200,
+          costUsd: 0.001,
+          effectiveReasoning: 'low',
+          costKnown: true,
+        }),
+      )
+      .mockResolvedValueOnce({
+        content: 'Cashflow Dashboard',
+        inputTokens: 50,
+        outputTokens: 140,
+        costUsd: 0.0008,
+        effectiveReasoning: 'low',
+        costKnown: true,
+      });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const title = await generateTitle({
+      prompt: 'Design a calm fintech cashflow dashboard',
+      model: { provider: 'openai', modelId: 'gpt-6-astra' },
+      apiKey: 'sk-test',
+      wire: 'openai-responses',
+      logger,
+    });
+
+    expect(title).toBe('Cashflow Dashboard');
+    expect(completeMock).toHaveBeenCalledTimes(2);
+    expect(completeMock.mock.calls[0]?.[2]).toMatchObject({ maxTokens: 200, auxiliary: true });
+    expect(completeMock.mock.calls[1]?.[2]).toMatchObject({ maxTokens: 1_024, auxiliary: true });
+    expect(logger.info).toHaveBeenCalledWith(
+      '[title] step=send_request.ok',
+      expect.objectContaining({
+        attempts: 2,
+        inputTokens: 100,
+        outputTokens: 340,
+        costUsd: 0.0018,
+        costKnown: true,
+        effectiveReasoning: 'low',
+      }),
+    );
+  });
+
+  it('stops after a second CompletionLengthError and logs exact combined usage on failure', async () => {
+    completeMock
+      .mockRejectedValueOnce(
+        new CompletionLengthError({
+          inputTokens: 30,
+          outputTokens: 200,
+          costUsd: 0.001,
+          effectiveReasoning: 'low',
+          costKnown: true,
+        }),
+      )
+      .mockRejectedValueOnce(
+        new CompletionLengthError({
+          inputTokens: 30,
+          outputTokens: 1_024,
+          costUsd: 0.004,
+          effectiveReasoning: 'low',
+          costKnown: true,
+        }),
+      );
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await expect(
+      generateTitle({
+        prompt: 'Design a dashboard',
+        model: { provider: 'openai', modelId: 'gpt-5.4' },
+        apiKey: 'sk-test',
+        wire: 'openai-responses',
+        logger,
+      }),
+    ).rejects.toBeInstanceOf(CompletionLengthError);
+
+    expect(completeMock).toHaveBeenCalledTimes(2);
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      '[title] step=send_request.fail',
+      expect.objectContaining({
+        attempts: 2,
+        inputTokens: 60,
+        outputTokens: 1_224,
+        costUsd: 0.005,
+        effectiveReasoning: 'low',
+      }),
+    );
+  });
+
+  it('does not retry CompletionLengthError on openai-codex-responses (explicit or resolved api) or on non-length errors', async () => {
+    completeMock.mockRejectedValueOnce(
+      new CompletionLengthError({
+        inputTokens: 40,
+        outputTokens: 200,
+        costUsd: 0,
+        effectiveReasoning: 'low',
+        costKnown: false,
+        api: 'openai-codex-responses',
+      }),
+    );
+    await expect(
+      generateTitle({
+        prompt: 'Design a dashboard',
+        model: { provider: 'chatgpt-codex', modelId: 'gpt-5.4' },
+        apiKey: 'sk-test',
+        wire: 'openai-codex-responses',
+      }),
+    ).rejects.toBeInstanceOf(CompletionLengthError);
+    expect(completeMock).toHaveBeenCalledTimes(1);
+
+    // Catalog-only Codex model with omitted wire still skips retry via err.usage.api.
+    completeMock.mockReset();
+    completeMock.mockRejectedValueOnce(
+      new CompletionLengthError({
+        inputTokens: 40,
+        outputTokens: 200,
+        costUsd: 0,
+        effectiveReasoning: 'low',
+        costKnown: false,
+        api: 'openai-codex-responses',
+      }),
+    );
+    await expect(
+      generateTitle({
+        prompt: 'Design a dashboard',
+        model: { provider: 'openai-codex', modelId: 'gpt-5.4' },
+        apiKey: 'sk-test',
+      }),
+    ).rejects.toBeInstanceOf(CompletionLengthError);
+    expect(completeMock).toHaveBeenCalledTimes(1);
+
+    // Non-length failure on first attempt logs effectiveReasoning='unknown' instead of inventing 'off'.
+    completeMock.mockReset();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const aborted = new CodesignError('Aborted', ERROR_CODES.PROVIDER_ABORTED);
+    completeMock.mockRejectedValueOnce(aborted);
+    await expect(
+      generateTitle({
+        prompt: 'Design a dashboard',
+        model: MODEL,
+        apiKey: 'sk-test',
+        logger,
+      }),
+    ).rejects.toBe(aborted);
+    expect(completeMock).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      '[title] step=send_request.fail',
+      expect.objectContaining({
+        attempts: 1,
+        effectiveReasoning: 'unknown',
+      }),
+    );
+  });
+
+  it('requires all attempts to have known cost when aggregating retry telemetry', async () => {
+    completeMock
+      .mockRejectedValueOnce(
+        new CompletionLengthError({
+          inputTokens: 20,
+          outputTokens: 200,
+          costUsd: 0,
+          effectiveReasoning: 'low',
+          costKnown: false,
+        }),
+      )
+      .mockResolvedValueOnce({
+        content: 'Clean Dashboard',
+        inputTokens: 20,
+        outputTokens: 30,
+        costUsd: 0.001,
+        effectiveReasoning: 'low',
+        costKnown: true,
+      });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const title = await generateTitle({
+      prompt: 'Design a dashboard',
+      model: { provider: 'openai', modelId: 'gpt-5.4' },
+      apiKey: 'sk-test',
+      logger,
+    });
+
+    expect(title).toBe('Clean Dashboard');
+    expect(logger.info).toHaveBeenCalledWith(
+      '[title] step=send_request.ok',
+      expect.objectContaining({
+        attempts: 2,
+        costKnown: false,
+      }),
+    );
+  });
+
+  it('logs failure instead of ok when sanitized title is empty', async () => {
+    completeMock.mockResolvedValueOnce({
+      content: '   """  ',
+      inputTokens: 20,
+      outputTokens: 3,
+      costUsd: 0.0001,
+      effectiveReasoning: 'off',
+      costKnown: true,
+    });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await expect(
+      generateTitle({
+        prompt: 'Design a dashboard',
+        model: MODEL,
+        apiKey: 'sk-test',
+        logger,
+      }),
+    ).rejects.toThrow(/empty title/i);
+
+    expect(logger.info).not.toHaveBeenCalledWith('[title] step=send_request.ok', expect.anything());
+    expect(logger.error).toHaveBeenCalledWith(
+      '[title] step=send_request.fail',
+      expect.objectContaining({
+        attempts: 1,
+        inputTokens: 20,
+        outputTokens: 3,
+        costUsd: 0.0001,
+      }),
+    );
+  });
 });

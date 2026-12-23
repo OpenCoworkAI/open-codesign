@@ -5,11 +5,10 @@
  * - Global user memory records long-running design taste and workflow habits.
  * - Workspace MEMORY.md records the current project's state and decisions.
  * - DESIGN.md remains the authoritative design-system artifact.
- * - DesignSessionBrief is a compact JSONL cache derived from these sources.
  */
 
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { completeWithRetry } from '@open-codesign/providers';
+import { CompletionLengthError, completeWithRetry } from '@open-codesign/providers';
 import type {
   ChatMessage,
   ModelRef,
@@ -219,6 +218,8 @@ interface MemoryModelInput {
 export interface UpdateWorkspaceMemoryInput extends MemoryModelInput {
   existingMemory: string | null;
   conversationMessages: AgentMessage[];
+  /** Optional pre-serialized conversation text reused across conflict retries. */
+  serializedConversation?: string | undefined;
   workspaceName: string;
   designId: string;
   designName: string;
@@ -237,6 +238,8 @@ export interface UpdateMemoryResult {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
+  effectiveReasoning?: ReasoningLevel | undefined;
+  costKnown?: boolean | undefined;
 }
 
 async function completeMemoryUpdate(
@@ -267,6 +270,7 @@ async function completeMemoryUpdate(
           ? { thinkingLevelMap: input.thinkingLevelMap }
           : {}),
         maxTokens: MEMORY_MAX_OUTPUT_TOKENS,
+        auxiliary: true,
       },
       {
         logger: log,
@@ -274,20 +278,44 @@ async function completeMemoryUpdate(
         ...(input.wire !== undefined ? { wire: input.wire } : {}),
       },
     );
-    log.info(`[${logLabel}] step=summarize.ok`, {
+    const summaryMeta = {
       ms: Date.now() - started,
       outputLen: result.content.length,
-    });
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      costUsd: result.costUsd,
+      costKnown: result.costKnown ?? false,
+      effectiveReasoning: result.effectiveReasoning ?? 'unknown',
+    };
+    if (result.content.trim().length === 0) {
+      log.warn(`[${logLabel}] step=summarize.empty`, summaryMeta);
+    } else {
+      log.info(`[${logLabel}] step=summarize.ok`, summaryMeta);
+    }
     return {
       content: result.content,
       inputTokens: result.inputTokens,
       outputTokens: result.outputTokens,
       costUsd: result.costUsd,
+      ...(result.effectiveReasoning !== undefined
+        ? { effectiveReasoning: result.effectiveReasoning }
+        : {}),
+      ...(result.costKnown !== undefined ? { costKnown: result.costKnown } : {}),
     };
   } catch (err) {
+    const lengthUsage = err instanceof CompletionLengthError ? err.usage : undefined;
     log.error(`[${logLabel}] step=summarize.fail`, {
       ms: Date.now() - started,
       errorClass: err instanceof Error ? err.constructor.name : typeof err,
+      ...(lengthUsage !== undefined
+        ? {
+            inputTokens: lengthUsage.inputTokens,
+            outputTokens: lengthUsage.outputTokens,
+            costUsd: lengthUsage.costUsd,
+            costKnown: lengthUsage.costKnown ?? false,
+            effectiveReasoning: lengthUsage.effectiveReasoning ?? 'unknown',
+          }
+        : {}),
     });
     throw remapProviderError(err, input.model.provider, input.wire);
   }
@@ -296,7 +324,8 @@ async function completeMemoryUpdate(
 export async function updateWorkspaceMemory(
   input: UpdateWorkspaceMemoryInput,
 ): Promise<UpdateMemoryResult> {
-  const serialized = serializeMessagesForMemory(input.conversationMessages);
+  const serialized =
+    input.serializedConversation ?? serializeMessagesForMemory(input.conversationMessages);
   const boundedExisting =
     input.existingMemory && input.existingMemory.trim().length > 0
       ? boundPlainMemoryForAuxCall(
@@ -369,7 +398,7 @@ export async function updateUserMemory(input: UpdateUserMemoryInput): Promise<Up
 }
 
 /**
- * Bounds raw memory text for auxiliary non-XML LLM calls (router, brief, memory updaters).
+ * Bounds raw memory text for auxiliary non-XML LLM calls (memory updaters).
  */
 export function boundPlainMemoryForAuxCall(
   raw: string,

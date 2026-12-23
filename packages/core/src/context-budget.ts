@@ -62,7 +62,6 @@ export interface ContextBudget {
 export type ContextDegradationTier = 1 | 2 | 3 | 4;
 
 export type ContextDegradationKind =
-  | 'drop_session_brief'
   | 'drop_candidate_design_system'
   | 'compact_memory'
   | 'drop_memory'
@@ -94,8 +93,6 @@ export interface TieredContextBudgetInput {
   tools: ReadonlyArray<{ name: string; description: string; parameters: unknown }>;
   /** Must-keep core user prompt (workspace brief + raw user request). */
   baseUserPrompt: string;
-  /** Compact routed turn preferences (never degraded). */
-  turnPreferences?: string | null | undefined;
   /** Already-validated, prompt-formatted DESIGN.md text. */
   formattedDesignMd?: string | undefined;
   /** Invalid workspace DESIGN.md diagnostics and raw text. */
@@ -105,7 +102,7 @@ export interface TieredContextBudgetInput {
         raw: string;
       }
     | undefined;
-  /** Session context sections (brief, resource state, design system editor). */
+  /** Session context sections (resource state, design system editor). */
   sessionContext?: string[] | undefined;
   /** Memory context sections (global user memory + workspace MEMORY.md). */
   memoryContext?: string[] | undefined;
@@ -264,11 +261,7 @@ function renderSystemPrompt(baseSystemPrompt: string, state: TieredState): strin
   return parts.join('\n\n');
 }
 
-function renderUserPrompt(
-  baseUserPrompt: string,
-  turnPreferences: string | null | undefined,
-  state: TieredState,
-): string {
+function renderUserPrompt(baseUserPrompt: string, state: TieredState): string {
   const projectDesignContext: string[] = [];
   if (state.formattedDesignMd?.trim()) {
     projectDesignContext.push(formatProjectDesignSystemContext(state.formattedDesignMd));
@@ -282,7 +275,6 @@ function renderUserPrompt(
   return buildUserPromptWithContext(
     baseUserPrompt,
     buildContextSections({
-      ...(turnPreferences !== undefined ? { turnPreferences } : {}),
       ...(projectDesignContext.length > 0 ? { projectDesignContext } : {}),
       ...(state.sessionContext.length > 0 ? { sessionContext: state.sessionContext } : {}),
       ...(state.memoryContext.length > 0 ? { memoryContext: state.memoryContext } : {}),
@@ -372,10 +364,6 @@ function findWorkspaceMemoryPath(
   return undefined;
 }
 
-function isSessionBriefSection(section: string): boolean {
-  return parseUntrustedContext(section)?.type === 'design_session_brief';
-}
-
 function describeDegradationForUser(kind: ContextDegradationKind): string | null {
   switch (kind) {
     case 'trim_reference_url_excerpt':
@@ -401,8 +389,6 @@ function describeDegradationForUser(kind: ContextDegradationKind): string | null
 
 function describeDegradationForError(kind: ContextDegradationKind): string {
   switch (kind) {
-    case 'drop_session_brief':
-      return 'session brief';
     case 'drop_candidate_design_system':
       return 'candidate design-system scan';
     case 'compact_memory':
@@ -431,9 +417,9 @@ function describeDegradationForError(kind: ContextDegradationKind): string {
  * optional turn context before failing with `GENERATION_CONTEXT_EXCEEDED`:
  *
  * - Gentle Tier 1 (when headroom < `resolveGentleHeadroomTokens(contextWindow)`):
- *   drops redundant `design_session_brief` (never dropping `design_context_pack`
- *   or design-system editor mode instructions) and candidate `designSystem`
- *   scans when authoritative `DESIGN.md` is already present.
+ *   drops candidate `designSystem` scans when authoritative `DESIGN.md` is
+ *   already present (never dropping `design_context_pack` or design-system
+ *   editor mode instructions).
  * - Hard-overflow Tiers 2–4 (only when `available < 0`):
  *   - Tier 2: compacts then omits `memoryContext` (re-formatting directly from
  *     trusted workspace disk `MEMORY.md` when verified so `view_range` stays
@@ -473,7 +459,7 @@ export function planTieredContextBudget(
 
   const measureState = (s: TieredState) => {
     const systemPrompt = renderSystemPrompt(input.baseSystemPrompt, s);
-    const userPrompt = renderUserPrompt(input.baseUserPrompt, input.turnPreferences, s);
+    const userPrompt = renderUserPrompt(input.baseUserPrompt, s);
     const systemTokens = estimateTextTokens(systemPrompt);
     const promptTokens =
       estimateMessageTokens({ role: 'user', content: userPrompt, timestamp: 0 }) +
@@ -522,18 +508,8 @@ export function planTieredContextBudget(
     return tokensToFree * EQUIV_BYTES_PER_TOKEN + 256;
   };
 
-  // Tier 1 (gentle headroom or overflow): drop derived/redundant context only.
-  if (current.available < gentleHeadroomTokens && state.sessionContext.length > 0) {
-    const hasBrief = state.sessionContext.some(isSessionBriefSection);
-    if (hasBrief) {
-      tryCommit(1, 'drop_session_brief', false, (draft) => {
-        draft.sessionContext = draft.sessionContext.filter(
-          (section) => !isSessionBriefSection(section),
-        );
-      });
-    }
-  }
-
+  // Tier 1 (gentle headroom or overflow): drop redundant candidate design-system scan
+  // when authoritative DESIGN.md is already present.
   if (
     current.available < gentleHeadroomTokens &&
     state.designSystem !== null &&
@@ -890,7 +866,7 @@ export function planTieredContextBudget(
 
   // Tier 5: finalize with planContextBudget (keeps newest fitting history, or throws detailed error).
   const finalSystemPrompt = renderSystemPrompt(input.baseSystemPrompt, state);
-  const finalUserPrompt = renderUserPrompt(input.baseUserPrompt, input.turnPreferences, state);
+  const finalUserPrompt = renderUserPrompt(input.baseUserPrompt, state);
   let budget: ContextBudget;
   try {
     budget = planContextBudget({

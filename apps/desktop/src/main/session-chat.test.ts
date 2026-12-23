@@ -1,26 +1,21 @@
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { type DesignSessionBriefV1, SessionManager } from '@open-codesign/core';
+import { SessionManager } from '@open-codesign/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   appendSessionActiveMessage,
   appendSessionChatMessage,
   appendSessionComment,
-  appendSessionDesignBrief,
   appendSessionNativeSearchMessage,
-  appendSessionRunPreferences,
   appendSessionToolStatus,
   CHAT_TOOL_STATUS_CUSTOM_TYPE,
-  CONTEXT_BRIEF_CUSTOM_TYPE,
   listSessionActiveMessages,
   listSessionChatMessages,
   listSessionComments,
   markSessionCommentsApplied,
-  readSessionDesignBrief,
   readSessionNativeSearchMessages,
-  readSessionRunPreferences,
   removeSessionComment,
   seedSessionChatFromSnapshots,
   updateSessionComment,
@@ -33,27 +28,10 @@ import {
   updateDesignWorkspace,
 } from './snapshots-db';
 
-function brief(goal: string): DesignSessionBriefV1 {
-  return {
-    schemaVersion: 1,
-    designId: 'design-1',
-    designName: 'Test design',
-    updatedAt: '2026-05-05T00:00:00.000Z',
-    goal,
-    artifactType: 'dashboard',
-    audience: 'Operators',
-    visualDirection: 'Clean',
-    stableDecisions: [],
-    userPreferences: [],
-    dislikes: [],
-    openTasks: [],
-    currentFiles: ['App.jsx'],
-    lastVerification: { status: 'none' },
-    lastUserIntent: '',
-  };
-}
+const LEGACY_BRIEF_CUSTOM_TYPE = 'open-codesign.context.brief.v1';
+const LEGACY_RUN_PREFERENCES_CUSTOM_TYPE = 'open-codesign.context.run_preferences.v1';
 
-describe('session design brief storage', () => {
+describe('session chat JSONL storage', () => {
   it('preserves native provider tool output across session reopen', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'codesign-native-search-'));
     try {
@@ -410,51 +388,198 @@ describe('session design brief storage', () => {
     }
   });
 
-  it('appends and reads the latest design session brief from JSONL', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'codesign-session-brief-'));
+  it('replays legacy JSONL sessions containing retired brief and run_preferences entries cleanly across cold reopens', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'codesign-session-legacy-'));
     try {
-      const db = initSnapshotsDb(path.join(root, 'design-store.json'));
-      const design = createDesign(db, 'Brief test');
+      const dbPath = path.join(root, 'design-store.json');
+      const db = initSnapshotsDb(dbPath);
+      const design = createDesign(db, 'Legacy compat test');
       updateDesignWorkspace(db, design.id, root);
       const opts = { db, sessionDir: db.sessionDir };
 
-      appendSessionDesignBrief(opts, design.id, brief('First goal'));
-      appendSessionDesignBrief(opts, design.id, brief('Latest goal'));
+      appendSessionChatMessage(opts, {
+        designId: design.id,
+        kind: 'user',
+        payload: { text: 'Create a billing workspace', runId: 'run-1' },
+        snapshotId: null,
+      });
+      const toolRow = appendSessionChatMessage(opts, {
+        designId: design.id,
+        kind: 'tool_call',
+        payload: {
+          toolName: 'str_replace_based_edit_tool',
+          toolCallId: 'tool-1',
+          status: 'running',
+          runId: 'run-1',
+          args: { command: 'create', path: 'App.jsx' },
+        },
+        snapshotId: null,
+      });
 
-      expect(readSessionDesignBrief(opts, design.id)?.goal).toBe('Latest goal');
+      const safeId = design.id.replace(/[^A-Za-z0-9_-]/g, '_');
+      const file = path.join(db.sessionDir, `${safeId}.jsonl`);
+      const appendRetiredEntry = (customType: string, data: unknown) => {
+        const manager = SessionManager.open(file, db.sessionDir, root);
+        manager.appendCustomEntry(customType, data);
+        const header = manager.getHeader();
+        if (header === null) throw new Error('missing session header');
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(
+          file,
+          `${[header, ...manager.getEntries()].map((e) => JSON.stringify(e)).join('\n')}\n`,
+        );
+      };
+
+      // Interleave all 4 retired custom entries (valid + malformed brief & run_preferences)
+      // around tool start, tool status completion, and assistant run usage.
+      appendRetiredEntry(LEGACY_RUN_PREFERENCES_CUSTOM_TYPE, {
+        schemaVersion: 1,
+        preferences: {
+          schemaVersion: 1,
+          tweaks: 'no',
+          bitmapAssets: 'auto',
+          reusableSystem: 'yes',
+        },
+      });
+      appendSessionToolStatus(opts, {
+        designId: design.id,
+        seq: toolRow.seq,
+        status: 'done',
+        durationMs: 42,
+        result: { content: [{ type: 'text', text: 'Created App.jsx' }] },
+      });
+      appendRetiredEntry(LEGACY_RUN_PREFERENCES_CUSTOM_TYPE, {
+        schemaVersion: 1,
+        preferences: { invalid: 123 },
+      });
+      appendSessionChatMessage(opts, {
+        designId: design.id,
+        kind: 'assistant_text',
+        payload: {
+          text: 'Created initial layout.',
+          runId: 'run-1',
+          usage: { inputTokens: 120, outputTokens: 80, costUsd: 0.002 },
+        },
+        snapshotId: null,
+      });
+      appendRetiredEntry(LEGACY_BRIEF_CUSTOM_TYPE, {
+        schemaVersion: 1,
+        brief: {
+          schemaVersion: 1,
+          designId: design.id,
+          designName: 'Legacy compat test',
+          goal: 'Preserve calm fintech direction',
+        },
+      });
+      appendRetiredEntry(LEGACY_BRIEF_CUSTOM_TYPE, {
+        schemaVersion: 1,
+        brief: { bad: true },
+      });
+
+      const extractRetiredLines = (raw: string): string[] =>
+        raw
+          .trim()
+          .split('\n')
+          .filter(
+            (line) =>
+              line.includes(LEGACY_BRIEF_CUSTOM_TYPE) ||
+              line.includes(LEGACY_RUN_PREFERENCES_CUSTOM_TYPE),
+          );
+      const retiredBefore = extractRetiredLines(readFileSync(file, 'utf8'));
+      expect(retiredBefore).toHaveLength(4);
+
+      // Cold reopen: verify chat rows, tool status, seq, usage, and that legacy entries are ignored without leaking.
+      const coldDb1 = initSnapshotsDb(dbPath);
+      const coldOpts1 = { db: coldDb1, sessionDir: coldDb1.sessionDir };
+      const rows1 = listSessionChatMessages(coldOpts1, design.id);
+      expect(rows1).toHaveLength(3);
+      expect(rows1.map((r) => ({ seq: r.seq, kind: r.kind }))).toEqual([
+        { seq: 0, kind: 'user' },
+        { seq: 1, kind: 'tool_call' },
+        { seq: 2, kind: 'assistant_text' },
+      ]);
+      expect(rows1[1]?.payload).toMatchObject({ status: 'done', durationMs: 42 });
+      expect(rows1[2]?.payload).toMatchObject({
+        text: 'Created initial layout.',
+        usage: { inputTokens: 120, outputTokens: 80, costUsd: 0.002 },
+      });
+      expect(JSON.stringify(rows1)).not.toContain('Preserve calm fintech direction');
+      expect(JSON.stringify(rows1)).not.toContain(LEGACY_BRIEF_CUSTOM_TYPE);
+      expect(JSON.stringify(rows1)).not.toContain(LEGACY_RUN_PREFERENCES_CUSTOM_TYPE);
+
+      // Append a new message and reopen cold a second time.
+      appendSessionChatMessage(coldOpts1, {
+        designId: design.id,
+        kind: 'user',
+        payload: { text: 'Tighten card spacing', runId: 'run-2' },
+        snapshotId: null,
+      });
+      const coldDb2 = initSnapshotsDb(dbPath);
+      const rows2 = listSessionChatMessages(
+        { db: coldDb2, sessionDir: coldDb2.sessionDir },
+        design.id,
+      );
+      expect(rows2).toHaveLength(4);
+      expect(rows2[3]).toMatchObject({
+        seq: 3,
+        kind: 'user',
+        payload: { text: 'Tighten card spacing', runId: 'run-2' },
+      });
+
+      // All 4 retired records remain byte-identical on disk (append-only, no destructive rewrite).
+      expect(extractRetiredLines(readFileSync(file, 'utf8'))).toEqual(retiredBefore);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('appends and reads the latest run preferences from JSONL', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'codesign-session-prefs-'));
+  it('allows snapshot chat seeding when a legacy JSONL file contains only retired metadata entries', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'codesign-session-meta-only-'));
     try {
-      const db = initSnapshotsDb(path.join(root, 'design-store.json'));
-      const design = createDesign(db, 'Run prefs test');
+      const dbPath = path.join(root, 'design-store.json');
+      const db = initSnapshotsDb(dbPath);
+      const design = createDesign(db, 'Metadata only');
       updateDesignWorkspace(db, design.id, root);
-      const opts = { db, sessionDir: db.sessionDir };
-
-      appendSessionRunPreferences(opts, design.id, {
-        schemaVersion: 1,
-        tweaks: 'no',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      });
-      appendSessionRunPreferences(opts, design.id, {
-        schemaVersion: 1,
-        tweaks: 'yes',
-        bitmapAssets: 'no',
-        reusableSystem: 'auto',
-        visualDirection: 'professional',
+      createSnapshot(db, {
+        designId: design.id,
+        parentId: null,
+        type: 'initial',
+        prompt: 'Build landing hero',
+        artifactType: 'html',
+        artifactSource: '<main>Hero</main>',
       });
 
-      expect(readSessionRunPreferences(opts, design.id)).toEqual({
+      const safeId = design.id.replace(/[^A-Za-z0-9_-]/g, '_');
+      const file = path.join(db.sessionDir, `${safeId}.jsonl`);
+      const manager = SessionManager.create(root, db.sessionDir);
+      manager.appendCustomEntry(LEGACY_BRIEF_CUSTOM_TYPE, {
         schemaVersion: 1,
-        tweaks: 'yes',
-        bitmapAssets: 'no',
-        reusableSystem: 'auto',
-        visualDirection: 'professional',
+        brief: { goal: 'Legacy goal' },
+      });
+      manager.appendCustomEntry(LEGACY_RUN_PREFERENCES_CUSTOM_TYPE, {
+        schemaVersion: 1,
+        preferences: {
+          schemaVersion: 1,
+          tweaks: 'auto',
+          bitmapAssets: 'auto',
+          reusableSystem: 'auto',
+        },
+      });
+      const header = manager.getHeader();
+      if (header === null) throw new Error('missing session header');
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(
+        file,
+        `${[header, ...manager.getEntries()].map((e) => JSON.stringify(e)).join('\n')}\n`,
+      );
+
+      const coldDb = initSnapshotsDb(dbPath);
+      const coldOpts = { db: coldDb, sessionDir: coldDb.sessionDir };
+      expect(listSessionChatMessages(coldOpts, design.id)).toEqual([]);
+      expect(seedSessionChatFromSnapshots(coldOpts, design.id)).toBeGreaterThan(0);
+      expect(listSessionChatMessages(coldOpts, design.id)[0]).toMatchObject({
+        kind: 'user',
+        payload: { text: 'Build landing hero' },
       });
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -533,40 +658,6 @@ describe('session design brief storage', () => {
           },
         },
       ]);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('ignores malformed brief entries and falls back to the latest valid one', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'codesign-session-brief-'));
-    try {
-      const db = initSnapshotsDb(path.join(root, 'design-store.json'));
-      const design = createDesign(db, 'Brief test');
-      updateDesignWorkspace(db, design.id, root);
-      const opts = { db, sessionDir: db.sessionDir };
-
-      appendSessionDesignBrief(opts, design.id, brief('Valid goal'));
-
-      const safeId = design.id.replace(/[^A-Za-z0-9_-]/g, '_');
-      const file = path.join(db.sessionDir, `${safeId}.jsonl`);
-      const manager = SessionManager.open(file, db.sessionDir, root);
-      manager.appendCustomEntry(CONTEXT_BRIEF_CUSTOM_TYPE, {
-        schemaVersion: 1,
-        brief: { bad: true },
-      });
-      const header = manager.getHeader();
-      if (header === null) throw new Error('missing session header');
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(
-        file,
-        `${[header, ...manager.getEntries()].map((e) => JSON.stringify(e)).join('\n')}\n`,
-      );
-
-      expect(readSessionDesignBrief(opts, design.id)?.goal).toBe('Valid goal');
-      expect(readFileSync(file, 'utf8')).toContain(CONTEXT_BRIEF_CUSTOM_TYPE);
-
-      appendFileSync(file, '');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

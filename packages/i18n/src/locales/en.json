@@ -802,7 +802,7 @@
       "open": "Open file",
       "updateNow": "Update now",
       "enabled": "Enable memory",
-      "enabledHint": "Use workspace MEMORY.md, global user memory, and compact session briefs during generation.",
+      "enabledHint": "Use workspace MEMORY.md and global user memory during generation.",
       "workspaceAutoUpdate": "Workspace memory auto-update",
       "workspaceAutoUpdateHint": "Update MEMORY.md after successful generations.",
       "userAutoUpdate": "User memory auto-update",

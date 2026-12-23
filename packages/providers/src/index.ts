@@ -68,6 +68,13 @@ export interface GenerateOptions {
   timeoutMs?: number;
   /** Retry budget for explicit bounded checks; normal calls keep pi defaults. */
   maxRetries?: number;
+  /**
+   * Marks lightweight background/auxiliary calls (memory summarization, title
+   * generation). Applies a provider- and transport-aware lightweight reasoning
+   * cap so high-effort main-agent settings don't waste thinking tokens on
+   * auxiliary tasks.
+   */
+  auxiliary?: boolean;
 }
 
 export interface GenerateResult {
@@ -75,6 +82,35 @@ export interface GenerateResult {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
+  /** Effective reasoning level applied to this auxiliary request (`'off'` when omitted/disabled). */
+  effectiveReasoning?: ReasoningLevel;
+  /** False when the resolved model carries zero/unknown pricing metadata (e.g. synthesized custom endpoints). */
+  costKnown?: boolean;
+  /** Resolved pi-ai wire API (e.g. `'openai-codex-responses'`), populated for auxiliary requests. */
+  api?: string;
+}
+
+export interface AuxiliaryReasoningInput {
+  modelId: string;
+  api: string;
+  reasoningSupported: boolean;
+  requestedReasoning?: ReasoningLevel | undefined;
+  /** Configured provider whitelist (unlisted levels are unsupported). */
+  thinkingLevelMap?: ThinkingLevelMap | undefined;
+  /** Partial catalog map from pi-ai (only keys mapped to `null` are unsupported; absent keys are supported). */
+  catalogThinkingLevelMap?: Partial<Record<ReasoningLevel, string | null>> | undefined;
+  compat?: PiModel['compat'] | undefined;
+}
+
+export interface AuxiliaryReasoningResolution {
+  /** Reasoning level passed to pi-ai (`undefined` omits `piOpts.reasoning`). */
+  reasoning: PiReasoningLevel | undefined;
+  /** Effective policy level matching the final clamped wire effort (`'off'` when omitted/disabled). */
+  effectiveReasoning: ReasoningLevel;
+  /** True when active reasoning/thinking effort is requested. */
+  reasoningActive: boolean;
+  /** Non-empty when the requested auxiliary combination is known to be rejected by the transport. */
+  incompatibleReason?: string | undefined;
 }
 
 /** A length stop is not a successful completion. Keep usage, never partial
@@ -224,6 +260,206 @@ function isReasoningModelId(modelId: string): boolean {
 export function requiredReasoningDefault(modelId: string): PiReasoningLevel | undefined {
   // Astra rejects pi-ai's implicit "none", including on custom Responses gateways.
   return /^(?:openai\/)?gpt-6-astra$/i.test(modelId) ? 'low' : undefined;
+}
+
+const OPENAI_AUX_EFFORT_REASONING_RE = /^(?:openai\/)?(?:o[34]|gpt-5|gpt-6)(?:[-.].*)?$/i;
+const OPTIONAL_NATIVE_THINKING_APIS = new Set([
+  'anthropic-messages',
+  'google-generative-ai',
+  'google-vertex',
+  'google-gemini-cli',
+]);
+
+function minPiReasoningLevel(a: PiReasoningLevel, b: PiReasoningLevel): PiReasoningLevel {
+  return REASONING_LEVELS.indexOf(a) <= REASONING_LEVELS.indexOf(b) ? a : b;
+}
+
+/**
+ * Selects the best lightweight effort from a configured whitelist (`ThinkingLevelMap`).
+ *
+ * 1. Prefer the shallowest non-off level within `maxPreferred` (e.g. `minimal` or `low`).
+ * 2. Before escalating deeper than `maxPreferred` (to `medium`/`high`/`xhigh`),
+ *    prefer a supported `'off'` tier (`return undefined`) so sparse maps like
+ *    `{ off: 'none', high: 'high' }` or `{ off: 'none', xhigh: 'xhigh' }` never
+ *    accidentally escalate an auxiliary call to expensive thinking.
+ * 3. Only when `'off'` is also absent from the whitelist (e.g. `{ medium, high }`),
+ *    fall back to the shallowest legal non-off tier.
+ */
+function selectAuxiliaryWhitelistLevel(
+  map: ThinkingLevelMap,
+  maxPreferred: PiReasoningLevel,
+): PiReasoningLevel | undefined {
+  const maxIdx = REASONING_LEVELS.indexOf(maxPreferred);
+  for (let i = 1; i <= maxIdx; i += 1) {
+    const level = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (map[level] !== undefined) return level;
+  }
+  if (map.off !== undefined) return undefined;
+  for (let i = maxIdx + 1; i < REASONING_LEVELS.length; i += 1) {
+    const level = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (map[level] !== undefined) return level;
+  }
+  return undefined;
+}
+
+/**
+ * Selects a legal non-off level for mandatory-reasoning models (e.g. `gpt-6-astra`),
+ * preferring `requiredDefault` when mapped, then the shallowest supported non-off level.
+ */
+function selectMandatoryWhitelistLevel(
+  map: ThinkingLevelMap,
+  requiredDefault: PiReasoningLevel,
+): PiReasoningLevel | undefined {
+  if (map[requiredDefault] !== undefined) return requiredDefault;
+  for (let i = 1; i < REASONING_LEVELS.length; i += 1) {
+    const level = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (map[level] !== undefined) return level;
+  }
+  return undefined;
+}
+
+/**
+ * Mirrors pi-ai's catalog `clampThinkingLevel()`: only keys explicitly mapped to
+ * `null` in the catalog are unsupported; absent keys remain supported. Searches
+ * deeper first, then shallower, so logged `effectiveReasoning` matches the actual
+ * wire payload sent by pi-ai (e.g. `gpt-5.5-pro` clamping `low` -> `medium`).
+ */
+function clampToCatalogThinkingMap(
+  level: PiReasoningLevel,
+  catalogMap: Partial<Record<ReasoningLevel, string | null>> | undefined,
+): PiReasoningLevel {
+  if (catalogMap === undefined || catalogMap[level] !== null) return level;
+  const idx = REASONING_LEVELS.indexOf(level);
+  for (let i = idx + 1; i < REASONING_LEVELS.length; i += 1) {
+    const candidate = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (catalogMap[candidate] !== null) return candidate;
+  }
+  for (let i = idx - 1; i >= 1; i -= 1) {
+    const candidate = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (catalogMap[candidate] !== null) return candidate;
+  }
+  return level;
+}
+
+const RESPONSES_APIS = new Set(['openai-responses', 'openai-codex-responses']);
+
+/**
+ * Resolves a lightweight, provider- and transport-aware reasoning policy for
+ * auxiliary LLM calls (memory updates, title generation).
+ *
+ * - Never silently escalates explicit `'off'`; reports an explicit incompatibility
+ *   error when a mandatory Responses model (e.g. `gpt-6-astra`) is paired with
+ *   explicit `'off'` or an empty/off-only whitelist.
+ * - Respects endpoint compat flags (e.g. DeepInfra `supportsReasoningEffort: false`).
+ * - Disables optional native thinking on Anthropic / Google native APIs unless
+ *   the caller passed a non-off request against a whitelist that excludes `'off'`.
+ * - On sparse whitelists, prefers supported `'off'` over escalating deeper than
+ *   `'low'` (`{ off, high }` / `{ off, xhigh }` stay off; `{ minimal, high }`
+ *   selects `minimal`; `{ medium, high }` without `off` selects `medium`).
+ * - Clamps non-whitelist selections against the catalog model's partial
+ *   `thinkingLevelMap` so `effectiveReasoning` matches the actual wire payload.
+ * - Preserves unset behavior on unknown custom/OpenRouter/compat endpoints so
+ *   we never fabricate reasoning from model name alone.
+ */
+export function resolveAuxiliaryReasoning(
+  input: AuxiliaryReasoningInput,
+): AuxiliaryReasoningResolution {
+  const {
+    modelId,
+    api,
+    reasoningSupported,
+    requestedReasoning,
+    thinkingLevelMap,
+    catalogThinkingLevelMap,
+    compat,
+  } = input;
+  const offResult: AuxiliaryReasoningResolution = {
+    reasoning: undefined,
+    effectiveReasoning: 'off',
+    reasoningActive: false,
+  };
+  const active = (level: PiReasoningLevel): AuxiliaryReasoningResolution => ({
+    reasoning: level,
+    effectiveReasoning: level,
+    reasoningActive: true,
+  });
+
+  if (compat?.supportsReasoningEffort === false) return offResult;
+
+  const requiredDefault = requiredReasoningDefault(modelId);
+  const mandatoryOnResponses = requiredDefault !== undefined && RESPONSES_APIS.has(api);
+
+  if (requestedReasoning === 'off') {
+    if (mandatoryOnResponses) {
+      return {
+        ...offResult,
+        incompatibleReason: `Model ${modelId} rejects disabled reasoning ('off') on ${api}; choose '${requiredDefault}' or higher for auxiliary requests.`,
+      };
+    }
+    return offResult;
+  }
+
+  if (requiredDefault !== undefined) {
+    if (thinkingLevelMap !== undefined) {
+      const chosen = selectMandatoryWhitelistLevel(thinkingLevelMap, requiredDefault);
+      if (chosen === undefined) {
+        if (mandatoryOnResponses) {
+          return {
+            ...offResult,
+            incompatibleReason: `Model ${modelId} requires a non-off reasoning level on ${api}, but thinkingLevelMap defines no supported non-off tier.`,
+          };
+        }
+        return offResult;
+      }
+      return active(chosen);
+    }
+    return active(clampToCatalogThinkingMap(requiredDefault, catalogThinkingLevelMap));
+  }
+
+  if (!reasoningSupported && thinkingLevelMap === undefined) {
+    return offResult;
+  }
+
+  if (OPTIONAL_NATIVE_THINKING_APIS.has(api)) {
+    if (
+      requestedReasoning !== undefined &&
+      thinkingLevelMap !== undefined &&
+      thinkingLevelMap.off === undefined
+    ) {
+      const chosen = selectAuxiliaryWhitelistLevel(
+        thinkingLevelMap,
+        minPiReasoningLevel(requestedReasoning, 'low'),
+      );
+      if (chosen !== undefined) return active(chosen);
+    }
+    return offResult;
+  }
+
+  if (thinkingLevelMap !== undefined) {
+    if (requestedReasoning !== undefined) {
+      const chosen = selectAuxiliaryWhitelistLevel(
+        thinkingLevelMap,
+        minPiReasoningLevel(requestedReasoning, 'low'),
+      );
+      return chosen === undefined ? offResult : active(chosen);
+    }
+    if (OPENAI_AUX_EFFORT_REASONING_RE.test(modelId)) {
+      const chosen = selectAuxiliaryWhitelistLevel(thinkingLevelMap, 'low');
+      return chosen === undefined ? offResult : active(chosen);
+    }
+    return offResult;
+  }
+
+  if (requestedReasoning !== undefined) {
+    const target = minPiReasoningLevel(requestedReasoning, 'low');
+    return active(clampToCatalogThinkingMap(target, catalogThinkingLevelMap));
+  }
+
+  if (reasoningSupported && OPENAI_AUX_EFFORT_REASONING_RE.test(modelId)) {
+    return active(clampToCatalogThinkingMap('low', catalogThinkingLevelMap));
+  }
+
+  return offResult;
 }
 
 /**
@@ -518,12 +754,34 @@ export async function complete(
   if (opts.maxTokens !== undefined) piOpts.maxTokens = opts.maxTokens;
   if (opts.timeoutMs !== undefined) piOpts.timeoutMs = opts.timeoutMs;
   if (opts.maxRetries !== undefined) piOpts.maxRetries = opts.maxRetries;
-  const requestedReasoning = opts.reasoning ?? requiredReasoningDefault(effectiveModelId);
-  const reasoning =
-    requestedReasoning === undefined
-      ? undefined
-      : clampToThinkingLevelMap(requestedReasoning, opts.thinkingLevelMap);
-  if (reasoning !== undefined && reasoning !== 'off') piOpts.reasoning = reasoning;
+  let effectiveReasoning: ReasoningLevel;
+  if (opts.auxiliary === true) {
+    const resolved = resolveAuxiliaryReasoning({
+      modelId: effectiveModelId,
+      api: piModel.api,
+      reasoningSupported: piModel.reasoning === true,
+      requestedReasoning: opts.reasoning,
+      thinkingLevelMap: opts.thinkingLevelMap,
+      catalogThinkingLevelMap:
+        opts.thinkingLevelMap === undefined ? piModel.thinkingLevelMap : undefined,
+      compat: piModel.compat,
+    });
+    if (resolved.incompatibleReason !== undefined) {
+      throw new CodesignError(resolved.incompatibleReason, ERROR_CODES.PROVIDER_ERROR);
+    }
+    effectiveReasoning = resolved.effectiveReasoning;
+    if (resolved.reasoning !== undefined) piOpts.reasoning = resolved.reasoning;
+  } else {
+    const requestedReasoning = opts.reasoning ?? requiredReasoningDefault(effectiveModelId);
+    const reasoning =
+      requestedReasoning === undefined
+        ? undefined
+        : clampToThinkingLevelMap(requestedReasoning, opts.thinkingLevelMap);
+    effectiveReasoning = reasoning ?? 'off';
+    if (reasoning !== undefined && reasoning !== 'off') piOpts.reasoning = reasoning;
+  }
+  const costKnown =
+    piModel.cost !== undefined && (piModel.cost.input > 0 || piModel.cost.output > 0);
   if (opts.httpHeaders !== undefined) piOpts.headers = { ...opts.httpHeaders };
 
   // Strict OpenAI-Responses gateways (e.g. sub2api-style routers) 400 when
@@ -559,8 +817,16 @@ export async function complete(
 
   validateCodexImageInputs(opts);
   const result = await pi.completeSimple(piModel, piContext, piOpts);
+  const auxiliaryMeta =
+    opts.auxiliary === true
+      ? {
+          effectiveReasoning,
+          costKnown: costKnown || (result.usage?.cost?.total ?? 0) > 0,
+          api: piModel.api,
+        }
+      : undefined;
 
-  assertCompleteStop(result);
+  assertCompleteStop(result, auxiliaryMeta);
 
   const text = result.content
     .filter((c) => c.type === 'text' && typeof c.text === 'string')
@@ -572,10 +838,14 @@ export async function complete(
     inputTokens: result.usage?.input ?? 0,
     outputTokens: result.usage?.output ?? 0,
     costUsd: result.usage?.cost?.total ?? 0,
+    ...(auxiliaryMeta ?? {}),
   };
 }
 
-function assertCompleteStop(result: PiAssistantMessage): void {
+function assertCompleteStop(
+  result: PiAssistantMessage,
+  auxiliaryMeta?: { effectiveReasoning: ReasoningLevel; costKnown: boolean; api: string },
+): void {
   if (result.stopReason === 'stop') return;
   if (result.stopReason === 'aborted') {
     throw new CodesignError(
@@ -588,6 +858,7 @@ function assertCompleteStop(result: PiAssistantMessage): void {
       inputTokens: result.usage?.input ?? 0,
       outputTokens: result.usage?.output ?? 0,
       costUsd: result.usage?.cost?.total ?? 0,
+      ...(auxiliaryMeta ?? {}),
     });
   }
   const message =

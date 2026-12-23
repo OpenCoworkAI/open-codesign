@@ -2,17 +2,9 @@ import { fileURLToPath } from 'node:url';
 import { validateDesignMd } from '@open-codesign/shared';
 import { describe, expect, it } from 'vitest';
 import { loadSkillsFromDir } from '../skills/loader.js';
-import {
-  composeSystemPrompt,
-  formatTurnPreferencesContext,
-  type PromptFeatureMode,
-  type PromptFeatureProfile,
-  type PromptFeatureProvenance,
-} from './index.js';
+import { composeSystemPrompt } from './index.js';
 
 const modes = ['create', 'revise', 'tweak'] as const;
-const featureModes: PromptFeatureMode[] = ['auto', 'enabled', 'disabled'];
-const provenances: PromptFeatureProvenance[] = ['explicit', 'inferred', 'default'];
 
 describe('outcome-first design prompt', () => {
   it.each(
@@ -89,60 +81,12 @@ describe('outcome-first design prompt', () => {
     }
   });
 
-  for (const provenance of provenances) {
-    it(`${provenance} routes all feature combinations cleanly without volatile reasons`, () => {
-      for (const tweaks of featureModes) {
-        for (const bitmapAssets of featureModes) {
-          for (const reusableSystem of featureModes) {
-            const profile: PromptFeatureProfile = {
-              tweaks: {
-                mode: tweaks,
-                provenance,
-                confidence: 'high',
-                reason: 'volatile per-turn router rationale',
-              },
-              bitmapAssets: { mode: bitmapAssets, provenance, confidence: 'high' },
-              reusableSystem: { mode: reusableSystem, provenance, confidence: 'high' },
-            };
-            const section = formatTurnPreferencesContext(profile) ?? '';
-            expect(section).not.toContain('volatile per-turn router rationale');
-            const hardNo = 'Do not create controls or call `tweaks()` this turn';
-            const softNo = 'this is a soft preference, not a prohibition';
-            if (tweaks === 'disabled' && provenance === 'explicit') {
-              expect(section).toContain(hardNo);
-              expect(section).not.toContain(softNo);
-            } else if (tweaks === 'disabled') {
-              expect(section).toContain(softNo);
-              expect(section).not.toContain(hardNo);
-            } else {
-              expect(section).not.toContain(hardNo);
-              expect(section).not.toContain(softNo);
-            }
-            if (bitmapAssets === 'disabled' && provenance === 'explicit') {
-              expect(section).toContain('explicitly declined generated bitmap assets');
-            } else {
-              expect(section).not.toContain('explicitly declined generated bitmap assets');
-            }
-          }
-        }
-      }
-    });
-  }
-
   it('does not hide caller context to meet the fixed-instruction budget', () => {
-    const direction = 'caller-context-'.repeat(1_000);
     const resource = `# Custom resource\n${'resource '.repeat(1_000)}`;
     const prompt = composeSystemPrompt({
       mode: 'create',
       resources: [resource],
     });
-    const prefs = formatTurnPreferencesContext({
-      tweaks: 'auto',
-      bitmapAssets: 'auto',
-      reusableSystem: 'auto',
-      visualDirection: direction,
-    });
-    expect(prefs).toContain(direction);
     expect(prompt).toContain(resource);
   });
 });

@@ -7,12 +7,6 @@ describe('run protocol preflight', () => {
       prompt: 'Reproduce the supplied source.',
       historyCount: 0,
       workspaceState: { hasSource: false },
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
       routerQuestions: [
         {
           id: 'missing-source-files',
@@ -29,12 +23,6 @@ describe('run protocol preflight', () => {
       prompt: 'make something cool',
       historyCount: 0,
       workspaceState: { hasSource: false },
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
     });
 
     expect(result.requiresClarification).toBe(false);
@@ -47,12 +35,6 @@ describe('run protocol preflight', () => {
       prompt: '还没看文件，先看一下实际情况',
       historyCount: 0,
       workspaceState: { hasSource: false },
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
     });
 
     expect(result.requiresClarification).toBe(false);
@@ -66,12 +48,6 @@ describe('run protocol preflight', () => {
         '设计一个 Apple Watch 风格的 run coach screen。极小视口里要显示当前距离、pace ring、heart-rate zone、haptic cue 状态、pause/resume 控制和一句 glanceable coaching message。',
       historyCount: 0,
       workspaceState: { hasSource: false },
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
     });
 
     expect(result.requiresClarification).toBe(false);
@@ -84,12 +60,6 @@ describe('run protocol preflight', () => {
       prompt: 'make something cool',
       historyCount: 0,
       workspaceState: { hasSource: false },
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
       routerQuestions: [
         {
           id: 'visualDirection',
@@ -122,12 +92,6 @@ describe('run protocol preflight', () => {
       prompt: '复刻一下这个页面',
       historyCount: 0,
       workspaceState: { hasSource: false },
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
       attachmentCount: 1,
       routerQuestions: [
         {
@@ -149,12 +113,6 @@ describe('run protocol preflight', () => {
       prompt: '复刻这个页面',
       historyCount: 0,
       workspaceState: { hasSource: false },
-      runPreferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
       attachmentCount: 1,
       routerQuestions: [
         {

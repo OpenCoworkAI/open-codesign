@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { type DesignSessionBriefV1, normalizeDesignSessionBrief } from '@open-codesign/core';
 import type {
   ChatAppendInput,
   ChatMessageKind,
@@ -8,7 +7,6 @@ import type {
   CommentCreateInput,
   CommentRow,
   CommentUpdateInput,
-  DesignRunPreferencesV1,
   UsageTotals,
 } from '@open-codesign/shared';
 import {
@@ -18,7 +16,6 @@ import {
   type CommentContentExpectations,
   CommentRowV1,
   commentContentFingerprint,
-  DesignRunPreferencesV1 as DesignRunPreferencesV1Schema,
 } from '@open-codesign/shared';
 import { compactToolResultForHistory } from './ipc/tool-log';
 import { type CachedSession, SessionFileCache } from './session-file-cache';
@@ -29,8 +26,6 @@ export const CHAT_MESSAGE_CUSTOM_TYPE = 'open-codesign.chat.message';
 export const CHAT_TOOL_STATUS_CUSTOM_TYPE = 'open-codesign.chat.tool_status';
 export const CHAT_RUN_USAGE_CUSTOM_TYPE = 'open-codesign.chat.run_usage';
 export const COMMENT_CUSTOM_TYPE = 'open-codesign.comment.v1';
-export const CONTEXT_BRIEF_CUSTOM_TYPE = 'open-codesign.context.brief.v1';
-export const RUN_PREFERENCES_CUSTOM_TYPE = 'open-codesign.context.run_preferences.v1';
 export const ACTIVE_MESSAGE_CUSTOM_TYPE = 'open-codesign.active-message.v1';
 const NATIVE_SEARCH_CUSTOM_TYPE = 'open-codesign.native-search.v1';
 
@@ -151,16 +146,6 @@ type StoredCommentEvent =
       ids: string[];
       snapshotId: string;
     };
-
-interface StoredDesignBrief {
-  schemaVersion: 1;
-  brief: DesignSessionBriefV1;
-}
-
-interface StoredRunPreferences {
-  schemaVersion: 1;
-  preferences: DesignRunPreferencesV1;
-}
 
 interface AppendSessionChatMessageOptions {
   touchActivity?: boolean;
@@ -319,31 +304,6 @@ function parseCommentEvent(value: unknown): StoredCommentEvent | null {
     };
   }
   return null;
-}
-
-function parseStoredBrief(value: unknown): StoredDesignBrief | null {
-  if (!isRecord(value)) return null;
-  if (value['schemaVersion'] !== 1) return null;
-  const rawBrief = value['brief'];
-  if (!isRecord(rawBrief)) return null;
-  const designId = typeof rawBrief['designId'] === 'string' ? rawBrief['designId'] : '';
-  const designName = typeof rawBrief['designName'] === 'string' ? rawBrief['designName'] : '';
-  if (designId.length === 0 || designName.length === 0) return null;
-  const now = typeof rawBrief['updatedAt'] === 'string' ? rawBrief['updatedAt'] : undefined;
-  const brief = normalizeDesignSessionBrief(rawBrief, {
-    designId,
-    designName,
-    ...(now !== undefined ? { now } : {}),
-  });
-  return brief === null ? null : { schemaVersion: 1, brief };
-}
-
-function parseStoredRunPreferences(value: unknown): StoredRunPreferences | null {
-  if (!isRecord(value)) return null;
-  if (value['schemaVersion'] !== 1) return null;
-  const result = DesignRunPreferencesV1Schema.safeParse(value['preferences']);
-  if (!result.success) return null;
-  return { schemaVersion: 1, preferences: result.data };
 }
 
 function applyStatusUpdate(row: ChatMessageRow, update: StoredToolStatusUpdate): ChatMessageRow {
@@ -864,59 +824,6 @@ export function appendSessionRunUsage(
     ...(input.runEventKey !== undefined ? { runEventKey: input.runEventKey } : {}),
   };
   cacheFor(opts).append(session, CHAT_RUN_USAGE_CUSTOM_TYPE, stored);
-}
-
-export function readSessionDesignBrief(
-  opts: SessionChatStoreOptions,
-  designId: string,
-): DesignSessionBriefV1 | null {
-  const session = openSession(opts, designId);
-  if (!session) return null;
-  const manager = session.manager;
-  const entries = manager.getEntries();
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index] as CustomEntryLike | undefined;
-    if (entry?.type !== 'custom' || entry.customType !== CONTEXT_BRIEF_CUSTOM_TYPE) continue;
-    const stored = parseStoredBrief(entry.data);
-    if (stored !== null) return stored.brief;
-  }
-  return null;
-}
-
-export function appendSessionDesignBrief(
-  opts: SessionChatStoreOptions,
-  designId: string,
-  brief: DesignSessionBriefV1,
-): void {
-  const stored: StoredDesignBrief = { schemaVersion: 1, brief };
-  appendCustomEntry(opts, designId, CONTEXT_BRIEF_CUSTOM_TYPE, stored);
-}
-
-export function readSessionRunPreferences(
-  opts: SessionChatStoreOptions,
-  designId: string,
-): DesignRunPreferencesV1 | null {
-  const session = openSession(opts, designId);
-  if (!session) return null;
-  const manager = session.manager;
-  const entries = manager.getEntries();
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index] as CustomEntryLike | undefined;
-    if (entry?.type !== 'custom' || entry.customType !== RUN_PREFERENCES_CUSTOM_TYPE) continue;
-    const stored = parseStoredRunPreferences(entry.data);
-    if (stored !== null) return stored.preferences;
-  }
-  return null;
-}
-
-export function appendSessionRunPreferences(
-  opts: SessionChatStoreOptions,
-  designId: string,
-  preferences: DesignRunPreferencesV1,
-): void {
-  const parsed = DesignRunPreferencesV1Schema.parse(preferences);
-  const stored: StoredRunPreferences = { schemaVersion: 1, preferences: parsed };
-  appendCustomEntry(opts, designId, RUN_PREFERENCES_CUSTOM_TYPE, stored);
 }
 
 export function seedSessionChatFromSnapshots(

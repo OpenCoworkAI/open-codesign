@@ -9,14 +9,6 @@
 
 import { composeFull } from './compose-full.js';
 
-export {
-  formatTurnPreferencesContext,
-  type PromptFeatureConfidence,
-  type PromptFeatureMode,
-  type PromptFeatureProfile,
-  type PromptFeatureProvenance,
-  type PromptFeatureSetting,
-} from './compose-full.js';
 export { PROMPT_SECTION_FILES, PROMPT_SECTIONS } from './sections/loader.js';
 
 export interface PromptComposeOptions {
@@ -40,9 +32,9 @@ export interface PromptComposeOptions {
  * Assembles the static system prompt from section constants according to the
  * requested generation mode.
  *
- * Dynamic turn state (routed feature preferences, DESIGN.md, brand tokens, and
- * other volatile context) is intentionally excluded here so the system prompt
- * stays byte-identical across turns for LLM KV prefix caching.
+ * Dynamic turn state (DESIGN.md, brand tokens, memory, and other volatile
+ * context) is intentionally excluded here so the system prompt stays
+ * byte-identical across turns under fixed host capabilities.
  */
 export function composeSystemPrompt(opts: PromptComposeOptions): string {
   const sections = composeFull(opts.mode);

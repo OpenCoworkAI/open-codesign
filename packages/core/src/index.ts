@@ -1,12 +1,13 @@
 import {
+  CompletionLengthError,
   completeWithRetry,
+  type GenerateResult,
   type RetryReason,
   requiredReasoningDefault,
 } from '@open-codesign/providers';
 import type {
   Artifact,
   ChatMessage,
-  DesignRunPreferencesV1,
   ModelRef,
   ReasoningLevel,
   ResourceStateV1,
@@ -69,14 +70,7 @@ export {
   type BuildDesignContextPackInput,
   buildDesignContextPack,
   type ContextBudgetTrace,
-  DESIGN_BRIEF_SYSTEM_PROMPT,
   type DesignContextPackV1,
-  type DesignSessionBriefV1,
-  formatDesignSessionBriefForDebug,
-  normalizeDesignSessionBrief,
-  type UpdateDesignSessionBriefInput,
-  type UpdateDesignSessionBriefResult,
-  updateDesignSessionBrief,
 } from './design-context.js';
 export {
   DESIGN_SKILL_FILES,
@@ -116,16 +110,6 @@ export {
   recordMutation,
   recordScaffold,
 } from './resource-state.js';
-export {
-  applyRunPreferenceAnswers,
-  defaultRunPreferences,
-  normalizeRunPreferencesRouterResult,
-  type RouteRunPreferencesInput,
-  type RouteRunPreferencesResult,
-  RUN_PREFERENCES_ROUTER_SYSTEM_PROMPT,
-  routeRunPreferences,
-  runPreferencesFromJson,
-} from './run-preferences.js';
 export {
   buildRunProtocolPreflight,
   formatRunProtocolPreflightAnswers,
@@ -329,8 +313,6 @@ export interface GenerateInput {
   onScaffolded?:
     | ((details: import('./tools/scaffold.js').ScaffoldCopySuccessDetails) => Promise<void> | void)
     | undefined;
-  /** Host-routed optional feature preferences for this generation. */
-  runPreferences?: DesignRunPreferencesV1 | undefined;
   /** Override the system prompt entirely. When set, `mode` is ignored. */
   systemPrompt?: string | undefined;
   /**
@@ -445,7 +427,7 @@ export function buildApplyCommentUserPrompt(input: BuildApplyCommentPromptInput)
   return parts.join('\n\n');
 }
 
-export { composeSystemPrompt, formatTurnPreferencesContext } from './prompts/index.js';
+export { composeSystemPrompt } from './prompts/index.js';
 
 function _extractStatus(err: unknown): number | undefined {
   if (typeof err !== 'object' || err === null) return undefined;
@@ -673,6 +655,9 @@ function sanitizeTitle(raw: string): string {
   return cleaned;
 }
 
+const TITLE_INITIAL_MAX_TOKENS = 200;
+const TITLE_RETRY_MAX_TOKENS = 1_024;
+
 export async function generateTitle(input: GenerateTitleInput): Promise<string> {
   const log = input.logger ?? NOOP_LOGGER;
   const trimmed = input.prompt.trim();
@@ -694,8 +679,26 @@ export async function generateTitle(input: GenerateTitleInput): Promise<string> 
     provider: input.model.provider,
     modelId: input.model.modelId,
   });
-  try {
-    const result = await completeWithRetry(
+
+  let attempts = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCostUsd = 0;
+  let effectiveReasoning: ReasoningLevel | undefined;
+  let costKnown: boolean | undefined;
+
+  const accumulateUsage = (usage: Omit<GenerateResult, 'content'>): void => {
+    totalInputTokens += usage.inputTokens;
+    totalOutputTokens += usage.outputTokens;
+    totalCostUsd += usage.costUsd;
+    if (usage.effectiveReasoning !== undefined) effectiveReasoning = usage.effectiveReasoning;
+    const attemptCostKnown = usage.costKnown ?? false;
+    costKnown = costKnown === undefined ? attemptCostKnown : costKnown && attemptCostKnown;
+  };
+
+  const requestTitle = (maxTokens: number): Promise<GenerateResult> => {
+    attempts += 1;
+    return completeWithRetry(
       input.model,
       messages,
       {
@@ -709,7 +712,8 @@ export async function generateTitle(input: GenerateTitleInput): Promise<string> 
           ? { thinkingLevelMap: input.thinkingLevelMap }
           : {}),
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
-        maxTokens: 200,
+        maxTokens,
+        auxiliary: true,
       },
       {
         logger: log,
@@ -717,16 +721,56 @@ export async function generateTitle(input: GenerateTitleInput): Promise<string> 
         ...(input.wire !== undefined ? { wire: input.wire } : {}),
       },
     );
-    log.info('[title] step=send_request.ok', { ms: Date.now() - started });
+  };
+
+  try {
+    let result: GenerateResult;
+    try {
+      result = await requestTitle(TITLE_INITIAL_MAX_TOKENS);
+    } catch (err) {
+      if (!(err instanceof CompletionLengthError)) throw err;
+      accumulateUsage(err.usage);
+      // Codex Responses ignores max_output_tokens, so a larger local cap cannot help.
+      if (input.wire === 'openai-codex-responses' || err.usage.api === 'openai-codex-responses') {
+        throw err;
+      }
+      log.info('[title] step=send_request.retry-length', {
+        attempts,
+        maxTokens: TITLE_RETRY_MAX_TOKENS,
+        effectiveReasoning: effectiveReasoning ?? 'unknown',
+      });
+      try {
+        result = await requestTitle(TITLE_RETRY_MAX_TOKENS);
+      } catch (retryErr) {
+        if (retryErr instanceof CompletionLengthError) accumulateUsage(retryErr.usage);
+        throw retryErr;
+      }
+    }
+    accumulateUsage(result);
     const title = sanitizeTitle(result.content);
     if (title.length === 0) {
       throw new CodesignError('Model returned empty title', ERROR_CODES.PROVIDER_ERROR);
     }
+    log.info('[title] step=send_request.ok', {
+      ms: Date.now() - started,
+      attempts,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      costUsd: totalCostUsd,
+      costKnown: costKnown ?? false,
+      effectiveReasoning: effectiveReasoning ?? 'unknown',
+    });
     return title;
   } catch (err) {
     log.error('[title] step=send_request.fail', {
       ms: Date.now() - started,
+      attempts,
       errorClass: err instanceof Error ? err.constructor.name : typeof err,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      costUsd: totalCostUsd,
+      costKnown: costKnown ?? false,
+      effectiveReasoning: effectiveReasoning ?? 'unknown',
     });
     throw remapProviderError(err, input.model.provider, input.wire);
   }
