@@ -74,6 +74,8 @@ export {
   type DesignMdFinding,
   type DesignMdFindingSeverity,
   type DesignMdFrontmatter,
+  type DesignSystemHintResult,
+  extractDesignSystemHint,
   formatDesignMdForPrompt,
   parseDesignMd,
   serializeDesignMd,

@@ -485,8 +485,33 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
     } catch (_) { return null; }
   }
 
+  function nearestDesignSystemKey(el) {
+    if (!el) return null;
+    var mapped = null;
+    if (typeof el.closest === 'function') {
+      mapped = el.closest('[data-design-system]');
+    } else {
+      var cur = el;
+      var depth = 0;
+      while (cur && depth < 64) {
+        if (cur.nodeType === 1 && typeof cur.getAttribute === 'function') {
+          var attr = cur.getAttribute('data-design-system');
+          if (attr !== null && attr !== undefined) {
+            mapped = cur;
+            break;
+          }
+        }
+        cur = cur.parentElement;
+        depth++;
+      }
+    }
+    if (!mapped || isOverlayNode(mapped) || typeof mapped.getAttribute !== 'function') return null;
+    var key = mapped.getAttribute('data-design-system');
+    return typeof key === 'string' && /^[a-zA-Z0-9_.-]{1,160}$/.test(key) ? key : null;
+  }
+
   function ensureHud() {
-    if (currentMode !== 'source-edit') return null;
+    if (currentMode !== 'source-edit' && currentMode !== 'comment') return null;
     if (hudHost && hudHost.isConnected !== false && hudLayer) return hudLayer;
     if (!document.createElement || !document.documentElement || typeof document.documentElement.appendChild !== 'function') return null;
     if (!hudHost) {
@@ -505,6 +530,7 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
           '.pinned{border:2.5px solid #b5441a;}' +
           '.instance{border:1.5px dashed rgba(201,100,66,0.75);}' +
           '.pill{position:fixed;pointer-events:none;background:#b5441a;color:#ffffff;font:600 10px/1.2 system-ui,-apple-system,sans-serif;padding:2px 6px;border-radius:4px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.25);z-index:2;}' +
+          '.design-system-pill{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;max-width:calc(100vw - 16px);overflow:hidden;text-overflow:ellipsis;}' +
           '.margin-band{position:fixed;box-sizing:border-box;pointer-events:none;background:transparent;border-style:solid;border-color:rgba(245,158,11,0.22);}' +
           '.padding-band{position:fixed;box-sizing:border-box;pointer-events:none;background:transparent;border-style:solid;border-color:rgba(16,185,129,0.24);}';
         var layer = document.createElement('div');
@@ -552,6 +578,39 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
   }
 
   function renderHud() {
+    if (currentMode === 'comment') {
+      var hoverTarget = hovered && hovered !== pinned && hovered.isConnected !== false && !isOverlayNode(hovered) && hovered.getBoundingClientRect ? hovered : null;
+      if (hoverTarget && hoverTarget.getClientRects && !hoverTarget.getClientRects().length) {
+        hoverTarget = null;
+      }
+      var dsKey = hoverTarget ? nearestDesignSystemKey(hoverTarget) : null;
+      if (!hoverTarget || !dsKey) {
+        removeHud();
+        return;
+      }
+      var commentLayer = ensureHud();
+      if (!commentLayer) return;
+      while (commentLayer.firstChild) commentLayer.removeChild(commentLayer.firstChild);
+      try {
+        var chr = hoverTarget.getBoundingClientRect();
+        if (chr && chr.width >= 0 && chr.height >= 0) {
+          var dsPill = document.createElement('div');
+          dsPill.className = 'pill design-system-pill';
+          if (typeof dsPill.setAttribute === 'function') {
+            dsPill.setAttribute('data-codesign-design-system-badge', '');
+          }
+          dsPill.textContent = 'DESIGN.md \\u00b7 ' + dsKey;
+          dsPill.style.left = Math.max(0, chr.left) + 'px';
+          dsPill.style.top = Math.max(0, chr.top - 20) + 'px';
+          commentLayer.appendChild(dsPill);
+        } else {
+          removeHud();
+        }
+      } catch (_) {
+        removeHud();
+      }
+      return;
+    }
     if (currentMode !== 'source-edit') {
       removeHud();
       return;
@@ -655,7 +714,7 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
         window.parent.postMessage({ __codesign: true, type: 'ELEMENT_SELECTION_CLEARED' }, '*');
       } catch (err) { warnOnce('postMessage ELEMENT_SELECTION_CLEARED failed', err); }
     }
-    if (currentMode === 'source-edit') renderHud();
+    if (currentMode === 'source-edit' || currentMode === 'comment') renderHud();
     var selectorsToMeasure = watchedSelectors.slice();
     if (pinnedWatchedSelector && selectorsToMeasure.indexOf(pinnedWatchedSelector) === -1) {
       selectorsToMeasure.push(pinnedWatchedSelector);
@@ -683,7 +742,7 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
   }
 
   function scheduleRectsBroadcast() {
-    if (!pinned && !pinnedWatchedSelector && !watchedSelectors.length && !(currentMode === 'source-edit' && hovered)) return;
+    if (!pinned && !pinnedWatchedSelector && !watchedSelectors.length && !((currentMode === 'source-edit' || currentMode === 'comment') && hovered)) return;
     if (rectsFrameHandle) return;
     try {
       rectsFrameHandle = window.requestAnimationFrame(measureAndPostRects);
@@ -713,7 +772,7 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       try { restoreOutline(hovered); } catch (_) {}
     }
     hovered = null;
-    if (currentMode === 'source-edit') renderHud();
+    if (currentMode === 'source-edit' || currentMode === 'comment') renderHud();
   }
 
   function disconnectPinnedResizeObserver() {
@@ -733,7 +792,7 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       try { restoreOutline(pinned); } catch (_) {}
     }
     pinned = null;
-    if (currentMode === 'source-edit') renderHud();
+    if (currentMode === 'source-edit' || currentMode === 'comment') renderHud();
   }
 
   function pinElement(el, selector, scroll) {
@@ -761,7 +820,7 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
     try {
       if (scroll !== false && !alreadyPinned && el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
     } catch (_) { /* noop */ }
-    if (currentMode === 'source-edit') renderHud();
+    if (currentMode === 'source-edit' || currentMode === 'comment') renderHud();
     scheduleRectsBroadcast();
   }
 
@@ -787,9 +846,8 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
   }
 
   function selectionHtml(el) {
-    var mapped = el.closest && el.closest('[data-design-system]');
-    var key = mapped && mapped.getAttribute('data-design-system');
-    var hint = key && /^[a-zA-Z0-9_.-]{1,160}$/.test(key) ? '<!-- DESIGN.md: ' + key + ' -->' : '';
+    var key = nearestDesignSystemKey(el);
+    var hint = key ? '<!-- DESIGN.md: ' + key + ' -->' : '';
     return hint + stripSyntheticAttrs(el.outerHTML).slice(0, 800 - hint.length);
   }
 
@@ -1197,14 +1255,17 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
   }
   function onMouseOver(e) {
     if (currentMode !== 'comment') return;
+    var target = e && e.target;
+    if (target && isOverlayNode(target)) return;
     // Don't override pinned outline on hover-in of a different element.
     if (hovered && hovered !== pinned) {
       try { restoreOutline(hovered); } catch (_) {}
     }
-    hovered = e.target;
+    hovered = target || null;
     if (hovered && hovered !== pinned) {
       try { setOutline(hovered, HOVER_OUTLINE); } catch (_) {}
     }
+    renderHud();
   }
   function onMouseOut() {
     if (currentMode !== 'comment') return;
@@ -1244,9 +1305,10 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       return;
     }
     if (currentMode === 'comment') {
+      var el = e.target;
+      if (!el || isOverlayNode(el)) return;
       e.preventDefault();
       e.stopPropagation();
-      var el = e.target;
       // Pin the clicked element — its outline will persist until parent
       // sends CLEAR_PIN (bubble closed).
       var rect = el.getBoundingClientRect();
@@ -1664,6 +1726,12 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
         window.addEventListener('resize', scheduleRectsBroadcast, false);
         window.__cs_scroll = true;
       } catch (err) { warnOnce('attach scroll/resize listener failed', err); }
+    }
+    if (!window.__cs_mouseleave && document.documentElement && typeof document.documentElement.addEventListener === 'function') {
+      try {
+        document.documentElement.addEventListener('mouseleave', onMouseOut, false);
+        window.__cs_mouseleave = true;
+      } catch (err) { warnOnce('attach mouseleave listener failed', err); }
     }
   }
   if (sourceEditContext && bindFields && window.MutationObserver && document.documentElement) {

@@ -1,6 +1,7 @@
 import { useT } from '@open-codesign/i18n';
 import type { CommentVideoAnchor } from '@open-codesign/shared';
-import { Check, Film, LoaderCircle, Send, X } from 'lucide-react';
+import { extractDesignSystemHint } from '@open-codesign/shared/design-md';
+import { Check, Film, LoaderCircle, Palette, Send, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { formatVideoTimecode } from '../VideoTransportBar';
@@ -10,6 +11,10 @@ export function formatCommentVideoBadge(anchor: CommentVideoAnchor): string {
   return anchor.sceneName
     ? `F${anchor.frame} · ${timecode} · ${anchor.sceneName}`
     : `F${anchor.frame} · ${timecode}`;
+}
+
+export function formatCommentDesignSystemBadge(key: string): string {
+  return `DESIGN.md · ${key}`;
 }
 
 export interface CommentBubbleProps {
@@ -203,9 +208,11 @@ export function CommentBubble({
     };
   }, [dismiss]);
 
+  const { key: designSystemKey, cleanHtml } = extractDesignSystemHint(outerHTML);
+
   // Truncated element preview — just the tag + key attributes
   const tagPreview = (() => {
-    const match = outerHTML.match(/^<(\w+)([^>]{0,60})/);
+    const match = cleanHtml.trimStart().match(/^<(\w+)([^>]{0,60})/);
     if (!match) return `<${tag}>`;
     const attrs = match[2]?.trim();
     return attrs ? `<${match[1]} ${attrs}…>` : `<${match[1]}>`;
@@ -226,19 +233,36 @@ export function CommentBubble({
           <span
             id={titleId}
             className="min-w-0 text-[var(--text-sm)] text-[var(--color-text-primary)] truncate"
-            title={outerHTML.slice(0, 200)}
+            title={cleanHtml.slice(0, 200) || outerHTML.slice(0, 200)}
           >
             {t('commentBubble.title')} <code>{tagPreview}</code>
           </span>
-          {videoAnchor ? (
-            <span
-              data-comment-video-badge
-              className="inline-flex w-fit max-w-full items-center gap-[4px] truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-[6px] py-[1px] text-[11px] font-medium tabular-nums text-[var(--color-accent)]"
-              style={{ fontFamily: 'var(--font-mono)' }}
-            >
-              <Film className="h-3 w-3 shrink-0" aria-hidden />
-              <span className="truncate">{formatCommentVideoBadge(videoAnchor)}</span>
-            </span>
+          {videoAnchor || designSystemKey ? (
+            <div className="flex flex-wrap items-center gap-[var(--space-1)]">
+              {videoAnchor ? (
+                <span
+                  data-comment-video-badge
+                  className="inline-flex w-fit max-w-full items-center gap-[4px] truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-[6px] py-[1px] text-[11px] font-medium tabular-nums text-[var(--color-accent)]"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                >
+                  <Film className="h-3 w-3 shrink-0" aria-hidden />
+                  <span className="truncate">{formatCommentVideoBadge(videoAnchor)}</span>
+                </span>
+              ) : null}
+              {designSystemKey ? (
+                <span
+                  data-comment-design-system-badge
+                  className="inline-flex w-fit max-w-full items-center gap-[4px] truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-[6px] py-[1px] text-[11px] font-medium text-[var(--color-accent)]"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                  title={formatCommentDesignSystemBadge(designSystemKey)}
+                >
+                  <Palette className="h-3 w-3 shrink-0" aria-hidden />
+                  <span className="truncate">
+                    {formatCommentDesignSystemBadge(designSystemKey)}
+                  </span>
+                </span>
+              ) : null}
+            </div>
           ) : null}
         </div>
         <button

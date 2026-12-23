@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   type DesignMdFrontmatter,
+  extractDesignSystemHint,
   formatDesignMdForPrompt,
   parseDesignMd,
   serializeDesignMd,
@@ -445,5 +446,45 @@ describe('serializeDesignMd', () => {
     const description = 'First line.\nSecond line: with a colon.';
     const raw = serializeDesignMd({ frontmatter: { name: 'X', description } });
     expect(parseDesignMd(raw).frontmatter['description']).toBe(description);
+  });
+});
+
+describe('extractDesignSystemHint', () => {
+  it('extracts a valid anchored DESIGN.md hint and strips only the comment prefix', () => {
+    const outerHTML =
+      '<!-- DESIGN.md: components.button-primary.backgroundColor --><button class="cta">Save</button>';
+    expect(extractDesignSystemHint(outerHTML)).toEqual({
+      key: 'components.button-primary.backgroundColor',
+      cleanHtml: '<button class="cta">Save</button>',
+    });
+  });
+
+  it('accepts keys up to the 160-char boundary with letters, digits, underscores, dots, and hyphens', () => {
+    const maxKey = `colors.${'a1_-'.repeat(38)}z`;
+    expect(maxKey).toHaveLength(160);
+    expect(extractDesignSystemHint(`<!-- DESIGN.md: ${maxKey} --><span>Swatch</span>`)).toEqual({
+      key: maxKey,
+      cleanHtml: '<span>Swatch</span>',
+    });
+    expect(extractDesignSystemHint('<!-- DESIGN.md: colors.primary -->')).toEqual({
+      key: 'colors.primary',
+      cleanHtml: '',
+    });
+  });
+
+  it.each([
+    ['over-160-char key', `<!-- DESIGN.md: ${'a'.repeat(161)} --><div>Too long</div>`],
+    ['empty key', '<!-- DESIGN.md:  --><div>Empty</div>'],
+    ['space in key', '<!-- DESIGN.md: colors primary --><div>Space</div>'],
+    ['slash in key', '<!-- DESIGN.md: colors/primary --><div>Slash</div>'],
+    ['angle bracket in key', '<!-- DESIGN.md: colors.<x> --><div>Angle</div>'],
+    ['unanchored comment inside HTML', '<div><!-- DESIGN.md: colors.primary --></div>'],
+    ['leading whitespace before comment', ' <!-- DESIGN.md: colors.primary --><div>Lead</div>'],
+    ['plain HTML without hint', '<button class="btn">Click</button>'],
+  ])('rejects %s and returns original outerHTML untouched', (_label, outerHTML) => {
+    expect(extractDesignSystemHint(outerHTML)).toEqual({
+      key: null,
+      cleanHtml: outerHTML,
+    });
   });
 });
