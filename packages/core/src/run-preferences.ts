@@ -12,6 +12,11 @@ import type {
 } from '@open-codesign/shared';
 import { remapProviderError } from './errors.js';
 import { type CoreLogger, NOOP_LOGGER } from './logger.js';
+import {
+  boundPlainMemoryForAuxCall,
+  USER_MEMORY_INJECT_MAX_EQUIV_BYTES,
+  WORKSPACE_MEMORY_INJECT_MAX_EQUIV_BYTES,
+} from './memory.js';
 import type { AskInput } from './tools/ask.js';
 
 const ROUTER_MAX_OUTPUT_TOKENS = 1_200;
@@ -272,6 +277,22 @@ export async function routeRunPreferences(
 ): Promise<RouteRunPreferencesResult> {
   const log = input.logger ?? NOOP_LOGGER;
   const fallback = input.existingPreferences ?? defaultRunPreferences();
+  const boundedUserMemory =
+    input.userMemory && input.userMemory.trim().length > 0
+      ? boundPlainMemoryForAuxCall(
+          input.userMemory,
+          USER_MEMORY_INJECT_MAX_EQUIV_BYTES,
+          'global user memory',
+        )
+      : '(none)';
+  const boundedWorkspaceMemory =
+    input.workspaceMemory && input.workspaceMemory.trim().length > 0
+      ? boundPlainMemoryForAuxCall(
+          input.workspaceMemory,
+          WORKSPACE_MEMORY_INJECT_MAX_EQUIV_BYTES,
+          'workspace MEMORY.md',
+        )
+      : '(none)';
   const userContent = [
     '## Current prompt',
     input.prompt,
@@ -289,10 +310,10 @@ export async function routeRunPreferences(
     input.designBrief ?? '(none)',
     '',
     '## User memory',
-    input.userMemory ?? '(none)',
+    boundedUserMemory,
     '',
     '## Workspace memory',
-    input.workspaceMemory ?? '(none)',
+    boundedWorkspaceMemory,
     '',
     'Return JSON now.',
   ].join('\n');

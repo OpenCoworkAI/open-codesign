@@ -18,7 +18,13 @@ import { Value } from '@sinclair/typebox/value';
 import { remapProviderError } from './errors.js';
 import { escapeUntrustedXml, formatUntrustedContext } from './lib/context-format.js';
 import { type CoreLogger, NOOP_LOGGER } from './logger.js';
-import { serializeMessagesForMemory } from './memory.js';
+import {
+  boundPlainMemoryForAuxCall,
+  serializeMessagesForMemory,
+  USER_MEMORY_INJECT_MAX_EQUIV_BYTES,
+  WORKSPACE_MEMORY_INJECT_MAX_EQUIV_BYTES,
+} from './memory.js';
+import { estimateEquivBytes } from './token-estimate.js';
 import { AskResult, validateAskInput } from './tools/ask.js';
 
 export interface DesignSessionBriefV1 {
@@ -109,6 +115,7 @@ export interface UpdateDesignSessionBriefResult {
 
 const MIN_HISTORY_BUDGET_CHARS = 4_000;
 const DEFAULT_HISTORY_BUDGET_CHARS = 12_000;
+const LARGE_WINDOW_CONTEXT_THRESHOLD = 200_000;
 const MAX_HISTORY_BUDGET_CHARS = 24_000;
 const RECENT_USER_TURNS_TO_PIN = 2;
 const BRIEF_MAX_ARRAY_ITEMS = 12;
@@ -289,7 +296,7 @@ function clarificationFromRow(row: ChatMessageRow): ChatMessage | null {
 }
 
 function messageChars(message: ChatMessage): number {
-  return message.role.length + message.content.length + 1;
+  return message.role.length + estimateEquivBytes(message.content) + 1;
 }
 
 function historyBudgetChars(input: BuildDesignContextPackInput): number {
@@ -301,9 +308,12 @@ function historyBudgetChars(input: BuildDesignContextPackInput): number {
     Number.isFinite(input.modelContextWindow) &&
     input.modelContextWindow > 0
   ) {
-    // Use model size as a floor-pressure signal, not an invitation to stuff
-    // huge history into large-context models. Workspace files remain the source
-    // of truth; history is only intent tracking.
+    // Large-context models (>= 200K) get a 24K equiv-byte (~6K token) ceiling
+    // so multi-turn CJK revisions keep full recent intent without bloating the
+    // prompt. Smaller models scale down proportionally.
+    if (input.modelContextWindow >= LARGE_WINDOW_CONTEXT_THRESHOLD) {
+      return MAX_HISTORY_BUDGET_CHARS;
+    }
     return clamp(
       Math.floor(input.modelContextWindow * 0.06),
       MIN_HISTORY_BUDGET_CHARS,
@@ -321,31 +331,44 @@ function selectBudgetedHistory(
   chars: number;
 } {
   if (messages.length === 0 || budget <= 0) return { history: [], chars: 0 };
-  let pinnedStart = messages.length;
-  let seenUsers = 0;
+  const pinnedUserIndices: number[] = [];
+  let pinnedStart = 0;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index]?.role === 'user') {
-      seenUsers += 1;
-      if (seenUsers >= RECENT_USER_TURNS_TO_PIN) {
+      pinnedUserIndices.push(index);
+      if (pinnedUserIndices.length >= RECENT_USER_TURNS_TO_PIN) {
         pinnedStart = index;
         break;
       }
     }
   }
-  if (seenUsers < RECENT_USER_TURNS_TO_PIN) pinnedStart = 0;
 
   const selected = new Set<number>();
   let chars = 0;
-  for (let index = pinnedStart; index < messages.length; index += 1) {
+
+  // Reserve the newest user requests first (newest -> older) so a large middle
+  // CJK assistant reply can never evict the latest user intent.
+  for (const index of pinnedUserIndices) {
     const msg = messages[index];
     if (!msg) continue;
     const len = messageChars(msg);
-    if (chars + len > budget && selected.size > 0) break;
-    if (chars + len > budget && selected.size === 0) continue;
+    if (chars + len > budget) continue;
     selected.add(index);
     chars += len;
   }
 
+  // Fill remaining messages inside the pinned region (newest first) without breaking on one huge reply.
+  for (let index = messages.length - 1; index >= pinnedStart; index -= 1) {
+    if (selected.has(index)) continue;
+    const msg = messages[index];
+    if (!msg) continue;
+    const len = messageChars(msg);
+    if (chars + len > budget) continue;
+    selected.add(index);
+    chars += len;
+  }
+
+  // Fill earlier history before the pinned region (newest first).
   for (let index = pinnedStart - 1; index >= 0; index -= 1) {
     const msg = messages[index];
     if (!msg) continue;
@@ -353,18 +376,6 @@ function selectBudgetedHistory(
     if (chars + len > budget) break;
     selected.add(index);
     chars += len;
-  }
-
-  if (selected.size === 0) {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const msg = messages[index];
-      if (!msg) continue;
-      const len = messageChars(msg);
-      if (chars + len > budget && selected.size > 0) break;
-      if (len > budget) continue;
-      selected.add(index);
-      chars += len;
-    }
   }
 
   const history = [...selected]
@@ -451,15 +462,31 @@ export async function updateDesignSessionBrief(
 ): Promise<UpdateDesignSessionBriefResult> {
   const log = input.logger ?? NOOP_LOGGER;
   const conversation = serializeMessagesForMemory(input.conversationMessages);
+  const boundedUserMemory =
+    input.userMemory && input.userMemory.trim().length > 0
+      ? boundPlainMemoryForAuxCall(
+          input.userMemory,
+          USER_MEMORY_INJECT_MAX_EQUIV_BYTES,
+          'global user memory',
+        )
+      : '(none)';
+  const boundedWorkspaceMemory =
+    input.workspaceMemory && input.workspaceMemory.trim().length > 0
+      ? boundPlainMemoryForAuxCall(
+          input.workspaceMemory,
+          WORKSPACE_MEMORY_INJECT_MAX_EQUIV_BYTES,
+          'workspace MEMORY.md',
+        )
+      : '(none)';
   const userContent = [
     '## Existing Brief',
     input.existingBrief ? JSON.stringify(input.existingBrief, null, 2) : '(none)',
     '',
     '## Global User Memory',
-    input.userMemory ?? '(none)',
+    boundedUserMemory,
     '',
     '## Workspace MEMORY.md',
-    input.workspaceMemory ?? '(none)',
+    boundedWorkspaceMemory,
     '',
     '## Conversation Context',
     conversation,

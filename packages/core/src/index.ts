@@ -52,6 +52,18 @@ export {
   importDtcgJson,
   mapTokensToDesignFields,
 } from './brand/index.js';
+export {
+  type ContextBudget,
+  type ContextBudgetInput,
+  type ContextDegradationAction,
+  type ContextDegradationKind,
+  type ContextDegradationTier,
+  planContextBudget,
+  planTieredContextBudget,
+  resolveGentleHeadroomTokens,
+  type TieredContextBudgetInput,
+  type TieredContextBudgetResult,
+} from './context-budget.js';
 export { DEFAULT_CONTEXT_WINDOW, resolveContextWindow } from './context-window.js';
 export {
   type BuildDesignContextPackInput,
@@ -79,15 +91,18 @@ export {
 export { FRAME_FILES, type FrameName, loadFrameTemplates } from './frames/index.js';
 export type { CoreLogger } from './logger.js';
 export {
+  type FormatMemoryContextOptions,
   formatMemoryContext,
   formatMemoryForDebug,
   serializeMessagesForMemory,
   type UpdateMemoryResult,
   type UpdateUserMemoryInput,
   type UpdateWorkspaceMemoryInput,
+  USER_MEMORY_INJECT_MAX_EQUIV_BYTES,
   USER_MEMORY_SYSTEM_PROMPT,
   updateUserMemory,
   updateWorkspaceMemory,
+  WORKSPACE_MEMORY_INJECT_MAX_EQUIV_BYTES,
   WORKSPACE_MEMORY_SYSTEM_PROMPT,
 } from './memory.js';
 export { type ModelCost, resolveModelCost, ZERO_MODEL_COST } from './model-cost.js';
@@ -119,6 +134,22 @@ export {
   type RunProtocolState,
   type RunProtocolWorkspaceState,
 } from './run-protocol.js';
+export {
+  EQUIV_BYTES_PER_TOKEN,
+  estimateEquivBytes,
+  estimateMessageTokens,
+  estimateTextTokens,
+  estimateValueEquivBytes,
+  formatLineTruncationFooter,
+  IMAGE_EQUIV_BYTES,
+  IMAGE_TOKENS,
+  type OmittedMarkdownHeading,
+  sliceCodePointsSafe,
+  sliceToEquivBytes,
+  type TruncatedByLinesResult,
+  truncateTextByLines,
+  truncateTextWithFooter,
+} from './token-estimate.js';
 export {
   type AskAnswer,
   type AskBridge,
@@ -205,6 +236,8 @@ export interface AttachmentContext {
   note?: string | undefined;
   mediaType?: string | undefined;
   imageDataUrl?: string | undefined;
+  /** True only when `path` resolved to a readable text file inside the current workspace sandbox. */
+  workspaceReadable?: boolean | undefined;
 }
 
 export interface ReferenceUrlContext {

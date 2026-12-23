@@ -17,6 +17,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActiveRunMessages } from './active-messages';
 import { buildDesignContextPack } from './design-context';
+import { formatUntrustedContext } from './lib/context-format';
+import { formatMemoryContext } from './memory';
 import { inspectWorkspaceFiles } from './workspace-inspection';
 
 const loadBuiltinSkillsMock = vi.fn(async (): Promise<LoadedSkill[]> => []);
@@ -771,6 +773,89 @@ describe('generateViaAgent()', () => {
     expect(messages.length).toBeLessThan(history.length);
     expect(messages[0]?.role).toBe('user');
     expect(JSON.stringify(messages.at(-1))).toContain('5'.repeat(100));
+  });
+
+  it('progressively degrades optional turn context on tight local windows instead of failing with GENERATION_CONTEXT_EXCEEDED', async () => {
+    scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+    const longMemory = [
+      '# Project Memory',
+      ...Array.from(
+        { length: 120 },
+        (_, i) => `- 记忆第 ${i + 1} 条：保持专业金融风格与高密度卡片`,
+      ),
+    ].join('\n');
+    const prdText = Array.from(
+      { length: 80 },
+      (_, i) => `- 需求条目 ${i + 1}：需要展示实时资金流折线图与明细筛选表格`,
+    ).join('\n');
+    const brief = formatUntrustedContext(
+      'design_session_brief',
+      'The following is the durable brief for this design session.',
+      JSON.stringify({ goal: 'Fintech dashboard', notes: 'b'.repeat(4_000) }),
+    );
+    const fsFiles = new Map<string, string>([
+      ['MEMORY.md', longMemory],
+      ['references/prd.md', prdText],
+    ]);
+    const fs = {
+      view: (filePath: string) => {
+        const content = fsFiles.get(filePath);
+        return content !== undefined ? { content, numLines: content.split('\n').length } : null;
+      },
+      create: (filePath: string, content: string) => {
+        fsFiles.set(filePath, content);
+        return { path: filePath };
+      },
+      strReplace: () => ({ path: 'App.jsx' }),
+      insert: () => ({ path: 'App.jsx' }),
+      listDir: () => Array.from(fsFiles.keys()),
+    };
+
+    const output = await generateViaAgent(
+      {
+        prompt: '根据附件 PRD 优化首页看板',
+        history: [],
+        model: { provider: 'custom-lmstudio', modelId: 'qwen3.6-35b-a3b' },
+        apiKey: 'sk-test',
+        baseUrl: 'http://127.0.0.1:1234/v1',
+        wire: 'openai-chat',
+        contextWindow: 16_384,
+        sessionContext: [brief],
+        memoryContext: formatMemoryContext({
+          userMemory: `# User Memory\n${'- 偏好简洁\n'.repeat(200)}`,
+          workspaceMemory: longMemory,
+        }),
+        referenceUrl: {
+          url: 'https://example.com/ref',
+          title: 'Reference',
+          excerpt: '网页参考内容'.repeat(1_500),
+        },
+        attachments: [
+          {
+            name: 'prd.md',
+            path: 'references/prd.md',
+            excerpt: prdText,
+            workspaceReadable: true,
+          },
+          {
+            name: 'ref.png',
+            path: 'references/ref.png',
+            mediaType: 'image/png',
+            imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+          },
+        ],
+      },
+      { fs },
+    );
+
+    expect(agentCalls).toHaveLength(1);
+    const sentPrompt = String(agentCalls[0]?.prompts[0]?.message ?? '');
+    const sentImages = agentCalls[0]?.prompts[0]?.images ?? [];
+    expect(sentPrompt).not.toContain('design_session_brief');
+    expect(sentPrompt).toContain('https://example.com/ref');
+    expect(sentPrompt).toContain('references/prd.md');
+    expect(sentImages).toHaveLength(1);
+    expect(output.warnings?.some((w) => w.includes('Context was trimmed to fit'))).toBe(true);
   });
 
   it("keeps pi-agent-core's default stream when no request timeout is configured", async () => {

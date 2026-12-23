@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 import {
   appendFile,
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -40,6 +41,8 @@ const USER_MEMORY_REL = ['memory', 'user.md'] as const;
 const USER_CANDIDATES_REL = ['memory', 'user-candidates.jsonl'] as const;
 const USER_MEMORY_CANDIDATE_THRESHOLD = 5;
 const USER_MEMORY_CONSOLIDATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Matches `workspace-reader.ts` MAX_SINGLE_FILE_BYTES so `view()` hints only fire for readable files. */
+const MAX_WORKSPACE_READABLE_BYTES = 2 * 1024 * 1024;
 
 export interface MemoryFileRead {
   content: string;
@@ -48,6 +51,7 @@ export interface MemoryFileRead {
   mtimeMs: number;
   updatedAt: string;
   source: 'primary' | 'legacy' | 'user';
+  readableInWorkspace?: boolean | undefined;
 }
 
 export interface LoadedMemoryContext {
@@ -104,7 +108,9 @@ async function readMemoryFile(
   try {
     if (!(await exactPathExists(file))) return null;
     const content = await readFile(file, 'utf-8');
-    const info = await stat(file);
+    const [info, linkInfo] = await Promise.all([stat(file), lstat(file)]);
+    const readableInWorkspace =
+      source !== 'user' && linkInfo.isFile() && info.size <= MAX_WORKSPACE_READABLE_BYTES;
     return {
       content,
       path: file,
@@ -112,6 +118,7 @@ async function readMemoryFile(
       mtimeMs: info.mtimeMs,
       updatedAt: info.mtime.toISOString(),
       source,
+      readableInWorkspace,
     };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -172,10 +179,17 @@ export async function loadMemoryContext(
     readUserMemoryFile(),
     workspacePath ? readWorkspaceMemoryFile(workspacePath) : Promise.resolve(null),
   ]);
-  const sections = formatMemoryContext({
-    userMemory: userMemory?.content ?? null,
-    workspaceMemory: workspaceMemory?.content ?? null,
-  });
+  const sections = formatMemoryContext(
+    {
+      userMemory: userMemory?.content ?? null,
+      workspaceMemory: workspaceMemory?.content ?? null,
+    },
+    {
+      workspaceMemoryPath:
+        workspaceMemory?.source === 'legacy' ? LEGACY_WORKSPACE_MEMORY : PRIMARY_WORKSPACE_MEMORY,
+      workspaceMemoryReadable: workspaceMemory?.readableInWorkspace ?? false,
+    },
+  );
   if (sections.length === 0 && userMemory === null && workspaceMemory === null) return undefined;
   return { sections, userMemory, workspaceMemory };
 }

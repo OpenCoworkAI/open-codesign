@@ -86,6 +86,24 @@ describe('workspace memory files', () => {
     expect(loaded?.workspaceMemory?.content).toBe('# Workspace Memory');
   });
 
+  it('caps oversized legacy memory.md in prompt context with memory.md view_range without mutating disk', async () => {
+    const oversized = [
+      '# Legacy Workspace Memory',
+      ...Array.from({ length: 220 }, (_, i) => `- 历史记录条目 ${i + 1}：保留极简网格与克制主色`),
+      '## Recent History',
+      '- 2026-12-23 updated layout',
+    ].join('\n');
+    await writeFile(path.join(tempDir, 'memory.md'), oversized, 'utf-8');
+
+    const loaded = await loadMemoryContext(tempDir);
+    const joined = loaded?.sections.join('\n') ?? '';
+    expect(joined).toContain('view("memory.md", view_range:');
+    expect(joined).toContain('## Recent History');
+    // Raw file on disk and MemoryFileRead.content remain completely untouched.
+    expect(loaded?.workspaceMemory?.content).toBe(oversized);
+    await expect(readFile(path.join(tempDir, 'memory.md'), 'utf-8')).resolves.toBe(oversized);
+  });
+
   it('serializes concurrent updates by normalized workspace path', async () => {
     await Promise.all([
       triggerWorkspaceMemoryUpdate({

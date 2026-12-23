@@ -513,8 +513,12 @@ function workspaceAttachmentRelativePath(filePath: string): string | null {
 async function openAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
-): Promise<{ handle: Awaited<ReturnType<typeof open>>; promptPath: string }> {
-  const candidates: Array<{ readPath: string; promptPath: string }> = [];
+): Promise<{
+  handle: Awaited<ReturnType<typeof open>>;
+  promptPath: string;
+  inWorkspace: boolean;
+}> {
+  const candidates: Array<{ readPath: string; promptPath: string; inWorkspace: boolean }> = [];
 
   if (!isAbsolute(file.path)) {
     if (workspaceRoot !== undefined) {
@@ -522,29 +526,30 @@ async function openAttachment(
       candidates.push({
         readPath: await resolveSafeWorkspaceChildPath(workspaceRoot, promptPath),
         promptPath,
+        inWorkspace: true,
       });
     } else {
-      candidates.push({ readPath: file.path, promptPath: file.path });
+      candidates.push({ readPath: file.path, promptPath: file.path, inWorkspace: false });
     }
   } else {
     const relative = workspaceRoot === undefined ? null : relativePath(workspaceRoot, file.path);
-    const ownedPromptPath =
+    const inWorkspace =
       relative !== null &&
       relative.length > 0 &&
       relative !== '..' &&
       !relative.startsWith(`..${sep}`) &&
-      !isAbsolute(relative)
-        ? normalizePromptPath(relative)
-        : file.name;
+      !isAbsolute(relative);
+    const ownedPromptPath = inWorkspace ? normalizePromptPath(relative) : file.name;
     // An explicit existing attachment wins over a same-named workspace file.
     // Keep host paths out of prompt text without changing which bytes are read.
-    candidates.push({ readPath: file.path, promptPath: ownedPromptPath });
+    candidates.push({ readPath: file.path, promptPath: ownedPromptPath, inWorkspace });
     if (workspaceRoot !== undefined) {
       const rebasedPath = workspaceAttachmentRelativePath(file.path);
       if (rebasedPath !== null) {
         candidates.push({
           readPath: await resolveSafeWorkspaceChildPath(workspaceRoot, rebasedPath),
           promptPath: rebasedPath,
+          inWorkspace: true,
         });
       }
     }
@@ -553,7 +558,11 @@ async function openAttachment(
   let lastError: unknown;
   for (const candidate of candidates) {
     try {
-      return { handle: await open(candidate.readPath, 'r'), promptPath: candidate.promptPath };
+      return {
+        handle: await open(candidate.readPath, 'r'),
+        promptPath: candidate.promptPath,
+        inWorkspace: candidate.inWorkspace,
+      };
     } catch (error) {
       lastError = error;
     }
@@ -672,10 +681,12 @@ async function readAttachment(
   let buffer: Buffer;
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let promptPath = file.path;
+  let inWorkspace = false;
   try {
     const opened = await openAttachment(file, workspaceRoot);
     handle = opened.handle;
     promptPath = opened.promptPath;
+    inWorkspace = opened.inWorkspace;
 
     // Always read a small probe first to detect if it's actually text
     const probeBytes = 512;
@@ -757,6 +768,7 @@ async function readAttachment(
     name: file.name,
     path: promptPath,
     excerpt: cleanText(fullText, MAX_ATTACHMENT_CHARS),
+    workspaceReadable: inWorkspace,
     note:
       Buffer.byteLength(fullText, 'utf8') > MAX_ATTACHMENT_CHARS
         ? 'Excerpt truncated to the most relevant leading content.'
