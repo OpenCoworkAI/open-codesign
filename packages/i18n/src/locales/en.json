@@ -361,6 +361,7 @@
       "spacing": "Spacing",
       "color": "Color",
       "layout": "Layout",
+      "motion": "Motion Timing",
       "classes": "Classes",
       "accessibility": "Accessibility"
     },
@@ -404,7 +405,13 @@
       "aria-label": "ARIA label",
       "href": "Link URL",
       "src": "Source URL",
-      "className": "Classes"
+      "className": "Classes",
+      "motionFps": "Stage FPS",
+      "motionDurationInFrames": "Duration (frames)",
+      "motionPosterFrame": "Poster frame",
+      "motionLoop": "Loop",
+      "sequenceFrom": "Sequence start",
+      "sequenceDurationInFrames": "Sequence length"
     },
     "provenance": {
       "authored": "Authored in source",
@@ -447,6 +454,10 @@
       "flexWrap": {
         "nowrap": "No wrap",
         "wrap": "Wrap"
+      },
+      "motionLoop": {
+        "on": "Loop",
+        "off": "Once"
       },
       "textAlign": {
         "left": "Left",

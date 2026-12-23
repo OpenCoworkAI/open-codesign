@@ -100,6 +100,7 @@ export type NativeSlideElement =
       reason: string;
       selector?: string;
       capture?: 'subtree' | 'decoration' | 'before' | 'after';
+      motionStageId?: string;
     });
 
 export interface NativeSlideModel {

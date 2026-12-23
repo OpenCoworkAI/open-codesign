@@ -34,6 +34,14 @@ export interface ExportPptxOptions {
   slideSelector?: string;
   /** Inject Tailwind CDN into standalone HTML before browser rendering. Defaults to true. */
   injectTailwind?: boolean;
+  /**
+   * Opt-in (native mode only): capture localized `<MotionStage>` containers as
+   * animated GIF89a images using the built-in zero-dependency MIT encoder.
+   * Defaults to `false` (static `posterFrame` PNG).
+   */
+  embedMotionAsGif?: boolean | undefined;
+  /** Maximum frames per animated GIF stage when `embedMotionAsGif` is true (clamped 4..20, default 16). */
+  maxGifFrames?: number | undefined;
 }
 
 interface SlideContent {

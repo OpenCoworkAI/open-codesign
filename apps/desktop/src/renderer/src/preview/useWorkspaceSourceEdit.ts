@@ -77,6 +77,9 @@ function isOperationEditable(
   );
   switch (op.kind) {
     case 'set-text':
+    case 'set-motion-stage-number':
+    case 'set-motion-stage-loop':
+    case 'set-sequence-timing':
       return inEditableFields && sourceEditFieldState(target, op, states).status === 'ready';
     case 'set-style': {
       if (inEditableFields) {

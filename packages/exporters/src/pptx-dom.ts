@@ -35,6 +35,7 @@ declare const scrollY: number;
 export function extractNativeSlide(
   rootNode: unknown,
   platformFonts: Record<string, string> = {},
+  extractOptions?: { embedMotionAsGif?: boolean },
 ): NativeSlideModel {
   // ElementHandle supplies the DOM node; its Node-only type must not require lib.dom.
   const root = rootNode as Element;
@@ -855,6 +856,35 @@ export function extractNativeSlide(
     )
       return;
     const s = getComputedStyle(el);
+    if (extractOptions?.embedMotionAsGif === true) {
+      const stageId = el.getAttribute('data-codesign-motion-stage');
+      if (typeof stageId === 'string' && stageId.trim().length > 0) {
+        const left = Math.max(rootRect.left, rect.left, 0);
+        const top = Math.max(rootRect.top, rect.top, 0);
+        const right = Math.min(rootRect.right, rect.right);
+        const bottom = Math.min(rootRect.bottom, rect.bottom);
+        if (right > left && bottom > top) {
+          elements.push({
+            type: 'raster',
+            x: left - rootRect.x,
+            y: top - rootRect.y,
+            width: right - left,
+            height: bottom - top,
+            clip: {
+              x: left + scrollX,
+              y: top + scrollY,
+              width: right - left,
+              height: bottom - top,
+            },
+            selector: selector(el),
+            capture: 'subtree',
+            reason: 'motion-stage',
+            motionStageId: stageId.trim(),
+          });
+        }
+        return;
+      }
+    }
     if (extractChart(el, rect) || extractTable(el, rect) || extractSvg(el, rect)) return;
     const reason = compositeReason(el, s);
     if (reason) {
@@ -940,7 +970,13 @@ export function extractNativeSlide(
             }
             // z-index:auto participates in the positioned paint phase, but its descendants
             // still belong to this stacking context (not a new, artificially isolated one).
-            if (!compositeReason(child, cs) && !clipped(child, cs)) collect(child);
+            const isAtomicMotionStage =
+              extractOptions?.embedMotionAsGif === true &&
+              typeof child.getAttribute('data-codesign-motion-stage') === 'string' &&
+              (child.getAttribute('data-codesign-motion-stage') ?? '').trim().length > 0;
+            if (!isAtomicMotionStage && !compositeReason(child, cs) && !clipped(child, cs)) {
+              collect(child);
+            }
           }
         }
       };

@@ -68,6 +68,12 @@ export function bindSourceEditFields(
           : `structure:delete:${field.itemIndex}`;
       case 'set-map-item-text':
         return `map-text:${field.itemIndex}:${field.fieldKey}`;
+      case 'set-motion-stage-number':
+        return `motion-stage:${field.prop}`;
+      case 'set-motion-stage-loop':
+        return 'motion-stage:loop';
+      case 'set-sequence-timing':
+        return `sequence:${field.prop}`;
     }
   }
   const fields = plan.editableFields.slice(0, 512);
@@ -233,7 +239,10 @@ export function bindSourceEditFields(
       field.kind === 'reorder-sibling' ||
       field.kind === 'duplicate-element' ||
       field.kind === 'delete-element' ||
-      field.kind === 'set-map-item-text'
+      field.kind === 'set-map-item-text' ||
+      field.kind === 'set-motion-stage-number' ||
+      field.kind === 'set-motion-stage-loop' ||
+      field.kind === 'set-sequence-timing'
     ) {
       state.status = 'ready';
     }

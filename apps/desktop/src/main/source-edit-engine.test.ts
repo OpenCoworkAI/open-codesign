@@ -1198,4 +1198,114 @@ function App() {
       true,
     );
   });
+
+  it('validates EDITMODE JSON integrity on direct TWEAK_DEFAULTS edits and locks React useState inference', () => {
+    const directSrc = `
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{ "headline": "Launch 2026", "accent": "#d94e2a" }/*EDITMODE-END*/;
+      function App() {
+        return <h1>{TWEAK_DEFAULTS.headline}</h1>;
+      }
+    `;
+    const directInspected = inspect(directSrc);
+    const directH1 = directInspected.targets.find((t) => t.tagName === 'h1');
+    const textOp = directH1?.editableFields.find((f) => f.kind === 'set-text');
+    expect(textOp).toBeDefined();
+    if (!textOp || textOp.kind !== 'set-text')
+      throw new Error('Missing direct TWEAK_DEFAULTS text op');
+
+    const edited = applied(
+      directSrc,
+      {
+        kind: 'set-text',
+        value: 'Autumn Showcase',
+        ...(textOp.textId ? { textId: textOp.textId } : {}),
+      },
+      'h1',
+    );
+    expect(edited.content).toContain('"headline": "Autumn Showcase"');
+    expect(edited.content).toContain('"accent": "#d94e2a"');
+
+    // Rejects comment delimiter injection inside EDITMODE block (H8)
+    const injected = apply(
+      directSrc,
+      {
+        kind: 'set-text',
+        value: 'bad /* comment */',
+        ...(textOp.textId ? { textId: textOp.textId } : {}),
+      },
+      'h1',
+    );
+    expect(injected.status).toBe('rejected');
+
+    // React useState(TWEAK_DEFAULTS) remains conservatively unlocked/unproven (C1)
+    const stateSrc = `
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{ "headline": "Launch 2026" }/*EDITMODE-END*/;
+      function App() {
+        const [tweaks, setTweaks] = React.useState(TWEAK_DEFAULTS);
+        return <h1 onClick={() => setTweaks({ headline: "x" })}>{tweaks.headline}</h1>;
+      }
+    `;
+    const stateInspected = inspect(stateSrc);
+    const stateH1 = stateInspected.targets.find((t) => t.tagName === 'h1');
+    expect(stateH1?.editableFields.some((f) => f.kind === 'set-text')).toBe(false);
+  });
+
+  it('supports literal-only MotionStage & Sequence timing ops with atomic coupled batch bounds', () => {
+    const src = `
+      function App() {
+        return (
+          <MotionStage id="hero" name="Hero Visual" fps={30} durationInFrames={180} posterFrame={90} loop>
+            <Sequence from={30} durationInFrames={120} name="Reveal">
+              <h1>Kinetic</h1>
+            </Sequence>
+          </MotionStage>
+        );
+      }
+    `;
+    const inspected = inspect(src);
+    const h1 = inspected.targets.find((t) => t.tagName === 'h1');
+    expect(h1?.motionStageOwner).toMatchObject({ id: 'hero', name: 'Hero Visual' });
+    expect(h1?.sequenceOwner).toMatchObject({ name: 'Reveal' });
+    expect(h1?.editableFields).toEqual(
+      expect.arrayContaining([
+        { kind: 'set-motion-stage-number', prop: 'fps', value: 30 },
+        { kind: 'set-motion-stage-number', prop: 'durationInFrames', value: 180 },
+        { kind: 'set-motion-stage-number', prop: 'posterFrame', value: 90 },
+        { kind: 'set-motion-stage-loop', value: true },
+        { kind: 'set-sequence-timing', prop: 'from', value: 30 },
+        { kind: 'set-sequence-timing', prop: 'durationInFrames', value: 120 },
+      ]),
+    );
+
+    // Single edit: toggle loop off + update sequence start
+    const loopOff = applied(src, { kind: 'set-motion-stage-loop', value: false }, 'h1');
+    expect(loopOff.content).toContain('loop={false}');
+
+    // Rejects posterFrame >= durationInFrames on single op
+    const invalidPoster = apply(
+      src,
+      { kind: 'set-motion-stage-number', prop: 'posterFrame', value: 180 },
+      'h1',
+    );
+    expect(invalidPoster.status).toBe('rejected');
+
+    // Coupled batch shrinking durationInFrames from 180 -> 60 AND posterFrame from 90 -> 45 succeeds atomically!
+    const coupledShrink = planSourceEditBatch({
+      path: 'App.jsx',
+      source: src,
+      expectedSourceHash: inspected.sourceHash,
+      targetId: h1?.id ?? '',
+      scope: 'source-definition',
+      operations: [
+        { kind: 'set-motion-stage-number', prop: 'durationInFrames', value: 60 },
+        { kind: 'set-motion-stage-number', prop: 'posterFrame', value: 45 },
+        { kind: 'set-sequence-timing', prop: 'from', value: 10 },
+      ],
+    });
+    expect(coupledShrink.status).toBe('applied');
+    if (coupledShrink.status !== 'applied') throw new Error(coupledShrink.message);
+    expect(coupledShrink.content).toContain('durationInFrames={60}');
+    expect(coupledShrink.content).toContain('posterFrame={45}');
+    expect(coupledShrink.content).toContain('from={10}');
+  });
 });

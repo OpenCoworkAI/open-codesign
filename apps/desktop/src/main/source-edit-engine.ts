@@ -1,5 +1,6 @@
 import { parse } from '@babel/parser';
 import {
+  inspectEditmodeSpan,
   SOURCE_EDIT_BATCH_MAX_OPERATIONS,
   type SourceEditApplyResultV1,
   SourceEditAttributeName,
@@ -85,6 +86,19 @@ interface TargetMapInfo {
   isMapRoot: boolean;
 }
 
+interface MotionPropSpan {
+  prop: 'fps' | 'durationInFrames' | 'posterFrame' | 'loop' | 'from';
+  attrNode: AstNode;
+  valueNode?: AstNode;
+  value: number | boolean;
+}
+
+interface MotionOwnerBinding {
+  kind: 'MotionStage' | 'Sequence';
+  element: AstNode;
+  props: Map<string, MotionPropSpan>;
+}
+
 interface LocatedTarget {
   target: SourceEditTarget;
   fields: FieldSpan[];
@@ -96,6 +110,8 @@ interface LocatedTarget {
   nextSibling?: AstNode;
   selfClosing: boolean;
   mapInfo?: TargetMapInfo;
+  motionStageBinding?: MotionOwnerBinding;
+  sequenceBinding?: MotionOwnerBinding;
 }
 
 interface Analysis {
@@ -1157,6 +1173,142 @@ function analyze(
         ? 'tailwind'
         : 'inline';
 
+    function extractMotionOwnerBinding(
+      wrapper: AstNode,
+      kind: 'MotionStage' | 'Sequence',
+    ): {
+      binding: MotionOwnerBinding;
+      id?: string;
+      name?: string;
+      ops: SourceEditOperation[];
+    } {
+      const opening = node(wrapper.openingElement);
+      const props = new Map<string, MotionPropSpan>();
+      const ops: SourceEditOperation[] = [];
+      let id: string | undefined;
+      let name: string | undefined;
+
+      for (const attr of children(opening?.attributes)) {
+        if (attr.type !== 'JSXAttribute') continue;
+        const attrName = nameOf(attr.name);
+        if (!attrName) continue;
+        const attrVal = node(attr.value);
+
+        if (attrName === 'id' || attrName === 'name') {
+          const strVal =
+            attrVal?.type === 'JSXExpressionContainer'
+              ? staticString(node(attrVal.expression))
+              : staticString(attrVal);
+          const cleaned = strVal
+            ?.replace(/[\r\n\t\0]+/g, ' ')
+            .trim()
+            .slice(0, 120);
+          if (cleaned) {
+            if (attrName === 'id') id = cleaned;
+            else name = cleaned;
+          }
+          continue;
+        }
+
+        if (kind === 'MotionStage' && attrName === 'loop') {
+          if (!attrVal) {
+            props.set('loop', { prop: 'loop', attrNode: attr, value: true });
+            ops.push({ kind: 'set-motion-stage-loop', value: true });
+          } else if (attrVal.type === 'JSXExpressionContainer') {
+            const expr = node(attrVal.expression);
+            if (expr?.type === 'BooleanLiteral' && typeof expr.value === 'boolean') {
+              props.set('loop', {
+                prop: 'loop',
+                attrNode: attr,
+                valueNode: expr,
+                value: expr.value,
+              });
+              ops.push({ kind: 'set-motion-stage-loop', value: expr.value });
+            }
+          }
+          continue;
+        }
+
+        const isStageNum =
+          kind === 'MotionStage' &&
+          (attrName === 'fps' || attrName === 'durationInFrames' || attrName === 'posterFrame');
+        const isSeqNum =
+          kind === 'Sequence' && (attrName === 'from' || attrName === 'durationInFrames');
+        if ((isStageNum || isSeqNum) && attrVal?.type === 'JSXExpressionContainer') {
+          const expr = node(attrVal.expression);
+          if (
+            expr?.type === 'NumericLiteral' &&
+            typeof expr.value === 'number' &&
+            Number.isInteger(expr.value) &&
+            expr.value >= 0 &&
+            expr.value <= 36_000
+          ) {
+            props.set(attrName, {
+              prop: attrName as MotionPropSpan['prop'],
+              attrNode: attr,
+              valueNode: expr,
+              value: expr.value,
+            });
+            if (isStageNum) {
+              ops.push({
+                kind: 'set-motion-stage-number',
+                prop: attrName as 'fps' | 'durationInFrames' | 'posterFrame',
+                value: expr.value,
+              });
+            } else {
+              ops.push({
+                kind: 'set-sequence-timing',
+                prop: attrName as 'from' | 'durationInFrames',
+                value: expr.value,
+              });
+            }
+          }
+        }
+      }
+
+      return {
+        binding: { kind, element: wrapper, props },
+        ...(id ? { id } : {}),
+        ...(name ? { name } : {}),
+        ops,
+      };
+    }
+
+    function findDirectMotionOwners(current: AstNode): {
+      motionStage?: ReturnType<typeof extractMotionOwnerBinding>;
+      sequence?: ReturnType<typeof extractMotionOwnerBinding>;
+    } {
+      let motionStage: ReturnType<typeof extractMotionOwnerBinding> | undefined;
+      let sequence: ReturnType<typeof extractMotionOwnerBinding> | undefined;
+      let ancestor: AstNode | undefined = parents.get(current);
+      const visited = new Set<AstNode>();
+      while (ancestor && !visited.has(ancestor)) {
+        visited.add(ancestor);
+        // Never cross component/function or .map() boundaries (H7).
+        if (
+          ancestor.type === 'FunctionDeclaration' ||
+          ancestor.type === 'FunctionExpression' ||
+          ancestor.type === 'ArrowFunctionExpression' ||
+          allMapCallbacks.has(ancestor)
+        ) {
+          break;
+        }
+        if (ancestor.type === 'JSXElement' && isUnshadowedMotionWrapper(ancestor)) {
+          const wrapperName = nameOf(node(ancestor.openingElement)?.name);
+          if (wrapperName === 'Sequence' && !sequence) {
+            sequence = extractMotionOwnerBinding(ancestor, 'Sequence');
+          } else if (wrapperName === 'MotionStage' && !motionStage) {
+            motionStage = extractMotionOwnerBinding(ancestor, 'MotionStage');
+          }
+        }
+        ancestor = parents.get(ancestor);
+      }
+      return {
+        ...(motionStage ? { motionStage } : {}),
+        ...(sequence ? { sequence } : {}),
+      };
+    }
+
     const canEditClassName =
       !boundary &&
       !details.classNameState.dynamic &&
@@ -1179,6 +1331,12 @@ function analyze(
       styleMode,
     };
 
+    const motionOwners = !boundary && !mapInfo ? findDirectMotionOwners(current) : {};
+    const motionOps: SourceEditOperation[] = [
+      ...(motionOwners.motionStage?.ops ?? []),
+      ...(motionOwners.sequence?.ops ?? []),
+    ];
+
     targets.push({
       target: {
         id: `${current.start}:${current.end}`,
@@ -1187,7 +1345,7 @@ function analyze(
         end: current.end,
         insertionOffset: opening.end - (opening.selfClosing === true ? 2 : 1),
         scope: 'source-definition',
-        editableFields: details.fields.map((field) => field.operation),
+        editableFields: [...details.fields.map((field) => field.operation), ...motionOps],
         ...(details.directText !== undefined ? { directText: details.directText } : {}),
         textSources: details.textSources,
         textLayout: details.textLayout,
@@ -1196,6 +1354,23 @@ function analyze(
         ...(details.styleBindings.length > 0 ? { styleBindings: details.styleBindings } : {}),
         ...(boundedClassName !== undefined ? { className: boundedClassName } : {}),
         ...(mapSource ? { mapSource } : {}),
+        ...(motionOwners.motionStage && motionOwners.motionStage.ops.length > 0
+          ? {
+              motionStageOwner: {
+                targetId: `${motionOwners.motionStage.binding.element.start}:${motionOwners.motionStage.binding.element.end}`,
+                ...(motionOwners.motionStage.id ? { id: motionOwners.motionStage.id } : {}),
+                ...(motionOwners.motionStage.name ? { name: motionOwners.motionStage.name } : {}),
+              },
+            }
+          : {}),
+        ...(motionOwners.sequence && motionOwners.sequence.ops.length > 0
+          ? {
+              sequenceOwner: {
+                targetId: `${motionOwners.sequence.binding.element.start}:${motionOwners.sequence.binding.element.end}`,
+                ...(motionOwners.sequence.name ? { name: motionOwners.sequence.name } : {}),
+              },
+            }
+          : {}),
         sourceLocation: sourceLocationFor(lineStarts, current.start, current.end),
       },
       fields: details.fields,
@@ -1207,6 +1382,8 @@ function analyze(
       ...(nextSibling ? { nextSibling } : {}),
       selfClosing: opening.selfClosing === true,
       ...(mapInfo ? { mapInfo } : {}),
+      ...(motionOwners.motionStage ? { motionStageBinding: motionOwners.motionStage.binding } : {}),
+      ...(motionOwners.sequence ? { sequenceBinding: motionOwners.sequence.binding } : {}),
     });
   });
 
@@ -1946,7 +2123,157 @@ function planSingleJsxEdit(
         replacement: quote(op.value),
       };
     }
+    case 'set-motion-stage-number': {
+      const binding = located.motionStageBinding;
+      const entry = binding?.props.get(op.prop);
+      if (!binding || !entry?.valueNode) {
+        return rejectEdit(
+          'unsupported-field',
+          `MotionStage.${op.prop} is not a direct static literal prop.`,
+        );
+      }
+      if (op.prop === 'fps' && (op.value < 1 || op.value > 120)) {
+        return rejectEdit('invalid-operation', 'MotionStage fps must be an integer from 1 to 120.');
+      }
+      if (op.prop === 'durationInFrames' && (op.value < 1 || op.value > 36_000)) {
+        return rejectEdit(
+          'invalid-operation',
+          'MotionStage durationInFrames must be an integer from 1 to 36000.',
+        );
+      }
+      const durationEntry = binding.props.get('durationInFrames');
+      const currentDuration =
+        typeof durationEntry?.value === 'number' ? durationEntry.value : undefined;
+      const posterEntry = binding.props.get('posterFrame');
+      const currentPoster = typeof posterEntry?.value === 'number' ? posterEntry.value : undefined;
+      if (
+        op.prop === 'posterFrame' &&
+        currentDuration !== undefined &&
+        op.value >= currentDuration
+      ) {
+        return rejectEdit(
+          'invalid-operation',
+          `MotionStage posterFrame (${op.value}) must be less than durationInFrames (${currentDuration}).`,
+        );
+      }
+      if (
+        op.prop === 'durationInFrames' &&
+        currentPoster !== undefined &&
+        currentPoster >= op.value
+      ) {
+        return rejectEdit(
+          'invalid-operation',
+          `MotionStage durationInFrames (${op.value}) must exceed posterFrame (${currentPoster}).`,
+        );
+      }
+      return {
+        start: entry.valueNode.start,
+        end: entry.valueNode.end,
+        expectedText: source.slice(entry.valueNode.start, entry.valueNode.end),
+        replacement: String(op.value),
+      };
+    }
+    case 'set-motion-stage-loop': {
+      const binding = located.motionStageBinding;
+      const entry = binding?.props.get('loop');
+      if (!binding || !entry) {
+        return rejectEdit(
+          'unsupported-field',
+          'MotionStage.loop is not a direct static boolean prop.',
+        );
+      }
+      if (entry.valueNode) {
+        return {
+          start: entry.valueNode.start,
+          end: entry.valueNode.end,
+          expectedText: source.slice(entry.valueNode.start, entry.valueNode.end),
+          replacement: op.value ? 'true' : 'false',
+        };
+      }
+      return {
+        start: entry.attrNode.start,
+        end: entry.attrNode.end,
+        expectedText: source.slice(entry.attrNode.start, entry.attrNode.end),
+        replacement: op.value ? 'loop' : 'loop={false}',
+      };
+    }
+    case 'set-sequence-timing': {
+      const binding = located.sequenceBinding;
+      const entry = binding?.props.get(op.prop);
+      if (!binding || !entry?.valueNode) {
+        return rejectEdit(
+          'unsupported-field',
+          `Sequence.${op.prop} is not a direct static literal prop.`,
+        );
+      }
+      if (op.prop === 'durationInFrames' && (op.value < 1 || op.value > 36_000)) {
+        return rejectEdit(
+          'invalid-operation',
+          'Sequence durationInFrames must be an integer from 1 to 36000.',
+        );
+      }
+      return {
+        start: entry.valueNode.start,
+        end: entry.valueNode.end,
+        expectedText: source.slice(entry.valueNode.start, entry.valueNode.end),
+        replacement: String(op.value),
+      };
+    }
   }
+}
+
+function verifyEditmodeIntegrity(
+  beforeSource: string,
+  afterSource: string,
+  patch: SourceEditPatch,
+): SourceEditRejectedV1 | null {
+  const before = inspectEditmodeSpan(beforeSource);
+  if (!before?.valid || !before.tokens) return null;
+  const overlapsEditmode = patch.start < before.endOffset && patch.end > before.startOffset;
+  if (!overlapsEditmode) return null;
+  if (/\/\*|\*\//.test(patch.replacement)) {
+    return rejectEdit(
+      'runtime-reserved-value',
+      'Edits inside TWEAK_DEFAULTS cannot contain comment delimiters (/* or */).',
+    );
+  }
+  const after = inspectEditmodeSpan(afterSource);
+  if (!after?.valid || !after.tokens) {
+    return rejectEdit(
+      'reparse-failed',
+      'The patched TWEAK_DEFAULTS block is no longer valid EDITMODE JSON; no content was applied.',
+    );
+  }
+  const beforeKeys = Object.keys(before.tokens);
+  const afterKeys = Object.keys(after.tokens);
+  if (
+    beforeKeys.length !== afterKeys.length ||
+    beforeKeys.some((key) => !Object.hasOwn(after.tokens ?? {}, key))
+  ) {
+    return rejectEdit(
+      'reparse-failed',
+      'Patching TWEAK_DEFAULTS unexpectedly changed the set of token keys.',
+    );
+  }
+  let changedKeys = 0;
+  for (const key of beforeKeys) {
+    const prevVal = before.tokens[key];
+    const nextVal = after.tokens[key];
+    if (typeof prevVal !== typeof nextVal) {
+      return rejectEdit(
+        'reparse-failed',
+        `Patching TWEAK_DEFAULTS unexpectedly changed the type of "${key}".`,
+      );
+    }
+    if (prevVal !== nextVal) changedKeys += 1;
+  }
+  if (changedKeys > 1) {
+    return rejectEdit(
+      'reparse-failed',
+      'A single edit cannot modify multiple TWEAK_DEFAULTS entries at once.',
+    );
+  }
+  return null;
 }
 
 export function planSourceEdit(input: {
@@ -1991,6 +2318,8 @@ export function planSourceEdit(input: {
   if ('status' in patch) return patch;
   const content =
     input.source.slice(0, patch.start) + patch.replacement + input.source.slice(patch.end);
+  const editmodeRejection = verifyEditmodeIntegrity(input.source, content, patch);
+  if (editmodeRejection) return editmodeRejection;
   try {
     parseSource(input.path, content);
   } catch {
@@ -2081,17 +2410,43 @@ export function planSourceEditBatch(input: {
   )
     return rejectEdit('unsupported-field', 'This static field is not editable.');
 
+  // Order coupled MotionStage durationInFrames + posterFrame updates so decreasing
+  // both or increasing both in one batch never triggers a false intermediate bound error (H7).
+  const executionOrder = input.operations.map((op, i) => ({ op, originalIndex: i }));
+  const durOp = executionOrder.find(
+    (entry) => entry.op.kind === 'set-motion-stage-number' && entry.op.prop === 'durationInFrames',
+  );
+  const posterOp = executionOrder.find(
+    (entry) => entry.op.kind === 'set-motion-stage-number' && entry.op.prop === 'posterFrame',
+  );
+  if (
+    durOp &&
+    posterOp &&
+    durOp.op.kind === 'set-motion-stage-number' &&
+    posterOp.op.kind === 'set-motion-stage-number'
+  ) {
+    const currentDur = initial.motionStageBinding?.props.get('durationInFrames')?.value;
+    const isShrinking = typeof currentDur === 'number' && durOp.op.value < currentDur;
+    executionOrder.sort((a, b) => {
+      if (a === durOp && b === posterOp) return isShrinking ? 1 : -1;
+      if (a === posterOp && b === durOp) return isShrinking ? -1 : 1;
+      return a.originalIndex - b.originalIndex;
+    });
+  }
+
   let current = input.source;
-  for (let i = 0; i < input.operations.length; i += 1) {
+  for (let i = 0; i < executionOrder.length; i += 1) {
+    const entry = executionOrder[i];
+    if (!entry) continue;
     const analysis = i === 0 ? first : analyze(input.path, current, input.selectionMode);
     if ('status' in analysis) return analysis;
     const located = analysis.targets[index];
     if (!located || located.target.tagName !== initial.target.tagName)
       return rejectEdit('stale-source', 'The selected definition moved while applying the batch.');
-    let operation = input.operations[i] as SourceEditOperation;
+    let operation = entry.op;
     if (operation.kind === 'set-text') {
       const textFields = located.fields.filter((field) => field.operation.kind === 'set-text');
-      const textField = textFields[textOrdinals[i] ?? -1]?.operation;
+      const textField = textFields[textOrdinals[entry.originalIndex] ?? -1]?.operation;
       if (!textField || textField.kind !== 'set-text')
         return rejectEdit('unsupported-field', 'This static field is not editable.');
       operation =

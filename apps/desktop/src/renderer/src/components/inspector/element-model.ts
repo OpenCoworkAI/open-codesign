@@ -90,6 +90,7 @@ export type FieldGroup =
   | 'typography'
   | 'spacing'
   | 'layout'
+  | 'motion'
   | 'classes'
   | 'color'
   | 'accessibility';
@@ -158,6 +159,7 @@ export const FIELD_GROUP_ORDER: readonly FieldGroup[] = [
   'typography',
   'spacing',
   'layout',
+  'motion',
   'classes',
   'color',
   'accessibility',
@@ -434,6 +436,11 @@ export function operationValue(operation: SourceEditOperation): string {
       return operation.value;
     case 'toggle-visibility':
       return operation.hidden ? 'none' : 'visible';
+    case 'set-motion-stage-number':
+    case 'set-sequence-timing':
+      return String(operation.value);
+    case 'set-motion-stage-loop':
+      return operation.value ? 'true' : 'false';
     default:
       return '';
   }
@@ -556,6 +563,13 @@ export function isInspectorFieldEditable(
       return target.capabilities?.canEditClassName === true;
     case 'set-map-item-text':
       return Boolean(target.mapSource);
+    case 'set-motion-stage-number':
+    case 'set-motion-stage-loop':
+    case 'set-sequence-timing':
+      return (
+        field.authored &&
+        sourceEditFieldState(target, field.operation, fieldStates).status === 'ready'
+      );
     default:
       return false;
   }
@@ -947,6 +961,71 @@ export function buildElementInspectorSections(
     });
   }
 
+  // 5. Direct enclosing MotionStage / Sequence literal timing props
+  const motionTimingOps = target.editableFields.filter(
+    (
+      op,
+    ): op is Extract<
+      SourceEditOperation,
+      { kind: 'set-motion-stage-number' | 'set-motion-stage-loop' | 'set-sequence-timing' }
+    > =>
+      op.kind === 'set-motion-stage-number' ||
+      op.kind === 'set-motion-stage-loop' ||
+      op.kind === 'set-sequence-timing',
+  );
+  for (const op of motionTimingOps) {
+    const key = sourceEditFieldKey(op);
+    const status = sourceEditFieldState(target, op, fieldStates).status;
+    if (op.kind === 'set-motion-stage-loop') {
+      fields.push({
+        key,
+        group: 'motion',
+        control: 'segmented',
+        operation: op,
+        initialValue: op.value ? 'true' : 'false',
+        provenance: status === 'ready' ? 'authored' : 'locked',
+        authored: true,
+        labelKey: 'motionLoop',
+        shared: true,
+        options: [
+          { value: 'true', labelKey: 'options.motionLoop.on' },
+          { value: 'false', labelKey: 'options.motionLoop.off' },
+        ],
+      });
+    } else if (op.kind === 'set-motion-stage-number') {
+      const labelKey =
+        op.prop === 'fps'
+          ? 'motionFps'
+          : op.prop === 'durationInFrames'
+            ? 'motionDurationInFrames'
+            : 'motionPosterFrame';
+      fields.push({
+        key,
+        group: 'motion',
+        control: 'attribute',
+        operation: op,
+        initialValue: String(op.value),
+        provenance: status === 'ready' ? 'authored' : 'locked',
+        authored: true,
+        labelKey,
+        shared: true,
+      });
+    } else {
+      const labelKey = op.prop === 'from' ? 'sequenceFrom' : 'sequenceDurationInFrames';
+      fields.push({
+        key,
+        group: 'motion',
+        control: 'attribute',
+        operation: op,
+        initialValue: String(op.value),
+        provenance: status === 'ready' ? 'authored' : 'locked',
+        authored: true,
+        labelKey,
+        shared: true,
+      });
+    }
+  }
+
   // Group into ordered sections and determine defaultOpen state.
   const isMedia = MEDIA_TAGS.has(tagName);
   const isTextFirst = TEXT_FIRST_TAGS.has(tagName);
@@ -998,6 +1077,20 @@ export function operationWithValue(
       return { ...operation, value };
     case 'toggle-visibility':
       return { ...operation, hidden: value === 'none' || value === 'true' };
+    case 'set-motion-stage-number': {
+      const parsed = Number.parseInt(value.trim(), 10);
+      return Number.isFinite(parsed) && parsed >= 0
+        ? { ...operation, value: Math.min(36_000, parsed) }
+        : operation;
+    }
+    case 'set-motion-stage-loop':
+      return { ...operation, value: value === 'true' };
+    case 'set-sequence-timing': {
+      const parsed = Number.parseInt(value.trim(), 10);
+      return Number.isFinite(parsed) && parsed >= 0
+        ? { ...operation, value: Math.min(36_000, parsed) }
+        : operation;
+    }
     default:
       return operation;
   }

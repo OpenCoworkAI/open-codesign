@@ -426,6 +426,51 @@ describe('inspector element-model', () => {
     expect(byKey.get('style:color')?.provenance).toBe('authored');
   });
 
+  it('exposes Motion Timing section for direct MotionStage and Sequence timing operations', () => {
+    const timingTarget: SourceEditTarget = {
+      ...baseTarget,
+      editableFields: [
+        { kind: 'set-motion-stage-number', prop: 'fps', value: 30 },
+        { kind: 'set-motion-stage-number', prop: 'durationInFrames', value: 180 },
+        { kind: 'set-motion-stage-number', prop: 'posterFrame', value: 90 },
+        { kind: 'set-motion-stage-loop', value: true },
+        { kind: 'set-sequence-timing', prop: 'from', value: 15 },
+      ],
+      motionStageOwner: { targetId: '10:400', id: 'hero', name: 'Hero' },
+      sequenceOwner: { targetId: '40:300', name: 'Intro' },
+    };
+    const fieldStates = [
+      { key: 'motion-stage:fps', status: 'ready' as const },
+      { key: 'motion-stage:durationInFrames', status: 'ready' as const },
+      { key: 'motion-stage:posterFrame', status: 'ready' as const },
+      { key: 'motion-stage:loop', status: 'ready' as const },
+      { key: 'sequence:from', status: 'ready' as const },
+    ];
+    const sections = buildElementInspectorSections(timingTarget, baseSnapshot, fieldStates);
+    const motionSection = sections.find((s) => s.group === 'motion');
+    expect(motionSection).toBeDefined();
+    expect(motionSection?.fields.map((f) => f.key)).toEqual([
+      'motion-stage:fps',
+      'motion-stage:durationInFrames',
+      'motion-stage:posterFrame',
+      'motion-stage:loop',
+      'sequence:from',
+    ]);
+    const fpsField = motionSection?.fields[0];
+    const loopField = motionSection?.fields[3];
+    if (!fpsField || !loopField) throw new Error('Missing timing fields');
+    expect(isInspectorFieldEditable(timingTarget, fpsField, fieldStates)).toBe(true);
+    expect(operationWithValue(fpsField.operation, '60')).toEqual({
+      kind: 'set-motion-stage-number',
+      prop: 'fps',
+      value: 60,
+    });
+    expect(operationWithValue(loopField.operation, 'false')).toEqual({
+      kind: 'set-motion-stage-loop',
+      value: false,
+    });
+  });
+
   it('maintains 100% key parity under inspector.* across all 4 locales', () => {
     const localesDir = resolve(process.cwd(), '../../packages/i18n/src/locales');
     const flatten = (obj: Record<string, unknown>, prefix = ''): string[] =>
