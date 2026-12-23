@@ -66,6 +66,7 @@ import { makeJudgeVisualParity } from '../judge-visual-parity';
 import { decryptSecret } from '../keychain';
 import { getLogger } from '../logger';
 import {
+  extractUserMessagesForMemory,
   loadMemoryContext,
   triggerUserMemoryCandidateCapture,
   triggerUserMemoryConsolidation,
@@ -211,32 +212,6 @@ function designMdSummaryForMemory(
     'Headings:',
     ...headings.map((heading) => `- ${heading.replace(/^#+\s*/, '')}`),
   ].join('\n');
-}
-
-function extractUserMessagesForMemory(messages: DesignBriefConversationMessages): string[] {
-  const out: string[] = [];
-  for (const msg of messages) {
-    if (msg.role !== 'user') continue;
-    const content = (msg as { content?: unknown }).content;
-    if (typeof content === 'string') {
-      const trimmed = content.trim();
-      if (trimmed.length > 0) out.push(trimmed);
-      continue;
-    }
-    if (!Array.isArray(content)) continue;
-    const text = content
-      .map((part) => {
-        if (typeof part !== 'object' || part === null) return '';
-        const record = part as Record<string, unknown>;
-        return record['type'] === 'text' && typeof record['text'] === 'string'
-          ? record['text']
-          : '';
-      })
-      .join('\n')
-      .trim();
-    if (text.length > 0) out.push(text);
-  }
-  return out;
 }
 
 /**
@@ -1744,7 +1719,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                 ? triggerUserMemoryCandidateCapture({
                     designId,
                     designName,
-                    userMessages: extractUserMessagesForMemory(messagesForMemory),
+                    userMessages: extractUserMessagesForMemory(messagesForMemory, payload.prompt),
                   })
                     .then(() => {
                       return withTlsBypass(tlsBypass, () =>

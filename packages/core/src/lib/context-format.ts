@@ -99,6 +99,8 @@ export function formatReferenceUrl(
 }
 
 export function buildContextSections(input: {
+  turnPreferences?: string | null | undefined;
+  projectDesignContext?: string[] | undefined;
   sessionContext?: string[] | undefined;
   designSystem?: StoredDesignSystem | null | undefined;
   attachments?: AttachmentContext[] | undefined;
@@ -106,6 +108,14 @@ export function buildContextSections(input: {
   memoryContext?: string[] | undefined;
 }): string[] {
   const sections: string[] = [];
+  if (input.turnPreferences && input.turnPreferences.trim().length > 0) {
+    sections.push(input.turnPreferences.trim());
+  }
+  if (input.projectDesignContext) {
+    for (const section of input.projectDesignContext) {
+      if (section.length > 0) sections.push(section);
+    }
+  }
   if (input.sessionContext) {
     for (const section of input.sessionContext) {
       if (section.length > 0) sections.push(section);

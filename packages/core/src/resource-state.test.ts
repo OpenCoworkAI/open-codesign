@@ -101,4 +101,22 @@ describe('resource finalization gate', () => {
       'The workspace changed after the last successful done() call; keeping the latest artifact available.',
     ]);
   });
+
+  it('produces zero warnings for a chart-free slide deck using pitch-deck and slide-research', () => {
+    const state = cloneResourceState(undefined);
+    state.loadedSkills.push('pitch-deck', 'slide-research');
+    recordMutation(state);
+    recordDone(state, { status: 'ok', path: 'App.jsx', errorCount: 0 });
+
+    expect(
+      assertFinalizationGate({
+        state,
+        fs: makeFs({
+          'App.jsx':
+            'export default function App() { return <section data-slide-id="intro"><h1>Roadmap</h1></section>; }',
+        }),
+        enforce: true,
+      }),
+    ).toEqual([]);
+  });
 });

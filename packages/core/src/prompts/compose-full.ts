@@ -41,11 +41,17 @@ function setting(value: PromptFeatureMode | PromptFeatureSetting): PromptFeature
 }
 
 function describeSetting(name: string, value: PromptFeatureSetting): string {
-  const reason = value.reason ? ` — ${value.reason}` : '';
-  return `- ${name}: ${value.mode} (${value.provenance}, ${value.confidence})${reason}`;
+  return `- ${name}: ${value.mode} (${value.provenance}, ${value.confidence})`;
 }
 
-function featureRoutingSection(profile: PromptFeatureProfile | undefined): string | null {
+/**
+ * Formats per-turn routed feature preferences for the dynamic user-turn context.
+ * Kept out of the static system prompt (and without volatile free-text router
+ * reasons) so cross-turn KV prefix caches stay intact.
+ */
+export function formatTurnPreferencesContext(
+  profile: PromptFeatureProfile | undefined,
+): string | null {
   if (!profile) return null;
   const lines = ['# User-routed preferences', ''];
   const tweaks = setting(profile.tweaks);
@@ -90,7 +96,7 @@ function featureRoutingSection(profile: PromptFeatureProfile | undefined): strin
   return lines.join('\n');
 }
 
-export function composeFull(mode: PromptMode, featureProfile?: PromptFeatureProfile): string[] {
+export function composeFull(mode: PromptMode): string[] {
   const sections: string[] = [
     IDENTITY,
     WORKFLOW,
@@ -107,8 +113,6 @@ export function composeFull(mode: PromptMode, featureProfile?: PromptFeatureProf
   sections.push(ANTI_SLOP_DIGEST);
   sections.push(BRAND_ACQUISITION);
   sections.push(MULTI_SCREEN_BATON);
-  const routing = featureRoutingSection(featureProfile);
-  if (routing) sections.push(routing);
   sections.push(SAFETY);
   return sections;
 }

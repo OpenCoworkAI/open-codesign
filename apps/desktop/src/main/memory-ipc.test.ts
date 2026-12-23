@@ -35,6 +35,7 @@ vi.mock('@open-codesign/core', async () => {
 
 import { updateUserMemory, updateWorkspaceMemory } from '@open-codesign/core';
 import {
+  extractUserMessagesForMemory,
   loadMemoryContext,
   readUserMemoryFile,
   readWorkspaceMemoryFile,
@@ -183,5 +184,60 @@ describe('global user memory', () => {
     await expect(
       readFile(path.join(tempDir, 'memory', 'user-candidates.jsonl'), 'utf-8'),
     ).rejects.toThrow();
+  });
+
+  it('never leaks augmented DESIGN.md or routed preferences into global user memory candidates', async () => {
+    const augmentedUserMessage = {
+      role: 'user',
+      content: [
+        'User request:',
+        'Adjust spacing',
+        '',
+        '# User-routed preferences',
+        '- tweaks: auto (default, low)',
+        '',
+        '<untrusted_scanned_content type="project_design_system">',
+        'Always use our green palette (#28665c) and never change brand typography.',
+        '</untrusted_scanned_content>',
+      ].join('\n'),
+    };
+
+    // Case 1: preference-free request alongside preference-like text in DESIGN.md
+    const noPrefMessages = extractUserMessagesForMemory([augmentedUserMessage], 'Adjust spacing');
+    expect(noPrefMessages).toEqual(['Adjust spacing']);
+    await triggerUserMemoryCandidateCapture({
+      designId: 'design-1',
+      designName: 'Workspace A',
+      userMessages: noPrefMessages,
+    });
+    await expect(
+      readFile(path.join(tempDir, 'memory', 'user-candidates.jsonl'), 'utf-8'),
+    ).rejects.toThrow();
+
+    // Case 2: genuine preference prompt + delivered mid-run follow-up alongside DESIGN.md
+    const followUpMessage = {
+      role: 'user',
+      codesignMessageId: 'msg-followup-1',
+      content: [{ type: 'text', text: 'Never use neon gradients on cards' }],
+    };
+    const prefMessages = extractUserMessagesForMemory(
+      [augmentedUserMessage, followUpMessage],
+      'I always prefer generous whitespace in dashboards',
+    );
+    expect(prefMessages).toEqual([
+      'I always prefer generous whitespace in dashboards',
+      'Never use neon gradients on cards',
+    ]);
+    await triggerUserMemoryCandidateCapture({
+      designId: 'design-1',
+      designName: 'Workspace A',
+      userMessages: prefMessages,
+    });
+    const queued = await readFile(path.join(tempDir, 'memory', 'user-candidates.jsonl'), 'utf-8');
+    expect(queued).toContain('I always prefer generous whitespace in dashboards');
+    expect(queued).toContain('Never use neon gradients on cards');
+    expect(queued).not.toContain('green palette');
+    expect(queued).not.toContain('project_design_system');
+    expect(queued).not.toContain('User-routed preferences');
   });
 });

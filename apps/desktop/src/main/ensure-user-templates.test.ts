@@ -185,6 +185,40 @@ export const Frame = 'user-custom-body';
     const result = await ensureUserTemplates(userData, null);
     expect(result.action).toBe('missing-source');
   });
+
+  it('upgrades an older v0.2.2-like template tree with new protocol and chart-export skills', async () => {
+    const bundled = path.resolve(__dirname, '../../resources/templates');
+    const userData = path.join(root, 'user-legacy');
+    const legacySkills = path.join(userData, 'templates', 'skills');
+    mkdirSync(legacySkills, { recursive: true });
+    // Simulate v0.2.2 copies of chart-rendering.md and pitch-deck.md lacking data-pptx-chart.
+    writeFileSync(
+      path.join(legacySkills, 'chart-rendering.md'),
+      '---\nschemaVersion: 1\nname: chart-rendering\ndescription: legacy chart skill\n---\nNo PPTX chart schema here.\n',
+    );
+    writeFileSync(
+      path.join(legacySkills, 'pitch-deck.md'),
+      '---\nschemaVersion: 1\nname: pitch-deck\ndescription: legacy deck skill\n---\nNo PPTX chart schema here.\n',
+    );
+
+    const result = await ensureUserTemplates(userData, bundled);
+    expect(result.action).toBe('merged');
+    // Existing non-allowlisted files stay untouched.
+    expect(readFileSync(path.join(legacySkills, 'chart-rendering.md'), 'utf8')).toContain(
+      'No PPTX chart schema here.',
+    );
+    // Newly shipped skills are installed so upgraded users have the full contracts.
+    const pptxCharts = readFileSync(path.join(legacySkills, 'editable-pptx-charts.md'), 'utf8');
+    expect(pptxCharts).toContain('data-pptx-chart');
+    expect(pptxCharts).toContain('holeSize');
+    expect(pptxCharts).toContain("barDirection: 'horizontal'");
+    expect(readFileSync(path.join(legacySkills, 'editmode-protocol.md'), 'utf8')).toContain(
+      '/*EDITMODE-BEGIN*/',
+    );
+    expect(readFileSync(path.join(legacySkills, 'slide-research.md'), 'utf8')).toContain(
+      'data-slide-id',
+    );
+  });
 });
 
 describe('resolveBundledTemplatesDir', () => {

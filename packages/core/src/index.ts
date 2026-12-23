@@ -162,7 +162,11 @@ export {
   trimPreviewResult,
   validatePreviewInput,
 } from './tools/preview.js';
-export { makeScaffoldTool, type ScaffoldDetails } from './tools/scaffold.js';
+export {
+  makeScaffoldTool,
+  type ScaffoldCopySuccessDetails,
+  type ScaffoldDetails,
+} from './tools/scaffold.js';
 export { makeSetTitleTool, normalizeTitle, type SetTitleDetails } from './tools/set-title.js';
 export { makeSetTodosTool, type SetTodosDetails } from './tools/set-todos.js';
 export { makeSkillTool, type SkillDetails } from './tools/skill.js';
@@ -290,9 +294,7 @@ export interface GenerateInput {
   templatesRoot?: string | undefined;
   /** Optional host callback invoked after scaffold writes a file into the workspace. */
   onScaffolded?:
-    | ((
-        details: Extract<import('./tools/scaffold.js').ScaffoldDetails, { ok: true }>,
-      ) => Promise<void> | void)
+    | ((details: import('./tools/scaffold.js').ScaffoldCopySuccessDetails) => Promise<void> | void)
     | undefined;
   /** Host-routed optional feature preferences for this generation. */
   runPreferences?: DesignRunPreferencesV1 | undefined;
@@ -410,7 +412,7 @@ export function buildApplyCommentUserPrompt(input: BuildApplyCommentPromptInput)
   return parts.join('\n\n');
 }
 
-export { composeSystemPrompt } from './prompts/index.js';
+export { composeSystemPrompt, formatTurnPreferencesContext } from './prompts/index.js';
 
 function _extractStatus(err: unknown): number | undefined {
   if (typeof err !== 'object' || err === null) return undefined;

@@ -83,6 +83,8 @@ export interface ContextPruneOptions {
   contextWindowTokens?: number | undefined;
   /** Remaining conversation budget in bytes (after system prompt, tools, and output reserve). */
   availableBudgetBytes?: number | undefined;
+  /** Called when a loaded `skill` toolResult has no remaining uncompacted copy in context, allowing future reload. */
+  onSkillEvicted?: ((skillName: string) => void) | undefined;
 }
 
 export interface ResolvedPruneThresholds {
@@ -354,6 +356,56 @@ function compactAssistant(
   return next as unknown as AgentMessage;
 }
 
+function loadedSkillNameOf(m: AgentMessage | undefined): string | null {
+  if (m === undefined || m.role !== 'toolResult') return null;
+  const rec = m as unknown as { toolName?: unknown; details?: unknown };
+  if (rec.toolName !== 'skill') return null;
+  const details = rec.details;
+  if (details === null || typeof details !== 'object') return null;
+  const name = (details as Record<string, unknown>)['name'];
+  const status = (details as Record<string, unknown>)['status'];
+  if (typeof name !== 'string' || name.length === 0) return null;
+  if (status !== undefined && status !== 'loaded') return null;
+  return name;
+}
+
+function stripLeadingFrontmatter(text: string): string {
+  const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n*/.exec(text);
+  return match ? text.slice(match[0].length) : text;
+}
+
+function compactTailSkillToBudget(
+  m: AgentMessage,
+  skillName: string,
+  maxChars: number,
+  stats: CompactionStats,
+): AgentMessage {
+  const original = m as unknown as {
+    role: 'toolResult';
+    content?: Array<unknown>;
+  };
+  if (!Array.isArray(original.content)) return m;
+  let changed = false;
+  const suffix = `\n...[skill "${skillName}" truncated to fit context budget — call skill("${skillName}") again to reload]`;
+  const keepChars = Math.max(120, maxChars - suffix.length);
+  const nextContent = original.content.map((rawBlock) => {
+    if (rawBlock === null || typeof rawBlock !== 'object') return rawBlock;
+    const block = rawBlock as Record<string, unknown>;
+    if (block['type'] !== 'text') return rawBlock;
+    const text = typeof block['text'] === 'string' ? (block['text'] as string) : '';
+    if (text.length <= maxChars) return rawBlock;
+    changed = true;
+    const body = stripLeadingFrontmatter(text).trimStart();
+    const source = body.length > 0 ? body : text;
+    const nextText =
+      source.length <= maxChars ? source : `${source.slice(0, keepChars).trimEnd()}${suffix}`;
+    recordCompaction(stats, 'tool_result_text', text.length, nextText.length);
+    return { ...block, text: nextText };
+  });
+  if (!changed) return m;
+  return { ...(original as object), content: nextContent } as unknown as AgentMessage;
+}
+
 function compactToolResult(
   m: AgentMessage,
   limit: number | null,
@@ -366,6 +418,7 @@ function compactToolResult(
     content?: Array<unknown>;
   };
   if (!Array.isArray(original.content)) return m;
+  const skillName = loadedSkillNameOf(m);
   let changed = false;
   const nextContent = original.content.map((rawBlock) => {
     if (rawBlock === null || typeof rawBlock !== 'object') return rawBlock;
@@ -375,7 +428,10 @@ function compactToolResult(
       const text = typeof block['text'] === 'string' ? (block['text'] as string) : '';
       if (text.length <= limit) return rawBlock;
       changed = true;
-      const nextText = stubText(text, 'tool result dropped — use view() for current state');
+      const nextText =
+        skillName !== null
+          ? `[skill "${skillName}" dropped (${text.length}B) — call skill("${skillName}") again if needed]`
+          : stubText(text, 'tool result dropped — use view() for current state');
       recordCompaction(stats, 'tool_result_text', text.length, nextText.length);
       return { ...block, text: nextText };
     }
@@ -677,13 +733,15 @@ export function buildTransformContext(
       currentMetrics.rawImageBytes > maxInlineImageBytes;
 
     if (hardExceeded) {
-      // Preserve the single newest preview image the model just requested if its raw size fits,
-      // preventing starvation loops when a huge user prompt sits near `hardCapBytes`.
+      // Preserve the single newest preview image or freshly loaded skill at the tail when
+      // possible, preventing starvation loops when a huge user prompt sits near `hardCapBytes`.
       const tailIdx = messages.length - 1;
       const preserveLatestImage =
         hasToolResultImage(messages[tailIdx]) &&
         toolResultRawImageBytes(messages[tailIdx]) <= maxInlineImageBytes;
-      const targetAggressiveEnd = preserveLatestImage ? tailIdx : messages.length;
+      const tailSkillName = loadedSkillNameOf(messages[tailIdx]);
+      const preserveTail = preserveLatestImage || tailSkillName !== null;
+      const targetAggressiveEnd = preserveTail ? tailIdx : messages.length;
 
       const isNewAggressiveEpoch =
         targetAggressiveEnd > aggressivePrefixEnd ||
@@ -732,6 +790,30 @@ export function buildTransformContext(
           }
         }
 
+        // If a freshly loaded tail skill still pushes the conversation above `hardCapBytes`
+        // after earlier turns are compacted, keep a frontmatter-stripped leading excerpt that
+        // fits the remaining budget rather than dropping it to a frontmatter-only "---" stub.
+        if (tailSkillName !== null && aggressiveMetrics.estimatedBytes > hardCapBytes) {
+          const prefixBytes = estimateContextBytes(aggressivePass.messages.slice(0, tailIdx));
+          const wrapperOverhead = 220;
+          const tailBudget = Math.max(
+            EXTREME_FALLBACK_BLOCK_LIMIT,
+            Math.min(AGGRESSIVE_BLOCK_LIMIT, hardCapBytes - prefixBytes - wrapperOverhead),
+          );
+          const nextMsgs = aggressivePass.messages.slice();
+          const tailMsg = nextMsgs[tailIdx];
+          if (tailMsg !== undefined) {
+            nextMsgs[tailIdx] = compactTailSkillToBudget(
+              tailMsg,
+              tailSkillName,
+              tailBudget,
+              aggressivePass.stats,
+            );
+            aggressivePass = { messages: nextMsgs, stats: aggressivePass.stats };
+            aggressiveMetrics = measureContext(aggressivePass.messages);
+          }
+        }
+
         const advancedBoundary =
           nextAggressiveEnd > aggressivePrefixEnd || nextExtremeEnd > extremePrefixEnd;
         aggressivePrefixEnd = nextAggressiveEnd;
@@ -759,6 +841,27 @@ export function buildTransformContext(
           });
         }
         currentView = aggressivePass.messages;
+      }
+    }
+
+    // Notify caller when any previously loaded skill has no remaining uncompacted copy
+    // in `currentView`, so session skill deduplication allows reloading it if needed.
+    if (options?.onSkillEvicted) {
+      const liveSkills = new Set<string>();
+      const compactedSkills = new Set<string>();
+      for (let i = 0; i < messages.length; i += 1) {
+        const skillName = loadedSkillNameOf(messages[i]);
+        if (skillName === null) continue;
+        if (currentView[i] === messages[i]) {
+          liveSkills.add(skillName);
+        } else {
+          compactedSkills.add(skillName);
+        }
+      }
+      for (const skillName of compactedSkills) {
+        if (!liveSkills.has(skillName)) {
+          options.onSkillEvicted(skillName);
+        }
       }
     }
 

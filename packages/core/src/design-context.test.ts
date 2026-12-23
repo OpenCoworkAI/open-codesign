@@ -189,7 +189,7 @@ describe('buildDesignContextPack', () => {
     ]);
   });
 
-  it('injects durable run preferences into the design context pack', () => {
+  it('keeps resource state in the design context pack without duplicating workspace status or run preferences', () => {
     const pack = buildDesignContextPack({
       chatRows: [
         userRow(0, 'make a dashboard'),
@@ -202,6 +202,8 @@ describe('buildDesignContextPack', () => {
           verbGroup: 'Ask',
         }),
       ],
+      resourceState: baseResourceState(),
+      workspaceState: { sourcePath: 'App.jsx', hasSource: true, hasDesignMd: true },
       runPreferences: {
         schemaVersion: 1,
         tweaks: 'no',
@@ -214,11 +216,18 @@ describe('buildDesignContextPack', () => {
 
     expect(pack.history).toEqual([{ role: 'user', content: 'make a dashboard' }]);
     const context = pack.contextSections.join('\n');
-    expect(context).toContain('Run preferences:');
-    expect(context).toContain('- tweaks: no');
-    expect(context).toContain('- bitmapAssets: auto');
-    expect(context).toContain('- reusableSystem: yes');
-    expect(context).toContain('- visualDirection: professional');
+    expect(context).toContain('Resource state:');
+    expect(context).toContain('- loadedSkills: chart-rendering');
+    expect(context).toContain('- scaffoldedFiles: 1');
+    expect(context).toContain('- lastDone: ok App.jsx');
+    expect(context).not.toContain('Workspace status:');
+    expect(context).not.toContain('Run preferences:');
+
+    const withoutResourceState = buildDesignContextPack({
+      chatRows: [userRow(0, 'make a dashboard')],
+      historyBudgetChars: 500,
+    });
+    expect(withoutResourceState.contextSections).toEqual([]);
   });
 
   it('retains matched explicit answers as chronological data without replacing conversation or brief', () => {

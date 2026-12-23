@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -9,6 +10,7 @@ import {
   resolveSoftHighWaterBytes,
 } from './context-prune.js';
 import type { CoreLogger } from './logger.js';
+import { makeSkillTool } from './tools/skill.js';
 
 function mockLogger(): CoreLogger {
   return {
@@ -614,5 +616,73 @@ describe('buildTransformContext — cache-friendly segmented compaction', () => 
     );
     expect(resolveSoftHighWaterBytes({ contextWindowTokens: 8_192 })).toBeLessThan(16_000);
     expect(resolveSoftHighWaterBytes({ softHighWaterBytes: 80_000 })).toBe(80_000);
+  });
+
+  it('keeps real skill rules readable under tight budgets and allows reloading after eviction', async () => {
+    const skillsRoot = fileURLToPath(
+      new URL('../../../apps/desktop/resources/templates/skills', import.meta.url),
+    );
+    const dedup = new Set<string>();
+    const skillTool = makeSkillTool({ skillsRoot, dedup });
+    const transform = buildTransformContext(mockLogger(), undefined, {
+      availableBudgetBytes: 9_000,
+      onSkillEvicted: (name) => {
+        dedup.delete(name);
+      },
+    });
+
+    const firstLoad = await skillTool.execute('call-skill-1', { name: 'slide-research' });
+    expect(firstLoad.details.status).toBe('loaded');
+    expect(dedup.has('slide-research')).toBe(true);
+
+    const messages: AgentMessage[] = [
+      userMsg('x'.repeat(6_500)),
+      assistantWithToolCall('call-skill-1', 'slide-research'),
+      {
+        role: 'toolResult',
+        toolCallId: 'call-skill-1',
+        toolName: 'skill',
+        content: firstLoad.content,
+        details: firstLoad.details,
+        isError: false,
+      } as unknown as AgentMessage,
+    ];
+
+    const pruned = await transform(messages);
+    const tailText = (pruned[2] as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+    expect(estimateContextBytes(pruned)).toBeLessThanOrEqual(8_000);
+    // Frontmatter is stripped so actual rules stay readable rather than a "---" stub.
+    expect(tailText).toContain('# Slides Research And Separate Sources');
+    expect(tailText).not.toContain('head: "---"');
+    // Because the skill result was truncated, dedup is cleared so retrying skill() reloads it.
+    expect(dedup.has('slide-research')).toBe(false);
+
+    const retryLoad = await skillTool.execute('call-skill-2', { name: 'slide-research' });
+    expect(retryLoad.details.status).toBe('loaded');
+    expect(dedup.has('slide-research')).toBe(true);
+
+    // When a later uncompacted copy remains live in a larger window, dedup stays active.
+    const roomyTransform = buildTransformContext(mockLogger(), undefined, {
+      availableBudgetBytes: 200_000,
+      onSkillEvicted: (name) => {
+        dedup.delete(name);
+      },
+    });
+    const roomyMessages: AgentMessage[] = [
+      userMsg('make slides'),
+      assistantWithToolCall('call-skill-2', 'slide-research'),
+      {
+        role: 'toolResult',
+        toolCallId: 'call-skill-2',
+        toolName: 'skill',
+        content: retryLoad.content,
+        details: retryLoad.details,
+        isError: false,
+      } as unknown as AgentMessage,
+    ];
+    await roomyTransform(roomyMessages);
+    expect(dedup.has('slide-research')).toBe(true);
+    const repeatCall = await skillTool.execute('call-skill-3', { name: 'slide-research' });
+    expect(repeatCall.details.status).toBe('already-loaded');
   });
 });
