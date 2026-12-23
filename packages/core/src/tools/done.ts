@@ -343,37 +343,14 @@ function shouldStartStringLiteral(src: string, index: number): boolean {
 }
 
 /**
- * Cheap structural JSX sanity check — catches the 90% of agent mistakes that
- * break Babel compile before the 3-second runtime BrowserWindow load even
- * has a chance. These are SYNCHRONOUS and deterministic so they surface in
- * every `done` call, not just when the error happens on first paint.
- *
- * Only fires for JSX-shaped artifacts. Pure HTML (legacy pastes, tests) is
- * skipped — those have their own checks via findUnclosedTags etc.
+ * Counts brackets without parsing, so valid JSX such as `<p>1) first</p>` or a
+ * regex literal can be reported as unbalanced. Only used when the source has not
+ * been through the runtime compiler.
  */
-function findJsxStructuralIssues(src: string): DoneError[] {
-  // Plain HTML files are first-class for legacy sources and imported files.
-  // New generated designs default to App.jsx, but HTML should not be coerced
-  // into React just to satisfy JSX-only checks.
-  // Skip the JSX structural checks entirely when the source looks like an
-  // HTML document, otherwise the "missing ReactDOM.createRoot" error trains
-  // the agent to rewrite the file as React, which is a regression.
+function findUnbalancedBrackets(src: string): DoneError[] {
   if (!isJsxShaped(src)) return [];
 
   const issues: DoneError[] = [];
-
-  // Markdown code fences that sometimes leak when the agent slips into prose
-  // mode and wraps JSX in ```jsx ... ```.
-  const fenceMatch = src.match(/^```/m);
-  if (fenceMatch) {
-    const lineno = src.slice(0, fenceMatch.index ?? 0).split('\n').length;
-    issues.push({
-      message: 'Leftover markdown code fence (```) inside JSX — remove it.',
-      lineno,
-      source: 'syntax',
-    });
-  }
-
   const counters = { '(': 0, '{': 0, '[': 0 };
   let inStr: '"' | "'" | '`' | null = null;
   let escaped = false;
@@ -442,6 +419,40 @@ function findJsxStructuralIssues(src: string): DoneError[] {
   if (counters['['] !== 0) {
     issues.push({
       message: `Unbalanced brackets: ${counters['[']} extra '[' (negative = extra ']').`,
+      source: 'syntax',
+    });
+  }
+  return issues;
+}
+
+/**
+ * Cheap structural JSX sanity check — catches the 90% of agent mistakes that
+ * break Babel compile before the 3-second runtime BrowserWindow load even
+ * has a chance. These are SYNCHRONOUS and deterministic so they surface in
+ * every `done` call, not just when the error happens on first paint.
+ *
+ * Only fires for JSX-shaped artifacts. Pure HTML (legacy pastes, tests) is
+ * skipped — those have their own checks via findUnclosedTags etc.
+ */
+function findJsxStructuralIssues(src: string): DoneError[] {
+  // Plain HTML files are first-class for legacy sources and imported files.
+  // New generated designs default to App.jsx, but HTML should not be coerced
+  // into React just to satisfy JSX-only checks.
+  // Skip the JSX structural checks entirely when the source looks like an
+  // HTML document, otherwise the "missing ReactDOM.createRoot" error trains
+  // the agent to rewrite the file as React, which is a regression.
+  if (!isJsxShaped(src)) return [];
+
+  const issues: DoneError[] = [];
+
+  // Markdown code fences that sometimes leak when the agent slips into prose
+  // mode and wraps JSX in ```jsx ... ```.
+  const fenceMatch = src.match(/^```/m);
+  if (fenceMatch) {
+    const lineno = src.slice(0, fenceMatch.index ?? 0).split('\n').length;
+    issues.push({
+      message: 'Leftover markdown code fence (```) inside JSX — remove it.',
+      lineno,
       source: 'syntax',
     });
   }
@@ -547,6 +558,7 @@ export function makeDoneTool(
         return { content: [{ type: 'text', text: text + formatWarnings(warnings) }], details };
       }
       const designFindings = designMdWorkspaceFindings(fs, path);
+      let bracketErrors = findUnbalancedBrackets(file.content);
       const errors: DoneError[] = [
         ...findJsxStructuralIssues(file.content),
         ...(isJsxShaped(file.content) ? [] : findUnclosedTags(file.content)),
@@ -564,6 +576,8 @@ export function makeDoneTool(
             ...(signal ? { signal } : {}),
           });
           signal?.throwIfAborted();
+          // The runtime always compiles .jsx/.tsx, so its syntax errors are authoritative.
+          if (/\.[jt]sx$/i.test(path)) bracketErrors = [];
           errors.push(...runtime.errors);
           warnings.push(...runtime.warnings);
         } catch (err) {
@@ -574,6 +588,7 @@ export function makeDoneTool(
           });
         }
       }
+      errors.unshift(...bracketErrors);
       const status: DoneDetails['status'] = errors.length === 0 ? 'ok' : 'has_errors';
       const details: DoneDetails = {
         status,

@@ -367,6 +367,37 @@ ReactDOM.createRoot(document.getElementById('root')).render(<App/>);`,
     expect(res.details.errors.some((e) => e.source === 'DESIGN.md')).toBe(true);
   });
 
+  it('trusts the runtime compiler over bracket counting for App.jsx', async () => {
+    // The brackets inside the regex literal and the list marker are valid JSX.
+    const fs = makeFs({
+      'App.jsx': `function App() {
+  const label = 'a)}'.replace(/\\)\\}/g, '');
+  return <p>1) {label}</p>;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);`,
+    });
+    const runtimeVerify = vi.fn(async () => ({ errors: [], warnings: [] }));
+    const tool = makeDoneTool(fs, runtimeVerify);
+    const res = await tool.execute('id-jsx-brackets-compiled', {});
+    expect(res.details.errors).toEqual([]);
+    expect(res.details.status).toBe('ok');
+  });
+
+  it('keeps bracket counting when the runtime verifier throws', async () => {
+    const fs = makeFs({
+      'App.jsx': `function App() { return <div>Hi</div>; }}
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);`,
+    });
+    const tool = makeDoneTool(fs, async () => {
+      throw new Error('no browser');
+    });
+    const res = await tool.execute('id-jsx-brackets-uncompiled', {});
+    expect(res.details.errors.map((e) => e.message)).toEqual([
+      "Unbalanced braces: -1 extra '{' (negative = extra '}').",
+      'Runtime verifier failed: no browser',
+    ]);
+  });
+
   it('merges runtime verifier errors with static lint output', async () => {
     // Syntactically clean HTML — static lint passes — but runtime verifier
     // (host-injected stub here) reports a ReferenceError as if the JSX
