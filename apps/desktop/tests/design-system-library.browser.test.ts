@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { findSystemChrome } from '@open-codesign/exporters';
@@ -47,14 +47,7 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
     vi.mocked(app.getPath).mockImplementation((name) =>
       name === 'documents' ? path.join(root, 'documents') : root,
     );
-    const builtinRoot = path.join(root, 'templates', 'brand-refs');
-    for (const slug of ['ibm', 'vercel', 'stripe']) {
-      await mkdir(path.join(builtinRoot, slug), { recursive: true });
-      await writeFile(
-        path.join(builtinRoot, slug, 'DESIGN.md'),
-        await readFile(path.resolve('resources/templates/brand-refs', slug, 'DESIGN.md'), 'utf8'),
-      );
-    }
+    const builtinRoot = path.resolve('resources/templates/brand-refs');
     library = new DesignSystemLibrary({ root: path.join(root, 'design-systems'), builtinRoot });
     db = initSnapshotsDb(path.join(root, 'design-store.json'));
     registerSnapshotsIpc(db);
@@ -182,7 +175,9 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
       await page.waitForSelector('.system-card');
     }
   });
-  it('shows a full content detail with a fitted interactive board and keeps small dialogs centered', async () => {
+  it('loads all 25 built-in brands offline with zero external requests, fitted detail layout, and centered dialogs', async () => {
+    const initialCards = await page.$$eval('.system-card', (els) => els.length);
+    expect(initialCards).toBeGreaterThanOrEqual(25);
     externalRequests.length = 0;
     for (const viewport of [
       { width: 1440, height: 1000 },
@@ -241,25 +236,22 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
       });
       expect(boardStats?.hasCanvas).toBe(true);
       expect(boardStats?.scrollWidth).toBeLessThanOrEqual(1282);
-      expect(boardStats?.anchorCount).toBeGreaterThan(10);
-      const button = await frame?.$eval(
-        '[data-design-system-role="primary-button"]:not([disabled])',
-        (el) => {
-          const rect = el.getBoundingClientRect();
-          return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-        },
-      );
-      if (!button) throw new Error('Missing primary action');
-      // Puppeteer's frame.click does not account for a scaled iframe's coordinates.
-      await page.mouse.click(
-        layout.frame.x + (button.x * layout.frame.width) / 1280,
-        layout.frame.y + (button.y * layout.frame.width) / 1280,
-      );
-      await frame?.waitForFunction(
-        () => document.querySelector('[role="status"]')?.textContent?.includes('已保存'),
-        { timeout: 5000 },
-      );
-      expect(await frame?.$eval('[role="status"]', (el) => el.textContent)).toContain('已保存');
+      expect(boardStats?.anchorCount).toBeGreaterThan(20);
+      const interacted = await frame?.evaluate(async () => {
+        const rootEl = document.getElementById('root');
+        if (!rootEl) return false;
+        const buttons = [...rootEl.querySelectorAll<HTMLButtonElement>('button:not([disabled])')];
+        for (const button of buttons.slice(0, 10)) {
+          const before = rootEl.innerHTML;
+          button.click();
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+          if (rootEl.innerHTML !== before) return true;
+        }
+        return false;
+      });
+      expect(interacted).toBe(true);
       await clickText('100%', '.system-preview-zoom button');
       expect(await page.$('.system-preview-stage.is-actual-size')).toBeTruthy();
       const actualWidth = await page.$eval(
@@ -289,8 +281,8 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
     expect(Math.abs(dialog.middleY - 500)).toBeLessThan(2);
     await page.keyboard.press('Escape');
   }, 60000);
-  it('refits after an interaction adds content below the fixed-height runtime root', async () => {
-    await page.click('.system-card');
+  it('refits after an interaction adds content below the measured canvas', async () => {
+    await openSystemCard('Vercel');
     await page.waitForFunction(
       () =>
         Number(
@@ -307,7 +299,7 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
     await frame.evaluate(() => {
       const root = document.getElementById('root');
       if (!root) throw new Error('Missing root');
-      const content = root.querySelector('.ds-inner') ?? root;
+      const content = root.querySelector('[data-design-system-canvas], .ds-inner') ?? root;
       const button = document.createElement('button');
       button.id = 'expand-examples';
       button.textContent = 'Expand examples';
@@ -363,7 +355,7 @@ describe.skipIf(!chrome)('design system library UI with production IPC', () => {
     );
   }, 30000);
   it('preselects from system details, copies the spec, and clears selection for the next design', async () => {
-    await page.click('.system-card');
+    await openSystemCard('IBM');
     await page.waitForSelector('.system-detail iframe');
     const iframe = await page.$('.system-detail iframe');
     const frame = await iframe?.contentFrame();

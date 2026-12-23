@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -177,6 +177,39 @@ export const Frame = 'user-custom-body';
     const repaired = readFileSync(path.join(userFrameDir, 'iphone.jsx'), 'utf8');
     expect(repaired).toContain('"accentColor": "#0a84ff"');
     expect(repaired).toContain("export const Frame = 'user-custom-body';");
+  });
+
+  it('skips copying and repair-scanning brand-refs/*/App.jsx while keeping DESIGN.md', async () => {
+    const source = path.join(root, 'bundle', 'templates');
+    mkdirSync(path.join(source, 'brand-refs', 'ibm'), { recursive: true });
+    writeFileSync(path.join(source, 'brand-refs', 'ibm', 'DESIGN.md'), '---\nname: IBM\n---\n');
+    writeFileSync(
+      path.join(source, 'brand-refs', 'ibm', 'App.jsx'),
+      'const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"accent":"#0f62fe"}/*EDITMODE-END*/;\nexport default function App(){return <div/>;}',
+    );
+
+    const userData = path.join(root, 'user');
+    mkdirSync(userData, { recursive: true });
+
+    const first = await ensureUserTemplates(userData, source);
+    expect(first.action).toBe('seeded');
+    expect(existsSync(path.join(userData, 'templates', 'brand-refs', 'ibm', 'DESIGN.md'))).toBe(
+      true,
+    );
+    expect(existsSync(path.join(userData, 'templates', 'brand-refs', 'ibm', 'App.jsx'))).toBe(
+      false,
+    );
+
+    // Even if a pre-existing user copy of brand-refs/*/App.jsx exists with a legacy
+    // EDITMODE block, repair scanning must skip it.
+    const legacyBoard =
+      "const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ { accent: '#0f62fe', } /*EDITMODE-END*/;\nfunction App(){return <div/>;}";
+    writeFileSync(path.join(userData, 'templates', 'brand-refs', 'ibm', 'App.jsx'), legacyBoard);
+    const second = await ensureUserTemplates(userData, source);
+    expect(second).toMatchObject({ action: 'skipped', copiedFiles: 0, updatedFiles: 0 });
+    expect(
+      readFileSync(path.join(userData, 'templates', 'brand-refs', 'ibm', 'App.jsx'), 'utf8'),
+    ).toBe(legacyBoard);
   });
 
   it('reports missing-source when the bundle dir does not exist', async () => {
