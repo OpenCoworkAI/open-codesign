@@ -72,6 +72,18 @@ describe('runtime-fs on-demand visual reference viewing (Slice 5.4)', () => {
       // Synthetic source.png parity sentinel is isolated from viewImage while fs.view retains data URL.
       expect(await fs.viewImage('source.png')).toBeNull();
       expect(fs.view('source.png')?.content).toBe(attachmentDataUrl);
+
+      // Metadata-only read on a large (> 64KB) disk PNG reads header bounds without base64 payload.
+      const paddedPng = Buffer.concat([validPng, Buffer.alloc(128 * 1024)]);
+      await writeFile(join(workspaceDir, 'references', 'large.png'), paddedPng);
+      const metaOnly = await fs.viewImage('references/large.png', { metadataOnly: true });
+      expect(metaOnly).toEqual({
+        mimeType: 'image/png',
+        base64: '',
+        bytes: paddedPng.length,
+        width: 640,
+        height: 480,
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

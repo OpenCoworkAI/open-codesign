@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import path_module from 'node:path';
 import type {
   AttachmentContext,
@@ -104,13 +104,20 @@ interface CreateRuntimeTextEditorFsOptions {
 }
 
 const MAX_WORKSPACE_IMAGE_READ_BYTES = 10_000_000;
-const WORKSPACE_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const METADATA_HEADER_READ_BYTES = 64 * 1024;
+export const WORKSPACE_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
 
-function decodeImageDataUrl(dataUrl: string): Buffer | null {
+function decodeImageDataUrl(dataUrl: string, maxDecodedBytes?: number): Buffer | null {
   const match = /^data:image\/[^;,]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
   if (!match?.[1]) return null;
   try {
-    return Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+    const rawBase64 = match[1].replace(/\s+/g, '');
+    if (maxDecodedBytes !== undefined) {
+      const maxChars = Math.ceil((maxDecodedBytes * 4) / 3);
+      const prefix = rawBase64.slice(0, maxChars - (maxChars % 4));
+      return Buffer.from(prefix, 'base64');
+    }
+    return Buffer.from(rawBase64, 'base64');
   } catch {
     return null;
   }
@@ -386,14 +393,17 @@ export function createRuntimeTextEditorFs({
       return null;
     }
 
-    const encodeBuffer = (buffer: Buffer): TextEditorImageViewResult => {
+    const encodeBuffer = (
+      buffer: Buffer,
+      exactBytes = buffer.length,
+    ): TextEditorImageViewResult => {
       if (opts?.metadataOnly) {
         const mimeType = sniffVisualImageMimeType(buffer);
         if (mimeType === null) {
           return {
             mimeType: 'application/octet-stream',
             base64: '',
-            bytes: buffer.length,
+            bytes: exactBytes,
             invalidReason: 'Unrecognized or unsupported image format',
           };
         }
@@ -401,7 +411,7 @@ export function createRuntimeTextEditorFs({
         return {
           mimeType,
           base64: '',
-          bytes: buffer.length,
+          bytes: exactBytes,
           ...(dims ? { width: dims.width, height: dims.height } : {}),
         };
       }
@@ -410,7 +420,7 @@ export function createRuntimeTextEditorFs({
         return {
           mimeType: sniffVisualImageMimeType(buffer) ?? 'application/octet-stream',
           base64: '',
-          bytes: buffer.length,
+          bytes: exactBytes,
           invalidReason: validated.reason,
         };
       }
@@ -424,6 +434,26 @@ export function createRuntimeTextEditorFs({
         ? fsMap.get(normalizedPath)
         : undefined);
     if (inMemoryDataUrl !== undefined) {
+      const exactBytes = dataUrlByteLength(inMemoryDataUrl);
+      if (opts?.metadataOnly) {
+        const headerBuf = decodeImageDataUrl(inMemoryDataUrl, METADATA_HEADER_READ_BYTES);
+        if (headerBuf === null) {
+          return {
+            mimeType: 'application/octet-stream',
+            base64: '',
+            bytes: 0,
+            invalidReason: 'Invalid in-memory image data URL',
+          };
+        }
+        const meta = encodeBuffer(headerBuf, exactBytes);
+        if (
+          meta.invalidReason !== undefined ||
+          (meta.width !== undefined && meta.height !== undefined) ||
+          exactBytes <= METADATA_HEADER_READ_BYTES
+        ) {
+          return meta;
+        }
+      }
       const buf = decodeImageDataUrl(inMemoryDataUrl);
       if (buf === null) {
         return {
@@ -433,7 +463,7 @@ export function createRuntimeTextEditorFs({
           invalidReason: 'Invalid in-memory image data URL',
         };
       }
-      return encodeBuffer(buf);
+      return encodeBuffer(buf, exactBytes);
     }
 
     // 2) Real workspace image file on disk (`references/*`, `assets/*`, etc.).
@@ -459,8 +489,22 @@ export function createRuntimeTextEditorFs({
             invalidReason: `Image exceeds ${Math.round(MAX_WORKSPACE_IMAGE_READ_BYTES / 1_000_000)}MB inspection limit`,
           } as const;
         }
+        if (opts?.metadataOnly && info.size > METADATA_HEADER_READ_BYTES) {
+          const handle = await open(absPath, 'r');
+          try {
+            const probe = Buffer.allocUnsafe(METADATA_HEADER_READ_BYTES);
+            const { bytesRead } = await handle.read(probe, 0, METADATA_HEADER_READ_BYTES, 0);
+            const headerSlice = probe.subarray(0, bytesRead);
+            const sniffed = sniffVisualImageMimeType(headerSlice);
+            if (sniffed === null || readImageDimensions(headerSlice) !== null) {
+              return { buf: headerSlice, exactBytes: info.size } as const;
+            }
+          } finally {
+            await handle.close();
+          }
+        }
         const buf = await readFile(absPath);
-        return { buf } as const;
+        return { buf, exactBytes: info.size } as const;
       });
       if ('invalidReason' in diskResult) {
         return {
@@ -470,9 +514,16 @@ export function createRuntimeTextEditorFs({
           invalidReason: diskResult.invalidReason,
         };
       }
-      return encodeBuffer(diskResult.buf);
-    } catch {
-      return null;
+      return encodeBuffer(diskResult.buf, diskResult.exactBytes);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      return {
+        mimeType: 'application/octet-stream',
+        base64: '',
+        bytes: 0,
+        invalidReason: 'Failed to read workspace image',
+      };
     }
   }
 

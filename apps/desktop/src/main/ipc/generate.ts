@@ -113,7 +113,12 @@ import {
   type RawTurnUsage,
   reconcileRunUsage,
 } from './run-usage';
-import { allocateAssetPath, createRuntimeTextEditorFs, resolveLocalAssetRefs } from './runtime-fs';
+import {
+  allocateAssetPath,
+  createRuntimeTextEditorFs,
+  resolveLocalAssetRefs,
+  WORKSPACE_IMAGE_EXT_RE,
+} from './runtime-fs';
 import { summarizeToolResultForStream, toolExecutionStatusForStream } from './tool-log';
 
 /**
@@ -823,7 +828,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
     ]);
     const workspaceImagePaths = listedWorkspaceFiles
       .map((item) => item.path)
-      .filter((filePath) => /\.(?:png|jpe?g|webp|gif)$/i.test(filePath));
+      .filter((filePath) => WORKSPACE_IMAGE_EXT_RE.test(filePath));
     const { fs, fsMap, syncWorkspaceTextFile } = createRuntimeTextEditorFs({
       db,
       designId,

@@ -1833,4 +1833,57 @@ describe('generate IPC workspace rename coordination', () => {
       dispose();
     }
   });
+
+  it('forwards core agent warnings through both the generate IPC result and run_settled event', async () => {
+    const db = initTestDb();
+    const design = createDesign(db, 'Warnings test');
+    const workspace = path.join(defaultWorkspaceRoot, 'warnings-test');
+    await mkdir(workspace, { recursive: true });
+    updateDesignWorkspace(db, design.id, workspace);
+
+    const emittedEvents: Array<{ type?: string; response?: { warnings?: string[] } }> = [];
+    const fakeWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        send: (channel: string, event: { type?: string; response?: { warnings?: string[] } }) => {
+          if (channel === 'agent:event:v1') emittedEvents.push(event);
+        },
+      },
+    };
+    const dispose = registerGenerateIpc({
+      db,
+      getMainWindow: () => fakeWindow as never,
+    });
+    try {
+      vi.mocked(generateViaAgent).mockResolvedValueOnce({
+        message: 'Done',
+        artifacts: [],
+        inputTokens: 10,
+        outputTokens: 5,
+        costUsd: 0.001,
+        warnings: ['Context was trimmed to fit the model window (trimmed attachment excerpts).'],
+      });
+
+      const response = (await getHandler('codesign:v1:generate')(null, {
+        schemaVersion: 1,
+        prompt: 'Build dashboard',
+        history: [],
+        model: { provider: 'mock-provider', modelId: 'mock-model' },
+        attachments: [],
+        generationId: 'gen-warnings-1',
+        designId: design.id,
+      })) as { warnings?: string[] };
+
+      expect(response.warnings).toEqual([
+        'Context was trimmed to fit the model window (trimmed attachment excerpts).',
+      ]);
+      const settled = emittedEvents.find((event) => event.type === 'run_settled');
+      expect(settled?.response?.warnings).toEqual([
+        'Context was trimmed to fit the model window (trimmed attachment excerpts).',
+      ]);
+    } finally {
+      dispose();
+    }
+  });
 });
