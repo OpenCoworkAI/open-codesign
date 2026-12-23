@@ -4,7 +4,12 @@ import { fileURLToPath } from 'node:url';
 import type { LoadedSkill, ModelRef, StoredDesignSystem } from '@open-codesign/shared';
 import { CodesignError, STORED_DESIGN_SYSTEM_SCHEMA_VERSION } from '@open-codesign/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { composeSystemPrompt, PROMPT_SECTION_FILES, PROMPT_SECTIONS } from './prompts/index.js';
+import {
+  composeSystemPrompt,
+  formatTurnPreferencesContext,
+  PROMPT_SECTION_FILES,
+  PROMPT_SECTIONS,
+} from './prompts/index.js';
 
 const completeMock = vi.fn();
 const loadBuiltinSkillsMock = vi.fn(async (): Promise<LoadedSkill[]> => []);
@@ -244,11 +249,11 @@ describe('composeSystemPrompt()', () => {
     expect(prompt).toContain('No external API fetches from artifacts');
   });
 
-  it('create mode includes the EDITMODE protocol section', () => {
+  it('create mode routes EDITMODE details through skill("editmode-protocol")', () => {
     const prompt = composeSystemPrompt({ mode: 'create' });
     expect(prompt).toContain('EDITMODE protocol');
+    expect(prompt).toContain('skill("editmode-protocol")');
     expect(prompt).toContain('/*EDITMODE-BEGIN*/');
-    expect(prompt).toContain('/*EDITMODE-END*/');
     expect(prompt).toContain('TWEAK_DEFAULTS');
   });
 
@@ -259,35 +264,29 @@ describe('composeSystemPrompt()', () => {
     );
     expect(prompt).toContain('Act on reversible style, layout, and ordinary details');
     expect(prompt).toContain('Honor explicit ask-first/interview requests');
-    expect(prompt).toContain('When controls are requested or useful');
-    expect(prompt).toContain('Do not delay the first working slice');
+    expect(prompt).toContain('When tweak controls are requested or useful');
+    expect(prompt).toContain('do not delay the first working slice');
     expect(prompt).toContain('Empty `{}` is valid');
     expect(prompt).toContain('controls are unnecessary or declined');
   });
 
-  it('keeps inferred disabled preferences soft', () => {
-    const prompt = composeSystemPrompt({
-      mode: 'create',
-      featureProfile: {
-        tweaks: 'disabled',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
+  it('keeps inferred disabled preferences soft in turn preferences context', () => {
+    const section = formatTurnPreferencesContext({
+      tweaks: 'disabled',
+      bitmapAssets: 'auto',
+      reusableSystem: 'auto',
     });
-    expect(prompt).toContain('this is a soft preference, not a prohibition');
-    expect(prompt).not.toContain('Do not create controls or call `tweaks()`');
+    expect(section).toContain('this is a soft preference, not a prohibition');
+    expect(section).not.toContain('Do not create controls or call `tweaks()`');
   });
 
-  it('routes create prompt guidance when tweaks are explicitly enabled', () => {
-    const prompt = composeSystemPrompt({
-      mode: 'create',
-      featureProfile: {
-        tweaks: 'enabled',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
+  it('routes turn preferences guidance when tweaks are explicitly enabled', () => {
+    const section = formatTurnPreferencesContext({
+      tweaks: 'enabled',
+      bitmapAssets: 'auto',
+      reusableSystem: 'auto',
     });
-    expect(prompt).toContain('Expose useful source-backed EDITMODE decisions');
+    expect(section).toContain('Expose useful source-backed EDITMODE decisions');
   });
 
   it('create mode defines concrete DESIGN.md promotion triggers', () => {

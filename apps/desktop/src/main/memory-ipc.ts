@@ -264,6 +264,39 @@ export function triggerWorkspaceMemoryUpdate(
   });
 }
 
+export function extractUserMessagesForMemory(
+  messages: ReadonlyArray<{ role: string; content?: unknown; codesignMessageId?: unknown }>,
+  currentPrompt?: string,
+): string[] {
+  const out: string[] = [];
+  const rawPrompt = currentPrompt?.trim() ?? '';
+  if (rawPrompt.length > 0) out.push(rawPrompt);
+  for (const msg of messages) {
+    if (msg.role !== 'user') continue;
+    const messageId = msg.codesignMessageId;
+    if (typeof messageId !== 'string' || messageId.length === 0) continue;
+    const content = msg.content;
+    if (typeof content === 'string') {
+      const trimmed = content.trim();
+      if (trimmed.length > 0) out.push(trimmed);
+      continue;
+    }
+    if (!Array.isArray(content)) continue;
+    const text = content
+      .map((part) => {
+        if (typeof part !== 'object' || part === null) return '';
+        const record = part as Record<string, unknown>;
+        return record['type'] === 'text' && typeof record['text'] === 'string'
+          ? record['text']
+          : '';
+      })
+      .join('\n')
+      .trim();
+    if (text.length > 0) out.push(text);
+  }
+  return out;
+}
+
 function isUsefulUserMemoryCandidate(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length < 12) return false;

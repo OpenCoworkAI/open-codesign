@@ -382,40 +382,21 @@ function formatBriefContext(brief: DesignSessionBriefV1): string {
   );
 }
 
-function formatWorkspaceContext(input: BuildDesignContextPackInput): string {
-  const state = input.workspaceState ?? {};
+function formatWorkspaceContext(input: BuildDesignContextPackInput): string | null {
+  const resource = input.resourceState;
+  if (!resource) return null;
   const lines = [
     '# Design Context Pack',
     '',
-    'Workspace status:',
-    `- activeSource: ${state.sourcePath ?? 'unknown'}`,
-    `- hasSource: ${state.hasSource === true ? 'yes' : 'no'}`,
-    `- hasDesignMd: ${state.hasDesignMd === true ? 'yes' : 'no'}`,
-    `- hasAgentsMd: ${state.hasAgentsMd === true ? 'yes' : 'no'}`,
-    `- hasSettingsJson: ${state.hasSettingsJson === true ? 'yes' : 'no'}`,
+    'Resource state:',
+    `- loadedSkills: ${resource.loadedSkills.join(', ') || 'none'}`,
+    `- loadedBrandRefs: ${resource.loadedBrandRefs.join(', ') || 'none'}`,
+    `- scaffoldedFiles: ${resource.scaffoldedFiles.length}`,
+    `- lastDone: ${resource.lastDone ? `${resource.lastDone.status} ${resource.lastDone.path}` : 'none'}`,
   ];
-  const resource = input.resourceState;
-  if (resource) {
-    lines.push('', 'Resource state:');
-    lines.push(`- loadedSkills: ${resource.loadedSkills.join(', ') || 'none'}`);
-    lines.push(`- loadedBrandRefs: ${resource.loadedBrandRefs.join(', ') || 'none'}`);
-    lines.push(`- scaffoldedFiles: ${resource.scaffoldedFiles.length}`);
-    lines.push(
-      `- lastDone: ${resource.lastDone ? `${resource.lastDone.status} ${resource.lastDone.path}` : 'none'}`,
-    );
-  }
-  if (input.runPreferences) {
-    lines.push('', 'Run preferences:');
-    lines.push(`- tweaks: ${input.runPreferences.tweaks}`);
-    lines.push(`- bitmapAssets: ${input.runPreferences.bitmapAssets}`);
-    lines.push(`- reusableSystem: ${input.runPreferences.reusableSystem}`);
-    if (input.runPreferences.visualDirection) {
-      lines.push(`- visualDirection: ${input.runPreferences.visualDirection}`);
-    }
-  }
   return formatUntrustedContext(
     'design_context_pack',
-    'The following is host-computed turn state for this design session.',
+    'The following is host-computed resource state for this design session.',
     lines.join('\n'),
   );
 }
@@ -441,7 +422,8 @@ export function buildDesignContextPack(input: BuildDesignContextPackInput): Desi
     .map((entry) => entry.message);
   const contextSections: string[] = [];
   if (input.brief) contextSections.push(formatBriefContext(input.brief));
-  contextSections.push(formatWorkspaceContext(input));
+  const workspaceContext = formatWorkspaceContext(input);
+  if (workspaceContext !== null) contextSections.push(workspaceContext);
   const briefChars = input.brief ? JSON.stringify(input.brief).length : 0;
   const sessionContextChars = contextSections.reduce((sum, section) => sum + section.length, 0);
   return {
