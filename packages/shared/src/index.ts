@@ -653,6 +653,7 @@ export interface RecordRendererErrorResult {
 export * from './design-system-library';
 export type {
   EditmodeBlock,
+  EditmodeSpanInspection,
   EditmodeTokens,
   EditmodeTokenValue,
   TokenSchemaEntry,
@@ -660,6 +661,7 @@ export type {
 } from './editmode';
 export {
   ensureEditmodeMarkers,
+  inspectEditmodeSpan,
   normalizeLegacyEditmodeBlock,
   parseEditmodeBlock,
   parseTweakSchema,
