@@ -701,6 +701,7 @@ export {
   replaceTweakSchema,
 } from './editmode';
 export {
+  formatCompactUsageTokens,
   formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,

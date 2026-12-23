@@ -105,16 +105,59 @@ export function formatUsageCacheHitRate(rate: number): string {
   return `${Math.round(clamped * 100)}%`;
 }
 
+const USAGE_TOKEN_FORMATTER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+
+const COMPACT_USAGE_TOKEN_UNITS: ReadonlyArray<{
+  threshold: number;
+  suffix: string;
+  twoDecimalsBelowTen: boolean;
+}> = [
+  { threshold: 1_000, suffix: 'K', twoDecimalsBelowTen: false },
+  { threshold: 1_000_000, suffix: 'M', twoDecimalsBelowTen: true },
+  { threshold: 1_000_000_000, suffix: 'B', twoDecimalsBelowTen: true },
+  { threshold: 1_000_000_000_000, suffix: 'T', twoDecimalsBelowTen: true },
+];
+
+function trimTrailingZeros(text: string): string {
+  return text.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+}
+
 export function formatUsageTokens(value: number): string {
-  return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value);
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  return USAGE_TOKEN_FORMATTER.format(value);
+}
+
+/**
+ * Compact human-readable token formatter (`K` / `M` / `B` / `T`) for tight
+ * inline UI slots such as the sidebar footer and per-turn usage line. Keeps
+ * exact counts intact below 1,000 and cleanly promotes boundary round-ups
+ * (e.g. 999,500 -> 1M).
+ */
+export function formatCompactUsageTokens(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  const rounded = Math.round(value);
+  if (rounded < 1_000) return String(rounded);
+
+  for (let i = COMPACT_USAGE_TOKEN_UNITS.length - 1; i >= 0; i -= 1) {
+    const unit = COMPACT_USAGE_TOKEN_UNITS[i];
+    if (!unit || rounded < unit.threshold) continue;
+    const scaled = rounded / unit.threshold;
+    const digits = scaled < 10 && unit.twoDecimalsBelowTen ? 2 : scaled < 100 ? 1 : 0;
+    const factor = 10 ** digits;
+    const roundedScaled =
+      digits === 0 ? Math.round(scaled) : Math.round((rounded * factor) / unit.threshold) / factor;
+    if (roundedScaled >= 1_000) {
+      const next = COMPACT_USAGE_TOKEN_UNITS[i + 1];
+      if (next) return `1${next.suffix}`;
+      return `${USAGE_TOKEN_FORMATTER.format(roundedScaled)}${unit.suffix}`;
+    }
+    return `${trimTrailingZeros(roundedScaled.toFixed(digits))}${unit.suffix}`;
+  }
+  return String(rounded);
 }
 
 export function formatUsageCost(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '$0';
   const digits = value >= 1 ? 2 : value >= 0.01 ? 4 : 6;
-  const text = value
-    .toFixed(digits)
-    .replace(/(\.\d*?)0+$/, '$1')
-    .replace(/\.$/, '');
-  return `$${text}`;
+  return `$${trimTrailingZeros(value.toFixed(digits))}`;
 }

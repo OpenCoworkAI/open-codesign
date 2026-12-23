@@ -4,7 +4,7 @@ import { initI18n } from '@open-codesign/i18n';
 import type { ChatMessageRow } from '@open-codesign/shared';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatMessageList } from './ChatMessageList';
 
 function row(
@@ -28,11 +28,8 @@ describe('ChatMessageList per-turn and live usage display', () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     await initI18n('en');
-  });
-
-  beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     container = document.createElement('div');
     document.body.append(container);
@@ -84,7 +81,11 @@ describe('ChatMessageList per-turn and live usage display', () => {
     const settledLines = [...container.querySelectorAll('[data-testid="turn-usage"]')].map(
       (el) => el.textContent,
     );
-    expect(settledLines).toEqual(['12,400 tokens · $0.04', '1,500 tokens']);
+    expect(settledLines).toEqual(['12.4K tokens · $0.04', '1.5K tokens']);
+    const tooltips = [...container.querySelectorAll('[data-testid="turn-usage-exact"]')].map(
+      (el) => el.textContent,
+    );
+    expect(tooltips).toEqual(['12,400 tokens · $0.04', '1,500 tokens']);
     expect(container.querySelector('[data-testid="live-turn-usage"]')).toBeNull();
   });
 
@@ -123,7 +124,10 @@ describe('ChatMessageList per-turn and live usage display', () => {
     const liveLines = [...container.querySelectorAll('[data-testid="live-turn-usage"]')].map(
       (el) => el.textContent,
     );
-    expect(liveLines).toEqual(['2,250 tokens · $0.012']);
+    expect(liveLines).toEqual(['2.3K tokens · $0.012']);
+    expect(container.querySelector('[data-testid="live-turn-usage-exact"]')?.textContent).toBe(
+      '2,250 tokens · $0.012',
+    );
   });
 
   it('includes cache read/write tokens in totals and shows cache hit rate when cache hits occur', async () => {
@@ -160,9 +164,50 @@ describe('ChatMessageList per-turn and live usage display', () => {
     const settledLines = [...container.querySelectorAll('[data-testid="turn-usage"]')].map(
       (el) => el.textContent,
     );
-    expect(settledLines).toEqual([
-      '12,400 tokens · 78% cached · $0.04',
-      '1,100 tokens · 80% cached',
-    ]);
+    expect(settledLines).toEqual(['12.4K tokens · 78% cached · $0.04', '1.1K tokens · 80% cached']);
+    const tooltips = [...container.querySelectorAll('[data-testid="turn-usage-exact"]')].map(
+      (el) => el.textContent,
+    );
+    expect(tooltips).toEqual(['12,400 tokens · 78% cached · $0.04', '1,100 tokens · 80% cached']);
+  });
+
+  it('omits the exact-count tooltip below 1,000 tokens and renders compact M counts in zh-CN', async () => {
+    const messages: ChatMessageRow[] = [
+      row(1, 'user', { text: 'Quick tweak' }),
+      row(2, 'assistant_text', {
+        runId: 'run-small',
+        text: 'Adjusted padding.',
+        usage: { inputTokens: 600, outputTokens: 250, costUsd: 0 },
+      }),
+      row(3, 'user', { text: 'Big pass' }),
+      row(4, 'assistant_text', {
+        runId: 'run-large',
+        text: 'Rebuilt system.',
+        usage: { inputTokens: 1_005_000, outputTokens: 0, costUsd: 0.42 },
+      }),
+    ];
+
+    await initI18n('zh-CN');
+    await act(async () => {
+      root.render(<ChatMessageList messages={messages} loading={false} />);
+    });
+
+    const settledLines = [...container.querySelectorAll('[data-testid="turn-usage"]')].map(
+      (el) => el.textContent,
+    );
+    expect(settledLines).toEqual(['850 tokens', '1.01M tokens · $0.42']);
+    const tooltips = [...container.querySelectorAll('[data-testid="turn-usage-exact"]')];
+    expect(tooltips).toHaveLength(1);
+    expect(tooltips[0]?.className).toContain('select-none');
+    expect(tooltips[0]?.textContent).toBe('1,005,000 tokens · $0.42');
+
+    // Non-compacted turn line has no keyboard focus wrapper; compacted turn line is accessible.
+    const smallSpan = container.querySelectorAll('[data-testid="turn-usage"]')[0];
+    expect(smallSpan?.closest('[tabindex="0"]')).toBeNull();
+    const largeTrigger = container
+      .querySelectorAll('[data-testid="turn-usage"]')[1]
+      ?.closest('[tabindex="0"]');
+    expect(largeTrigger).not.toBeNull();
+    expect(largeTrigger?.getAttribute('aria-describedby')).toBe(tooltips[0]?.getAttribute('id'));
   });
 });
