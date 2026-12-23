@@ -7,6 +7,7 @@ import {
   stripInferenceEndpointSuffix,
 } from '@open-codesign/shared';
 import { looksLikeClaudeOAuthToken, withClaudeCodeIdentity } from './claude-code-compat';
+import { withOpenRouterAttribution } from './openrouter-attribution';
 
 export type ValidateResult =
   | { ok: true; modelCount: number }
@@ -49,7 +50,8 @@ function endpoint(provider: SupportedOnboardingProvider, baseUrl?: string): Prov
       const root = baseUrl ? normalizeValidateBaseUrl(baseUrl) : 'https://api.openai.com';
       return {
         url: `${root}/v1/models`,
-        headers: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
+        headers: (apiKey) =>
+          withOpenRouterAttribution('openai', root, { authorization: `Bearer ${apiKey}` }),
       };
     }
     case 'atlascloud': {
@@ -80,7 +82,8 @@ function endpoint(provider: SupportedOnboardingProvider, baseUrl?: string): Prov
       const root = baseUrl ? normalizeValidateBaseUrl(baseUrl) : 'https://openrouter.ai/api';
       return {
         url: `${root}/v1/models`,
-        headers: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
+        headers: (apiKey) =>
+          withOpenRouterAttribution('openrouter', root, { authorization: `Bearer ${apiKey}` }),
       };
     }
     case 'ollama': {

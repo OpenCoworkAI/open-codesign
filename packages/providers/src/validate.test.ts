@@ -77,6 +77,27 @@ describe('pingProvider', () => {
     if (!result.ok) expect(result.code).toBe('429');
   });
 
+  it('attaches OpenRouter attribution headers during pingProvider validation only for OpenRouter', async () => {
+    mockFetch(async (url, init) => {
+      expect(url).toBe('https://openrouter.ai/api/v1/models');
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      expect(headers['HTTP-Referer']).toBe('https://github.com/OpenCoworkAI/open-codesign');
+      expect(headers['X-Title']).toBe('Open CoDesign');
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    });
+    const orRes = await pingProvider('openrouter', 'sk-or-test');
+    expect(orRes).toEqual({ ok: true, modelCount: 0 });
+
+    mockFetch(async (_url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      expect(headers['HTTP-Referer']).toBeUndefined();
+      expect(headers['X-Title']).toBeUndefined();
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    });
+    const oaRes = await pingProvider('openai', 'sk-test');
+    expect(oaRes).toEqual({ ok: true, modelCount: 0 });
+  });
+
   it('returns network code when fetch throws', async () => {
     mockFetch(async () => {
       throw new Error('ECONNREFUSED');

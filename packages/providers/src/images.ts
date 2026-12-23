@@ -1,4 +1,5 @@
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
+import { withOpenRouterAttribution } from './openrouter-attribution';
 
 export type ImageGenerationProvider = 'openai' | 'openrouter' | 'chatgpt-codex';
 export type ImageOutputFormat = 'png' | 'jpeg' | 'webp';
@@ -393,6 +394,11 @@ async function postJson<T>(
   options: GenerateImageOptions,
 ): Promise<T> {
   let res: Response;
+  const mergedExtraHeaders = withOpenRouterAttribution(
+    options.provider,
+    options.baseUrl ?? defaultImageBaseUrl(options.provider),
+    options.httpHeaders,
+  );
   try {
     res = await fetch(url, {
       method: 'POST',
@@ -401,7 +407,7 @@ async function postJson<T>(
         authorization: `Bearer ${options.apiKey}`,
         'content-type': 'application/json',
         accept: 'application/json',
-        ...(options.httpHeaders ?? {}),
+        ...mergedExtraHeaders,
       },
       body: JSON.stringify(body),
     });
