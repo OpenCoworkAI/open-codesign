@@ -53,7 +53,7 @@ export type WireApi = z.infer<typeof WireApiSchema>;
  */
 export const CHATGPT_CODEX_PROVIDER_ID = 'chatgpt-codex';
 
-// ── Secrets & StoredDesignSystem ─────────────────────────────────────────────
+// ── Secrets & Base URLs ─────────────────────────────────────────────────────
 
 export const SecretRef = z
   .object({
@@ -76,31 +76,6 @@ export const BaseUrlRef = z
   })
   .strict();
 export type BaseUrlRef = z.infer<typeof BaseUrlRef>;
-
-export const STORED_DESIGN_SYSTEM_SCHEMA_VERSION = 1 as const;
-
-const StoredDesignSystemShape = z
-  .object({
-    schemaVersion: z.literal(STORED_DESIGN_SYSTEM_SCHEMA_VERSION),
-    rootPath: z.string().min(1),
-    summary: z.string().min(1),
-    extractedAt: z.string().min(1),
-    sourceFiles: z.array(z.string().min(1)).max(24).default([]),
-    colors: z.array(z.string().min(1)).max(24).default([]),
-    fonts: z.array(z.string().min(1)).max(16).default([]),
-    spacing: z.array(z.string().min(1)).max(16).default([]),
-    radius: z.array(z.string().min(1)).max(16).default([]),
-    shadows: z.array(z.string().min(1)).max(16).default([]),
-  })
-  .strict();
-
-export const StoredDesignSystem = z.preprocess((raw) => {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
-  const record = raw as Record<string, unknown>;
-  if ('schemaVersion' in record) return record;
-  return { schemaVersion: STORED_DESIGN_SYSTEM_SCHEMA_VERSION, ...record };
-}, StoredDesignSystemShape);
-export type StoredDesignSystem = z.infer<typeof StoredDesignSystem>;
 
 // ── ProviderEntry (v3) ───────────────────────────────────────────────────────
 
@@ -430,7 +405,7 @@ export const BUILTIN_PROVIDERS: Readonly<Record<SupportedOnboardingProvider, Pro
  * consumers keep working without rewrites. These derived fields are NOT
  * persisted. Writers must use v3 fields only.
  */
-export const ConfigV3Schema = z
+const ConfigV3ObjectSchema = z
   .object({
     version: z.literal(3),
     // `activeProvider` / `activeModel` are ALLOWED to be empty: that's the
@@ -444,7 +419,6 @@ export const ConfigV3Schema = z
     activeModel: z.string(),
     secrets: z.record(z.string(), SecretRef).default({}),
     providers: z.record(z.string(), ProviderEntrySchema).default({}),
-    designSystem: StoredDesignSystem.optional(),
     imageGeneration: ImageGenerationSettingsSchema.optional(),
     webSearch: z
       .object({
@@ -493,6 +467,13 @@ export const ConfigV3Schema = z
       });
     }
   });
+
+export const ConfigV3Schema = z.preprocess((raw) => {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+  if (!Object.prototype.hasOwnProperty.call(raw, 'designSystem')) return raw;
+  const { designSystem: _legacyDesignSystem, ...rest } = raw as Record<string, unknown>;
+  return rest;
+}, ConfigV3ObjectSchema);
 export type ConfigV3 = z.infer<typeof ConfigV3Schema>;
 
 /**
@@ -517,7 +498,6 @@ const LegacyConfigSchema = z.object({
   modelFast: z.string().optional(),
   secrets: z.partialRecord(ProviderIdEnum, SecretRef).default({}),
   baseUrls: z.partialRecord(ProviderIdEnum, BaseUrlRef).default({}),
-  designSystem: StoredDesignSystem.optional(),
 });
 type LegacyConfig = z.infer<typeof LegacyConfigSchema>;
 
@@ -552,7 +532,6 @@ export function migrateLegacyToV3(legacy: LegacyConfig): ConfigV3 {
     secrets,
     providers,
   };
-  if (legacy.designSystem !== undefined) out.designSystem = legacy.designSystem;
   return out;
 }
 
@@ -605,7 +584,6 @@ export function toPersistedV3(cfg: Config | ConfigV3): ConfigV3 {
     secrets: cfg.secrets,
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
     providers: cfg.providers,
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
     ...(cfg.imageGeneration !== undefined ? { imageGeneration: cfg.imageGeneration } : {}),
   };
 }
@@ -617,7 +595,6 @@ export interface OnboardingState {
   provider: string | null;
   modelPrimary: string | null;
   baseUrl: string | null;
-  designSystem: StoredDesignSystem | null;
 }
 
 export interface ProviderShortlist {

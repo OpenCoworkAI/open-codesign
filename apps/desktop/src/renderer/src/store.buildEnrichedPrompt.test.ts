@@ -274,7 +274,6 @@ describe('buildEnrichedPrompt', () => {
         provider: 'anthropic',
         modelPrimary: 'claude-sonnet-4-6',
         baseUrl: null,
-        designSystem: null,
       },
       designs: [designRecord],
       comments: [],

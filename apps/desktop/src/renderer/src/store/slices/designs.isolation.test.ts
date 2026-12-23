@@ -279,7 +279,6 @@ describe('designs slice isolation & warm-cache tab inference', () => {
         provider: 'anthropic',
         modelPrimary: 'claude-sonnet-4-6',
         baseUrl: null,
-        designSystem: null,
       },
       configLoaded: true,
     });

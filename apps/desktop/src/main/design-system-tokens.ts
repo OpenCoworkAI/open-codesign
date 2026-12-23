@@ -2,7 +2,19 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { extractFromCssVars, extractFromTailwindConfig, importDtcgJson } from '@open-codesign/core';
 import type { DesignToken } from '@open-codesign/shared';
-import { IGNORED_DIRS } from './design-system';
+
+export const IGNORED_DIRS = new Set([
+  '.git',
+  '.idea',
+  '.next',
+  '.turbo',
+  '.vscode',
+  'build',
+  'coverage',
+  'dist',
+  'node_modules',
+  'out',
+]);
 
 export interface TokenScanLimits {
   /** Directories below the picked folder that are entered. */

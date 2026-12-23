@@ -76,7 +76,6 @@ export async function runResetOnboarding(): Promise<void> {
     secrets: {},
     providers: cfg.providers,
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);

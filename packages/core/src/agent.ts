@@ -856,10 +856,7 @@ function buildWorkspaceBrief(
   const currentDesignName = input.currentDesignName?.trim();
   const needsTitle = isAutoDesignName(currentDesignName);
   const hasReferenceUrl = input.referenceUrl !== null && input.referenceUrl !== undefined;
-  const hasReferenceMaterials =
-    attachmentCount > 0 ||
-    hasReferenceUrl ||
-    (input.designSystem !== null && input.designSystem !== undefined);
+  const hasReferenceMaterials = attachmentCount > 0 || hasReferenceUrl;
   const lines = [
     'Workspace context:',
     currentDesignName
@@ -873,7 +870,7 @@ function buildWorkspaceBrief(
     `- DESIGN.md: ${hasDesignMd ? 'present; treat it as the design baton for this workspace.' : 'absent.'}`,
     `- AGENTS.md: ${hasAgentsMd ? 'present' : 'absent'}`,
     `- .codesign/settings.json: ${hasSettingsJson ? 'present' : 'absent'}`,
-    `- Reference materials: attached file(s): ${attachmentCount}; image file(s): ${imageCount}; reference URL: ${hasReferenceUrl ? 'yes' : 'no'}; linked design-system scan: ${input.designSystem ? 'yes' : 'no'}.`,
+    `- Reference materials: attached file(s): ${attachmentCount}; image file(s): ${imageCount}; reference URL: ${hasReferenceUrl ? 'yes' : 'no'}.`,
   ];
   const referenceImages = (fs.listReferenceImages?.() ?? []).slice(0, 6);
   if (referenceImages.length > 0) {
@@ -1091,9 +1088,7 @@ async function generateViaAgentInternal(
     workspaceState: { hasSource: protocolSourceFiles.length > 0 },
     attachmentCount: input.attachments?.length ?? 0,
     hasReferenceUrl: input.referenceUrl !== null && input.referenceUrl !== undefined,
-    hasDesignSystem:
-      (input.designSystem !== null && input.designSystem !== undefined) ||
-      Boolean(input.projectContext?.designMd?.trim()),
+    hasDesignSystem: Boolean(input.projectContext?.designMd?.trim()),
   });
   const runProtocolState: RunProtocolState = {
     requiresTodosBeforeMutation: runProtocol.requiresTodosBeforeMutation,
@@ -1367,7 +1362,6 @@ async function generateViaAgentInternal(
       ? { workspaceChangesContext: input.workspaceChangesContext }
       : {}),
     ...(input.memoryContext !== undefined ? { memoryContext: input.memoryContext } : {}),
-    ...(input.designSystem !== undefined ? { designSystem: input.designSystem } : {}),
     ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
     ...(input.referenceUrl !== undefined ? { referenceUrl: input.referenceUrl } : {}),
     ...(input.resolveVirtualRefPath !== undefined

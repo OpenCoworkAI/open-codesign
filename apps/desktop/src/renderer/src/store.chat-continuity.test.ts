@@ -65,7 +65,6 @@ beforeEach(() => {
       provider: 'custom-local',
       modelPrimary: 'frozen-model',
       baseUrl: null,
-      designSystem: null,
     },
     renameDesign: vi.fn(async () => {}),
     tryAutoPolish: vi.fn(),

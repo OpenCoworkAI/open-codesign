@@ -91,9 +91,6 @@ export async function runSetProviderAndModels(
     secrets: nextSecrets,
     providers: nextProviders,
     ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
-    ...(cachedConfig?.designSystem !== undefined
-      ? { designSystem: cachedConfig.designSystem }
-      : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -143,7 +140,6 @@ export async function runDeleteProvider(raw: unknown): Promise<ProviderRow[]> {
       secrets: nextSecrets,
       providers: nextProviders,
       ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-      ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
     });
     await writeConfig(emptyNext);
     setCachedConfig(emptyNext);
@@ -157,7 +153,6 @@ export async function runDeleteProvider(raw: unknown): Promise<ProviderRow[]> {
     secrets: nextSecrets,
     providers: nextProviders,
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -199,7 +194,6 @@ export async function runSetActiveProvider(raw: unknown): Promise<OnboardingStat
     secrets: cfg.secrets,
     providers: cfg.providers,
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -252,9 +246,6 @@ export async function runAddCustomProvider(
     secrets: nextSecrets,
     providers: nextProviders,
     ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
-    ...(cachedConfig?.designSystem !== undefined
-      ? { designSystem: cachedConfig.designSystem }
-      : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -362,7 +353,6 @@ export async function runUpdateProvider(input: UpdateProviderInput): Promise<Onb
     secrets: nextSecrets,
     providers: { ...cfg.providers, [input.id]: updated },
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);

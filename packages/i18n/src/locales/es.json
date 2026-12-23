@@ -525,14 +525,10 @@
   "sidebar": {
     "localContext": "Contexto local",
     "attachLocalFiles": "Adjuntar archivos locales",
-    "linkDesignSystemRepo": "Vincular repo de sistema de diseño",
-    "refreshDesignSystemRepo": "Refrescar repo de sistema de diseño",
     "referenceUrl": "URL de referencia",
     "attachedFiles": "Archivos adjuntos",
     "removeFile": "Quitar {{name}}",
-    "activeDesignSystem": "Sistema de diseño activo",
     "clear": "Limpiar",
-    "designSystemHint": "Vincula un repositorio para extraer colores, tipografía, espaciado y otras pautas de estilo para futuras generaciones.",
     "startHint": "Comienza con un resumen, luego agrega archivos, una URL o un repositorio local para fundamentar el resultado.",
     "empty": {
       "title": "¿Qué deberíamos diseñar?",
@@ -1105,10 +1101,6 @@
     }
   },
   "notifications": {
-    "designSystemLinked": "Sistema de diseño vinculado",
-    "designSystemScanFailed": "Fallo al escanear el sistema de diseño",
-    "designSystemCleared": "Sistema de diseño limpiado",
-    "clearDesignSystemFailed": "No se pudo limpiar el sistema de diseño",
     "generationFailed": "Fallo en la generación",
     "systemDesignReady": "Diseño listo",
     "systemGenerationFailed": "Fallo en la generación",
@@ -1255,7 +1247,6 @@
     "exporterNotReady": "El exportador aún está cargando. Intenta de nuevo en un momento.",
     "rendererDisconnected": "El renderizador no está conectado al proceso principal.",
     "onboardingIncomplete": "La bienvenida no está completa.",
-    "designSystemRequiresOnboarding": "Completa la bienvenida antes de vincular un sistema de diseño.",
     "providerMissingKey": "El proveedor activo \"{{provider}}\" no tiene clave API. Abre Configuración para agregar una.",
     "modelListFailed": "No se pudo cargar la lista de modelos.",
     "unknown": "Error desconocido",

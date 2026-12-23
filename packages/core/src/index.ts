@@ -12,7 +12,6 @@ import type {
   ReasoningLevel,
   ResourceStateV1,
   SelectedElement,
-  StoredDesignSystem,
   ThinkingLevelMap,
   WireApi,
 } from '@open-codesign/shared';
@@ -302,7 +301,6 @@ export interface GenerateInput {
    * catalog via `resolveContextWindow`.
    */
   contextWindow?: number | undefined;
-  designSystem?: StoredDesignSystem | null | undefined;
   attachments?: AttachmentContext[] | undefined;
   referenceUrl?: ReferenceUrlContext | null | undefined;
   /** Pre-formatted memory context sections loaded by the host before generation. */
@@ -399,7 +397,6 @@ export interface ApplyCommentInput {
   reasoningLevel?: ReasoningLevel | undefined;
   /** @see GenerateInput.thinkingLevelMap */
   thinkingLevelMap?: ThinkingLevelMap | undefined;
-  designSystem?: StoredDesignSystem | null | undefined;
   attachments?: AttachmentContext[] | undefined;
   referenceUrl?: ReferenceUrlContext | null | undefined;
   signal?: AbortSignal | undefined;
@@ -626,7 +623,6 @@ export async function applyComment(
     ...(input.allowKeyless !== undefined ? { allowKeyless: input.allowKeyless } : {}),
     ...(input.reasoningLevel !== undefined ? { reasoningLevel: input.reasoningLevel } : {}),
     ...(input.thinkingLevelMap !== undefined ? { thinkingLevelMap: input.thinkingLevelMap } : {}),
-    ...(input.designSystem !== undefined ? { designSystem: input.designSystem } : {}),
     ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
     ...(input.referenceUrl !== undefined ? { referenceUrl: input.referenceUrl } : {}),
     ...(input.templatesRoot !== undefined ? { templatesRoot: input.templatesRoot } : {}),

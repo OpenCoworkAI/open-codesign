@@ -22,7 +22,6 @@ const READY_CONFIG: OnboardingState = {
   provider: 'anthropic',
   modelPrimary: 'claude-sonnet-4-6',
   baseUrl: null,
-  designSystem: null,
 };
 
 const initialState = useCodesignStore.getState();
@@ -1290,7 +1289,6 @@ describe('useCodesignStore active provider routing', () => {
       provider: 'openai',
       modelPrimary: 'gpt-4o',
       baseUrl: null,
-      designSystem: null,
     };
 
     // Simulate setActiveProvider result updating the store config.
@@ -1305,43 +1303,6 @@ describe('useCodesignStore active provider routing', () => {
     const payload = call[0];
     expect(payload.model.provider).toBe('openai');
     expect(payload.model.modelId).toBe('gpt-4o');
-  });
-});
-
-describe('useCodesignStore design system picker', () => {
-  beforeAll(async () => {
-    await initI18n('en');
-  });
-
-  it('blocks design system linking before onboarding without invoking IPC', async () => {
-    const pickDesignSystemDirectory = vi.fn(async () => READY_CONFIG);
-    vi.stubGlobal('window', {
-      codesign: {
-        pickDesignSystemDirectory,
-      },
-      setTimeout,
-    });
-    useCodesignStore.setState({
-      config: {
-        hasKey: false,
-        provider: null,
-        modelPrimary: null,
-        baseUrl: null,
-        designSystem: null,
-      },
-    });
-
-    await useCodesignStore.getState().pickDesignSystemDirectory();
-
-    expect(pickDesignSystemDirectory).not.toHaveBeenCalled();
-    const state = useCodesignStore.getState();
-    expect(state.toasts[0]).toMatchObject({
-      variant: 'error',
-      title: 'Onboarding is not complete.',
-      description: 'Complete onboarding before linking a design system.',
-    });
-    expect(state.reportableErrors[0]?.code).toBe('DESIGN_SYSTEM_LINK_BLOCKED_ONBOARDING');
-    expect(state.reportableErrors[0]?.scope).toBe('onboarding');
   });
 });
 

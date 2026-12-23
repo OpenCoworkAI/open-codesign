@@ -4,12 +4,11 @@ import {
   formatUsageCost,
   formatUsageTokens,
   type LocalInputFile,
-  type OnboardingState,
   totalUsageTokens,
   type UsageTotals,
   usageCacheHitRate,
 } from '@open-codesign/shared';
-import { FolderOpen, Link2, Paperclip, X } from 'lucide-react';
+import { Link2, Paperclip, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef } from 'react';
 import { useCodesignStore } from '../store';
 import { AskModal } from './AskModal';
@@ -28,14 +27,13 @@ export interface SidebarProps {
 interface ComposerContextItem {
   key: string;
   label: string;
-  icon: 'file' | 'url' | 'designSystem';
+  icon: 'file' | 'url';
   actionLabel?: string;
 }
 
 export function buildComposerContextItems(input: {
   inputFiles: LocalInputFile[];
   referenceUrl: string;
-  config: OnboardingState | null;
 }): ComposerContextItem[] {
   const items: ComposerContextItem[] = input.inputFiles.map((file) => ({
     key: `file:${file.path}`,
@@ -51,16 +49,6 @@ export function buildComposerContextItems(input: {
       label: referenceUrl,
       icon: 'url',
       actionLabel: referenceUrl,
-    });
-  }
-
-  const designSystem = input.config?.designSystem ?? null;
-  if (designSystem) {
-    items.push({
-      key: 'design-system',
-      label: designSystem.summary,
-      icon: 'designSystem',
-      actionLabel: designSystem.rootPath,
     });
   }
 
@@ -91,8 +79,7 @@ export function formatDesignUsageBreakdown(
 
 function ContextIcon({ icon }: { icon: ComposerContextItem['icon'] }) {
   if (icon === 'file') return <Paperclip className="w-3.5 h-3.5" aria-hidden />;
-  if (icon === 'url') return <Link2 className="w-3.5 h-3.5" aria-hidden />;
-  return <FolderOpen className="w-3.5 h-3.5" aria-hidden />;
+  return <Link2 className="w-3.5 h-3.5" aria-hidden />;
 }
 
 /**
@@ -120,8 +107,6 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
   const pickInputFiles = useCodesignStore((s) => s.pickInputFiles);
   const importFilesToWorkspace = useCodesignStore((s) => s.importFilesToWorkspace);
   const removeInputFile = useCodesignStore((s) => s.removeInputFile);
-  const pickDesignSystemDirectory = useCodesignStore((s) => s.pickDesignSystemDirectory);
-  const clearDesignSystem = useCodesignStore((s) => s.clearDesignSystem);
   const activeGenerationId = useCodesignStore((s) => s.activeGenerationId);
   const generationByDesign = useCodesignStore((s) => s.generationByDesign);
   const pushToast = useCodesignStore((s) => s.pushToast);
@@ -174,9 +159,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
     [isGenerating, sendPrompt],
   );
 
-  const designSystem = config?.designSystem ?? null;
   const _currentDesign = designs.find((d) => d.id === currentDesignId) ?? null;
-  const contextItems = buildComposerContextItems({ inputFiles, referenceUrl, config });
+  const contextItems = buildComposerContextItems({ inputFiles, referenceUrl });
 
   useEffect(() => {
     if (currentDesignId && !chatLoaded) {
@@ -298,25 +282,6 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
                     <span className="min-w-0 truncate">{referenceUrl.trim()}</span>
                   </span>
                 ) : null}
-                {designSystem ? (
-                  <span
-                    className="inline-flex min-w-0 max-w-full items-center gap-[6px] rounded-full border border-[var(--color-border)] bg-[var(--color-background-secondary)] px-[10px] py-[5px] text-[var(--text-sm)] text-[var(--color-text-secondary)]"
-                    title={designSystem.rootPath}
-                  >
-                    <ContextIcon icon="designSystem" />
-                    <span className="min-w-0 truncate">{designSystem.summary}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void clearDesignSystem();
-                      }}
-                      aria-label={t('sidebar.clear')}
-                      className="inline-flex shrink-0 size-[var(--space-6)] items-center justify-center rounded-full text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors"
-                    >
-                      <X className="w-3 h-3" aria-hidden />
-                    </button>
-                  </span>
-                ) : null}
               </div>
             ) : null
           }
@@ -325,12 +290,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
               onAttachFiles={() => {
                 void pickInputFiles();
               }}
-              onLinkDesignSystem={() => {
-                void pickDesignSystemDirectory();
-              }}
               referenceUrl={referenceUrl}
               onReferenceUrlChange={setReferenceUrl}
-              hasDesignSystem={Boolean(designSystem)}
               disabled={isGenerating}
               onDecomposeToUiKit={
                 currentDesignId

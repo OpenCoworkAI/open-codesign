@@ -350,8 +350,6 @@ export {
   ReasoningLevelSchema,
   resolveProviderCapabilities,
   SecretRef,
-  STORED_DESIGN_SYSTEM_SCHEMA_VERSION,
-  StoredDesignSystem,
   SUPPORTED_ONBOARDING_PROVIDERS,
   ThinkingLevelMapSchema,
   toPersistedV3,

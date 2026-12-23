@@ -38,7 +38,6 @@ describe('action timeline wiring', () => {
       provider: 'anthropic',
       modelPrimary: 'claude-sonnet-4-6',
       baseUrl: null,
-      designSystem: null,
     });
     const entries = snapshotTimeline();
     expect(entries.some((e) => e.type === 'onboarding.complete')).toBe(true);

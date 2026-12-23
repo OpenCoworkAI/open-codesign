@@ -2,12 +2,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CompletionLengthError } from '@open-codesign/providers';
-import type { LoadedSkill, ModelRef, StoredDesignSystem } from '@open-codesign/shared';
-import {
-  CodesignError,
-  ERROR_CODES,
-  STORED_DESIGN_SYSTEM_SCHEMA_VERSION,
-} from '@open-codesign/shared';
+import type { LoadedSkill, ModelRef } from '@open-codesign/shared';
+import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { composeSystemPrompt, PROMPT_SECTION_FILES, PROMPT_SECTIONS } from './prompts/index.js';
 
@@ -77,19 +73,6 @@ const _FENCED_RESPONSE = `Here is the revised web artifact.
 \`\`\`html
 ${SAMPLE_HTML}
 \`\`\``;
-
-const _DESIGN_SYSTEM: StoredDesignSystem = {
-  schemaVersion: STORED_DESIGN_SYSTEM_SCHEMA_VERSION,
-  rootPath: '/repo',
-  summary: 'Muted neutrals with warm copper accents.',
-  extractedAt: '2026-04-18T00:00:00.000Z',
-  sourceFiles: ['tailwind.config.ts'],
-  colors: ['#f4efe8', '#b45f3d'],
-  fonts: ['IBM Plex Sans'],
-  spacing: ['0.75rem', '1rem'],
-  radius: ['18px'],
-  shadows: ['0 12px 40px rgba(0,0,0,0.12)'],
-};
 
 afterEach(() => {
   completeMock.mockReset();

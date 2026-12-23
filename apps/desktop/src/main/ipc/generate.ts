@@ -1498,7 +1498,6 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             const promptContext = await preparePromptContext({
               attachments: payload.attachments,
               referenceUrl: payload.referenceUrl,
-              designSystem: cfg.designSystem ?? null,
               workspaceRoot,
             });
             let memoryContext: Awaited<ReturnType<typeof loadMemoryContext>> | undefined;
@@ -1545,7 +1544,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             historyLen: payload.history.length,
             attachmentCount: payload.attachments.length,
             hasReferenceUrl: payload.referenceUrl !== undefined,
-            hasDesignSystem: promptContext.designSystem !== null,
+            hasDesignSystem: Boolean(promptContext.projectContext.designMd?.trim()),
             baseUrl: baseUrl ?? '<default>',
           });
 
@@ -1594,7 +1593,6 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                     : {}),
                   attachments: promptContext.attachments,
                   referenceUrl: promptContext.referenceUrl,
-                  designSystem: promptContext.designSystem ?? null,
                   sessionContext: [
                     ...contextPack.contextSections,
                     ...designSystemEditingContext(
@@ -1932,7 +1930,6 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             const promptContext = await preparePromptContext({
               attachments: payload.attachments,
               referenceUrl: payload.referenceUrl,
-              designSystem: cfg.designSystem ?? null,
               workspaceRoot,
             });
             let memoryContext: Awaited<ReturnType<typeof loadMemoryContext>> | undefined;
@@ -1973,7 +1970,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             selector: payload.selection.selector,
             attachmentCount: payload.attachments.length,
             hasReferenceUrl: payload.referenceUrl !== undefined,
-            hasDesignSystem: promptContext.designSystem !== null,
+            hasDesignSystem: Boolean(promptContext.projectContext.designMd?.trim()),
             baseUrl: baseUrl ?? '<default>',
           });
 
@@ -2035,7 +2032,6 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                     : {}),
                   attachments: promptContext.attachments,
                   referenceUrl: promptContext.referenceUrl,
-                  designSystem: promptContext.designSystem ?? null,
                   projectContext: promptContext.projectContext,
                   initialResourceState: resourceState,
                   ...(baseUrl !== undefined ? { baseUrl } : {}),

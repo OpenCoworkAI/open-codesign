@@ -3,17 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AgentEvent, AgentMessage, AgentOptions } from '@earendil-works/pi-agent-core';
 import type { RetryReason } from '@open-codesign/providers';
-import type {
-  LoadedSkill,
-  ModelRef,
-  ResourceStateV1,
-  StoredDesignSystem,
-} from '@open-codesign/shared';
-import {
-  CodesignError,
-  ERROR_CODES,
-  STORED_DESIGN_SYSTEM_SCHEMA_VERSION,
-} from '@open-codesign/shared';
+import type { LoadedSkill, ModelRef, ResourceStateV1 } from '@open-codesign/shared';
+import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActiveRunMessages } from './active-messages';
 import { modelSupportsConfirmedVision } from './agent';
@@ -345,18 +336,6 @@ const MODEL: ModelRef = { provider: 'anthropic', modelId: 'claude-sonnet-4-6' };
 
 const SAMPLE_HTML = `<!doctype html><html lang="en"><body><h1>Hi</h1></body></html>`;
 const HTML_WITH_MISSING_ALT = `<!doctype html><html lang="en"><body><img src="hero.png"></body></html>`;
-const DESIGN_SYSTEM: StoredDesignSystem = {
-  schemaVersion: STORED_DESIGN_SYSTEM_SCHEMA_VERSION,
-  rootPath: '/repo',
-  summary: 'Warm editorial.',
-  extractedAt: '2026-04-28T00:00:00.000Z',
-  sourceFiles: ['tokens.css'],
-  colors: ['#b45f3d'],
-  fonts: [],
-  spacing: [],
-  radius: [],
-  shadows: [],
-};
 const VALID_DESIGN_MD = `---
 version: alpha
 name: Agent Test System
@@ -2304,7 +2283,6 @@ describe('generateViaAgent()', () => {
       model: MODEL,
       apiKey: 'sk-test',
       workspaceRoot: '/tmp/codesign-test',
-      designSystem: DESIGN_SYSTEM,
       attachments: [{ name: 'brief.md', path: '/tmp/brief.md', excerpt: 'Use warmer copy.' }],
       referenceUrl: { url: 'https://example.com/ref', excerpt: 'Hero tone.' },
     });
@@ -2312,7 +2290,6 @@ describe('generateViaAgent()', () => {
     const prompt = agentCalls[0]?.prompts[0]?.message;
     expect(typeof prompt).toBe('string');
     const text = prompt as string;
-    expect(text.match(/type="design_system"/g) ?? []).toHaveLength(1);
     expect(text.match(/type="attachments"/g) ?? []).toHaveLength(1);
     expect(text.match(/type="reference_url"/g) ?? []).toHaveLength(1);
     expect(text.match(/type="selected_element"/g) ?? []).toHaveLength(1);
