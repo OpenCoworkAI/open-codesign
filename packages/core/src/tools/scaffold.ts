@@ -317,6 +317,8 @@ export interface ScaffoldRequest {
   workspaceRoot: string;
   scaffoldsRoot: string;
   signal?: AbortSignal;
+  /** Optional guard rejecting destinations inside reserved read-only reference roots. */
+  isReadOnlyDestPath?: ((destPath: string) => boolean) | undefined;
 }
 
 export interface ScaffoldResult {
@@ -394,6 +396,12 @@ export async function runScaffold(req: ScaffoldRequest): Promise<ScaffoldResult>
 
   let dest: string;
   const actualDestPath = destinationPathForSource(req.destPath, source);
+  if (req.isReadOnlyDestPath?.(actualDestPath)) {
+    return {
+      ok: false,
+      reason: `destination "${actualDestPath}" is inside a read-only extracted reference directory`,
+    };
+  }
   try {
     dest = await resolveSafeChildPath(req.workspaceRoot, actualDestPath);
   } catch (err) {
@@ -476,6 +484,7 @@ export type ScaffoldDetails =
 
 export interface MakeScaffoldToolOptions {
   onScaffolded?: ((details: ScaffoldCopySuccessDetails) => Promise<void> | void) | null;
+  isReadOnlyDestPath?: ((destPath: string) => boolean) | undefined;
 }
 
 export function makeScaffoldTool(
@@ -552,6 +561,7 @@ export function makeScaffoldTool(
         workspaceRoot,
         scaffoldsRoot,
         ...(signal ? { signal } : {}),
+        ...(opts.isReadOnlyDestPath ? { isReadOnlyDestPath: opts.isReadOnlyDestPath } : {}),
       });
       if (result.ok && result.written && typeof result.bytes === 'number') {
         const suffix = result.normalizedEditmode ? ' (normalized legacy EDITMODE block)' : '';

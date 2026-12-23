@@ -200,6 +200,7 @@ export {
   makeTextEditorTool,
   type TextEditorDetails,
   type TextEditorFsCallbacks,
+  type TextEditorVirtualPageResult,
 } from './tools/text-editor.js';
 export {
   aggregateTweaks,
@@ -233,6 +234,8 @@ export interface AttachmentContext {
   imageDataUrl?: string | undefined;
   /** True only when `path` resolved to a readable text file inside the current workspace sandbox. */
   workspaceReadable?: boolean | undefined;
+  /** Host-verified mount identifier pointing to a per-run read-only virtual reference page. */
+  mountId?: string | undefined;
 }
 
 export interface ReferenceUrlContext {
@@ -240,6 +243,8 @@ export interface ReferenceUrlContext {
   title?: string | undefined;
   description?: string | undefined;
   excerpt?: string | undefined;
+  /** Host-verified mount identifier pointing to a per-run read-only virtual reference page. */
+  mountId?: string | undefined;
 }
 
 export interface ProjectContext {
@@ -300,6 +305,8 @@ export interface GenerateInput {
   sessionContext?: string[] | undefined;
   /** Optional host-computed workspace file/tweak delta since last completed run (budget-degradable). */
   workspaceChangesContext?: string | undefined;
+  /** Optional host-verified resolver turning a reference `mountId` into a read-only virtual path. */
+  resolveVirtualRefPath?: ((mountId: string) => string | null) | undefined;
   /** Optional host-injected workspace inspector for bounded design-oriented inventory. */
   inspectWorkspace?: import('./tools/inspect-workspace.js').InspectWorkspaceFn | undefined;
   /** Absolute path to the current design's workspace on disk. When set, tools

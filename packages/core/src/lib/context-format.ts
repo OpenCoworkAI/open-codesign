@@ -253,7 +253,10 @@ export function formatProjectSettingsContext(settingsJson: string): string {
   );
 }
 
-export function formatAttachments(attachments: AttachmentContext[]): string | null {
+export function formatAttachments(
+  attachments: AttachmentContext[],
+  resolveVirtualRefPath?: (mountId: string) => string | null,
+): string | null {
   if (attachments.length === 0) return null;
   const body = attachments
     .map((file, index) => {
@@ -263,26 +266,48 @@ export function formatAttachments(attachments: AttachmentContext[]): string | nu
       return lines.join('\n');
     })
     .join('\n\n');
-  return formatUntrustedContext(
+  const envelope = formatUntrustedContext(
     'attachments',
     'The following local reference files were attached by the user.',
     `## Attached local references\n${body}`,
   );
+  if (!resolveVirtualRefPath) return envelope;
+  const pointers: string[] = [];
+  for (let index = 0; index < attachments.length; index += 1) {
+    const file = attachments[index];
+    if (!file?.mountId) continue;
+    const virtualPath = resolveVirtualRefPath(file.mountId);
+    if (virtualPath) {
+      // Never interpolate raw user filenames outside `<untrusted_scanned_content>`.
+      pointers.push(
+        `- Full extracted text for attachment #${index + 1} is available read-only via view("${virtualPath}", view_range: [1, 25]).`,
+      );
+    }
+  }
+  if (pointers.length === 0) return envelope;
+  return `${envelope}\n${pointers.join('\n')}`;
 }
 
 export function formatReferenceUrl(
   referenceUrl: ReferenceUrlContext | null | undefined,
+  resolveVirtualRefPath?: (mountId: string) => string | null,
 ): string | null {
   if (!referenceUrl) return null;
   const lines = ['## Reference URL', `URL: ${referenceUrl.url}`];
   if (referenceUrl.title) lines.push(`Title: ${referenceUrl.title}`);
   if (referenceUrl.description) lines.push(`Description: ${referenceUrl.description}`);
   if (referenceUrl.excerpt) lines.push(`Excerpt:\n${referenceUrl.excerpt}`);
-  return formatUntrustedContext(
+  const envelope = formatUntrustedContext(
     'reference_url',
     'The following metadata and excerpt were fetched from a user-supplied reference URL.',
     lines.join('\n'),
   );
+  const virtualPath =
+    referenceUrl.mountId && resolveVirtualRefPath
+      ? resolveVirtualRefPath(referenceUrl.mountId)
+      : null;
+  if (!virtualPath) return envelope;
+  return `${envelope}\nFull extracted reference URL text is available read-only via view("${virtualPath}", view_range: [1, 25]).`;
 }
 
 export function buildContextSections(input: {
@@ -293,6 +318,7 @@ export function buildContextSections(input: {
   attachments?: AttachmentContext[] | undefined;
   referenceUrl?: ReferenceUrlContext | null | undefined;
   memoryContext?: string[] | undefined;
+  resolveVirtualRefPath?: ((mountId: string) => string | null) | undefined;
 }): string[] {
   const sections: string[] = [];
   if (input.projectDesignContext) {
@@ -314,9 +340,9 @@ export function buildContextSections(input: {
     }
   }
   if (input.designSystem) sections.push(formatDesignSystem(input.designSystem));
-  const attachmentSection = formatAttachments(input.attachments ?? []);
+  const attachmentSection = formatAttachments(input.attachments ?? [], input.resolveVirtualRefPath);
   if (attachmentSection) sections.push(attachmentSection);
-  const referenceSection = formatReferenceUrl(input.referenceUrl);
+  const referenceSection = formatReferenceUrl(input.referenceUrl, input.resolveVirtualRefPath);
   if (referenceSection) sections.push(referenceSection);
   return sections;
 }

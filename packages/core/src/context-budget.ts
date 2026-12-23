@@ -121,6 +121,8 @@ export interface TieredContextBudgetInput {
   canViewWorkspacePath?: ((path: string) => boolean) | undefined;
   /** Optional workspace file content reader used to verify provenance & exact disk line alignment. */
   readWorkspaceFile?: ((path: string) => string | null) | undefined;
+  /** Optional host-verified resolver turning a reference `mountId` into a read-only virtual path. */
+  resolveVirtualRefPath?: ((mountId: string) => string | null) | undefined;
 }
 
 export interface TieredContextBudgetResult {
@@ -266,7 +268,11 @@ function renderSystemPrompt(baseSystemPrompt: string, state: TieredState): strin
   return parts.join('\n\n');
 }
 
-function renderUserPrompt(baseUserPrompt: string, state: TieredState): string {
+function renderUserPrompt(
+  baseUserPrompt: string,
+  state: TieredState,
+  resolveVirtualRefPath?: (mountId: string) => string | null,
+): string {
   const projectDesignContext: string[] = [];
   if (state.formattedDesignMd?.trim()) {
     projectDesignContext.push(formatProjectDesignSystemContext(state.formattedDesignMd));
@@ -289,6 +295,7 @@ function renderUserPrompt(baseUserPrompt: string, state: TieredState): string {
       ...(state.designSystem !== null ? { designSystem: state.designSystem } : {}),
       ...(state.attachments.length > 0 ? { attachments: state.attachments } : {}),
       ...(state.referenceUrl !== null ? { referenceUrl: state.referenceUrl } : {}),
+      ...(resolveVirtualRefPath !== undefined ? { resolveVirtualRefPath } : {}),
     }),
   );
 }
@@ -470,7 +477,7 @@ export function planTieredContextBudget(
 
   const measureState = (s: TieredState) => {
     const systemPrompt = renderSystemPrompt(input.baseSystemPrompt, s);
-    const userPrompt = renderUserPrompt(input.baseUserPrompt, s);
+    const userPrompt = renderUserPrompt(input.baseUserPrompt, s, input.resolveVirtualRefPath);
     const systemTokens = estimateTextTokens(systemPrompt);
     const promptTokens =
       estimateMessageTokens({ role: 'user', content: userPrompt, timestamp: 0 }) +
@@ -883,7 +890,11 @@ export function planTieredContextBudget(
 
   // Tier 5: finalize with planContextBudget (keeps newest fitting history, or throws detailed error).
   const finalSystemPrompt = renderSystemPrompt(input.baseSystemPrompt, state);
-  const finalUserPrompt = renderUserPrompt(input.baseUserPrompt, state);
+  const finalUserPrompt = renderUserPrompt(
+    input.baseUserPrompt,
+    state,
+    input.resolveVirtualRefPath,
+  );
   let budget: ContextBudget;
   try {
     budget = planContextBudget({

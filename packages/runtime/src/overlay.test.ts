@@ -109,6 +109,7 @@ interface FakeDomNode {
   nodeType: number;
   shadowRoot: FakeDomNode | null;
   textContent: string;
+  listeners: Map<string, (e: unknown) => void>;
   setAttribute: (name: string, value: string) => void;
   getAttribute: (name: string) => string | null;
   hasAttribute: (name: string) => boolean;
@@ -189,6 +190,7 @@ function runOverlayWithHarness(script = OVERLAY_SCRIPT): ListenerHarness {
       nodeType: 1,
       shadowRoot: null,
       textContent: '',
+      listeners,
       setAttribute(name: string, value: string) {
         attrs[name] = String(value);
         if (name === SOURCE_EDIT_HUD_ATTRIBUTE) hudHost = node;
@@ -2202,5 +2204,197 @@ describe('Shadow DOM HUD, rich element snapshot, inline edit, ResizeObserver, an
         sequenceFrom: -5,
       }),
     ).toBe(false);
+  });
+
+  it('shows isolated Shadow DOM DESIGN.md badge on comment hover with nearest key, scroll/resize updates, pin stability, mode cleanup, and unchanged ELEMENT_SELECTED outerHTML', () => {
+    const h = runOverlayWithHarness();
+    const setMode = (mode: string) =>
+      h.windowListeners.get('message')?.({
+        source: h.parent,
+        data: { __codesign: true, type: 'SET_MODE', mode },
+      });
+
+    const makeMockEl = (opts: {
+      tag: string;
+      id?: string;
+      designKey?: string;
+      parent?: Record<string, unknown>;
+      outerHTML: string;
+      rect: { top: number; left: number; width: number; height: number };
+    }) => {
+      let currentRect = opts.rect;
+      const attrs = new Map<string, string>();
+      if (opts.id) attrs.set('id', opts.id);
+      if (opts.designKey !== undefined) attrs.set('data-design-system', opts.designKey);
+      const el: Record<string, unknown> = {
+        nodeType: 1,
+        tagName: opts.tag.toUpperCase(),
+        id: opts.id ?? '',
+        isConnected: true,
+        parentElement: opts.parent ?? h.body,
+        parentNode: opts.parent ?? h.body,
+        style: { outline: '' },
+        outerHTML: opts.outerHTML,
+        getAttribute: (name: string) => attrs.get(name) ?? null,
+        removeAttribute: (name: string) => {
+          attrs.delete(name);
+        },
+        closest: (selector: string) => {
+          if (selector !== '[data-design-system]') return null;
+          let cur: Record<string, unknown> | null = el;
+          while (cur) {
+            const getAttr = cur['getAttribute'] as ((name: string) => string | null) | undefined;
+            if (getAttr && getAttr('data-design-system') !== null) return cur;
+            cur = (cur['parentElement'] as Record<string, unknown> | null) ?? null;
+          }
+          return null;
+        },
+        getBoundingClientRect: () => currentRect,
+        setRect: (next: { top: number; left: number; width: number; height: number }) => {
+          currentRect = next;
+        },
+      };
+      return el;
+    };
+
+    const outerSection = makeMockEl({
+      tag: 'section',
+      id: 'palette-section',
+      designKey: 'colors.surface',
+      outerHTML: '<section id="palette-section">Palette</section>',
+      rect: { top: 40, left: 20, width: 400, height: 200 },
+    });
+    const innerCard = makeMockEl({
+      tag: 'div',
+      id: 'accent-card',
+      designKey: 'colors.accent',
+      parent: outerSection,
+      outerHTML: '<div id="accent-card">Accent</div>',
+      rect: { top: 80, left: 50, width: 160, height: 60 },
+    });
+    const deepSpan = makeMockEl({
+      tag: 'span',
+      id: 'accent-label',
+      parent: innerCard,
+      outerHTML: '<span id="accent-label">#C76D54</span>',
+      rect: { top: 96, left: 64, width: 80, height: 20 },
+    });
+    const invalidEl = makeMockEl({
+      tag: 'div',
+      id: 'invalid-key',
+      designKey: 'bad key/value!',
+      parent: outerSection,
+      outerHTML: '<div id="invalid-key">Bad</div>',
+      rect: { top: 150, left: 50, width: 100, height: 30 },
+    });
+    const tooLongEl = makeMockEl({
+      tag: 'div',
+      id: 'long-key',
+      designKey: 'k'.repeat(161),
+      parent: outerSection,
+      outerHTML: '<div id="long-key">Long</div>',
+      rect: { top: 190, left: 50, width: 100, height: 30 },
+    });
+    const unmarkedEl = makeMockEl({
+      tag: 'p',
+      id: 'plain',
+      outerHTML: '<p id="plain">Plain text</p>',
+      rect: { top: 240, left: 20, width: 200, height: 24 },
+    });
+
+    const getBadge = () => {
+      const hud = h.getHudHost();
+      const layer = hud?.shadowRoot?.children[1];
+      return layer?.children.find((node) => node.hasAttribute('data-codesign-design-system-badge'));
+    };
+
+    setMode('comment');
+    expect(h.getHudHost()).toBeNull();
+
+    // Hovering a deeply nested child picks the nearest valid ancestor key (`colors.accent`).
+    h.documentListeners.get('mouseover')?.({ target: deepSpan });
+    expect(h.getHudHost()?.getAttribute(SOURCE_EDIT_HUD_ATTRIBUTE)).toBe('');
+    expect(getBadge()?.textContent).toBe('DESIGN.md · colors.accent');
+    expect(getBadge()?.style['left']).toBe('64px');
+    expect(getBadge()?.style['top']).toBe('76px');
+
+    // Scroll updates badge position on rAF and clamps near top edge without spurious ELEMENT_RECTS.
+    const rectCountBeforeScroll = h.postedToParent.filter(
+      (m) => (m as { type?: string }).type === 'ELEMENT_RECTS',
+    ).length;
+    (deepSpan['setRect'] as (r: object) => void)({ top: 10, left: 64, width: 80, height: 20 });
+    h.windowListeners.get('scroll')?.({});
+    h.runRaf();
+    expect(getBadge()?.style['top']).toBe('0px');
+    expect(
+      h.postedToParent.filter((m) => (m as { type?: string }).type === 'ELEMENT_RECTS'),
+    ).toHaveLength(rectCountBeforeScroll);
+
+    // Resize also repositions the badge cleanly.
+    (deepSpan['setRect'] as (r: object) => void)({ top: 120, left: 90, width: 80, height: 20 });
+    h.windowListeners.get('resize')?.({});
+    h.runRaf();
+    expect(getBadge()?.style['left']).toBe('90px');
+    expect(getBadge()?.style['top']).toBe('100px');
+
+    // Nearest invalid or >160-char key hides badge cleanly instead of falling through or throwing.
+    h.documentListeners.get('mouseover')?.({ target: invalidEl });
+    expect(h.getHudHost()).toBeNull();
+    h.documentListeners.get('mouseover')?.({ target: tooLongEl });
+    expect(h.getHudHost()).toBeNull();
+    h.documentListeners.get('mouseover')?.({ target: unmarkedEl });
+    expect(h.getHudHost()).toBeNull();
+
+    // mouseleave on documentElement tears down HUD and hover outline cleanly.
+    h.documentListeners.get('mouseover')?.({ target: outerSection });
+    expect(getBadge()?.textContent).toBe('DESIGN.md · colors.surface');
+    h.documentElement.listeners.get('mouseleave')?.({});
+    expect(h.getHudHost()).toBeNull();
+    expect((outerSection['style'] as { outline: string }).outline).toBe('');
+
+    // Clicking pins the element, tears down hover badge, and preserves `<!-- DESIGN.md: ... -->` in ELEMENT_SELECTED.
+    h.documentListeners.get('mouseover')?.({ target: deepSpan });
+    expect(getBadge()?.textContent).toBe('DESIGN.md · colors.accent');
+    h.documentListeners.get('click')?.({
+      target: deepSpan,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    expect(h.getHudHost()).toBeNull();
+    expect((deepSpan['style'] as { outline: string }).outline).toBe('2.5px solid #b5441a');
+    const selected = h.postedToParent.at(-1) as Record<string, unknown>;
+    expect(isOverlayMessage(selected)).toBe(true);
+    expect(selected['outerHTML']).toBe(
+      '<!-- DESIGN.md: colors.accent --><span id="accent-label">#C76D54</span>',
+    );
+
+    // While pinned, hovering another element shows its badge without disturbing the pinned outline;
+    // hovering the pinned element itself does not show a duplicate hover badge.
+    h.documentListeners.get('mouseover')?.({ target: outerSection });
+    expect(getBadge()?.textContent).toBe('DESIGN.md · colors.surface');
+    expect((deepSpan['style'] as { outline: string }).outline).toBe('2.5px solid #b5441a');
+    h.documentListeners.get('mouseover')?.({ target: deepSpan });
+    expect(h.getHudHost()).toBeNull();
+    expect((deepSpan['style'] as { outline: string }).outline).toBe('2.5px solid #b5441a');
+
+    // PIN_SELECTOR on currently hovered element cleanly clears its hover badge.
+    h.selectorMatches.set('#palette-section', [outerSection]);
+    h.documentListeners.get('mouseover')?.({ target: outerSection });
+    expect(getBadge()?.textContent).toBe('DESIGN.md · colors.surface');
+    h.windowListeners.get('message')?.({
+      source: h.parent,
+      data: { __codesign: true, type: 'PIN_SELECTOR', selector: '#palette-section' },
+    });
+    expect(h.getHudHost()).toBeNull();
+
+    // SET_MODE back to default tears down any active hover badge.
+    h.windowListeners.get('message')?.({
+      source: h.parent,
+      data: { __codesign: true, type: 'CLEAR_PIN' },
+    });
+    h.documentListeners.get('mouseover')?.({ target: outerSection });
+    expect(getBadge()?.textContent).toBe('DESIGN.md · colors.surface');
+    setMode('default');
+    expect(h.getHudHost()).toBeNull();
   });
 });

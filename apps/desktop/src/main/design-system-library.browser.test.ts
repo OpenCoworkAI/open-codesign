@@ -41,19 +41,28 @@ describe.skipIf(!chromeAvailable)('built-in design systems in the real preview r
       path: 'App.jsx',
       vision: true,
       viewport: { width: 1280, height: 960 },
+      boardProbe: true,
+      disableRemoteFonts: true,
       steps: [
         { action: 'click', selector: '[data-design-system-role="primary-button"]:not([disabled])' },
         { action: 'assert', selector: '[role="status"]', text: '已保存' },
         { action: 'fill', selector: 'input', value: '中文' },
         { action: 'assert', selector: 'tbody', text: '中文排版规范' },
-        { action: 'click', selector: 'nav button:nth-child(2)' },
-        { action: 'assert', selector: '.ds-hero', text: 'Components' },
+        { action: 'click', selector: 'nav button:nth-child(3)' },
+        { action: 'assert', selector: '.ds-hero', text: 'COMPONENTS' },
         { action: 'fill', selector: 'input', value: '' },
         { action: 'click', selector: '.ds-button.secondary' },
         { action: 'click', selector: 'nav button:first-child' },
       ],
     });
     expect(report.ok, JSON.stringify({ ...report, screenshot: undefined })).toBe(true);
+    expect(report.externalRequestsAttempted).toBe(0);
+    expect(report.boardCheck).toMatchObject({
+      visibleRootContent: true,
+      hasCanvas: true,
+      interactiveAttempted: true,
+      interactiveOk: true,
+    });
     expect(report.consoleErrors.filter((e) => e.level === 'error')).toEqual([]);
     expect(report.assetErrors).toEqual([]);
     expect(report.steps?.every((step) => step.ok)).toBe(true);

@@ -2407,6 +2407,8 @@ export function WorkspaceFilePreview({
     [activePreviewSource],
   );
 
+  const disableRemoteFonts = Boolean(currentDesign?.designSystemId);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only the default preview masks tweak changes; source editing always uses exact bytes and a new inspected revision.
   const srcDoc = useMemo(() => {
     if (!activePreviewSource || !renderable || workspaceDevServerRequired) return null;
@@ -2428,6 +2430,7 @@ export function WorkspaceFilePreview({
       const built = buildInteractivePreviewDocument(activePreviewSource.content, {
         path: activePreviewSource.path,
         baseHref,
+        ...(disableRemoteFonts ? { disableRemoteFonts: true } : {}),
         ...(sourceEdit.inspection ? { sourceEdit: sourceEdit.inspection } : {}),
       });
       lastBaseSrcDocRef.current = { swapKey: previewSwapKey, srcDoc: built };
@@ -2442,6 +2445,7 @@ export function WorkspaceFilePreview({
     previewSwapKey,
     currentDesign?.workspacePath,
     currentDesignId,
+    disableRemoteFonts,
     activePreviewSource?.path,
     previewSourceStableKey,
     sourceEdit.active ? activePreviewSource?.content : null,

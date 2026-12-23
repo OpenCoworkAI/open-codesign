@@ -83,6 +83,7 @@ interface PreviewSlotProps {
   designId: string;
   source: string;
   active: boolean;
+  disableRemoteFonts?: boolean;
   viewport: 'mobile' | 'tablet' | 'desktop';
   videoDimensions?: { width: number; height: number } | undefined;
   zoom: number;
@@ -234,6 +235,7 @@ function PreviewSlot({
   designId,
   source,
   active,
+  disableRemoteFonts,
   viewport,
   videoDimensions,
   zoom,
@@ -249,8 +251,12 @@ function PreviewSlot({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: srcDocStableKey is the intentional dependency. source flows through naturally because the factory closes over it and re-runs whenever the stable key flips, which is exactly when structural changes (anything outside EDITMODE / TWEAK_SCHEMA markers) are present.
   const srcDoc = useMemo(
-    () => buildInteractivePreviewDocument(source, { path: inferPreviewSourcePath(source) }),
-    [srcDocStableKey],
+    () =>
+      buildInteractivePreviewDocument(source, {
+        path: inferPreviewSourcePath(source),
+        ...(disableRemoteFonts ? { disableRemoteFonts: true } : {}),
+      }),
+    [srcDocStableKey, disableRemoteFonts],
   );
   const previousDocument = useRef(srcDoc);
   usePreviewErrorLifecycle(srcDoc, designId, active);
@@ -852,31 +858,35 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
     // stacking context when the active design has no content yet.
     body = (
       <div className="relative h-full w-full">
-        {poolEntries.map((entry) => (
-          <PreviewSlot
-            key={entry.id}
-            designId={entry.id}
-            source={entry.source}
-            active={entry.id === currentDesignId}
-            viewport={previewViewport}
-            videoDimensions={
-              needsVideoRuntime(entry.source) && videoMetaByDesign[entry.id]
-                ? {
-                    width: videoMetaByDesign[entry.id]?.width ?? 1280,
-                    height: videoMetaByDesign[entry.id]?.height ?? 720,
-                  }
-                : undefined
-            }
-            zoom={previewZoom}
-            showCommentUi={showCommentUi}
-            commentHintLabel={t('preview.commentModeHint')}
-            pinOverlay={pinOverlay}
-            interactionMode={interactionMode}
-            registerIframe={registerIframe}
-            onIframeError={pushIframeError}
-            onIframeLoaded={handleIframeLoaded}
-          />
-        ))}
+        {poolEntries.map((entry) => {
+          const entryDesign = designs.find((d) => d.id === entry.id);
+          return (
+            <PreviewSlot
+              key={entry.id}
+              designId={entry.id}
+              source={entry.source}
+              active={entry.id === currentDesignId}
+              disableRemoteFonts={Boolean(entryDesign?.designSystemId)}
+              viewport={previewViewport}
+              videoDimensions={
+                needsVideoRuntime(entry.source) && videoMetaByDesign[entry.id]
+                  ? {
+                      width: videoMetaByDesign[entry.id]?.width ?? 1280,
+                      height: videoMetaByDesign[entry.id]?.height ?? 720,
+                    }
+                  : undefined
+              }
+              zoom={previewZoom}
+              showCommentUi={showCommentUi}
+              commentHintLabel={t('preview.commentModeHint')}
+              pinOverlay={pinOverlay}
+              interactionMode={interactionMode}
+              registerIframe={registerIframe}
+              onIframeError={pushIframeError}
+              onIframeLoaded={handleIframeLoaded}
+            />
+          );
+        })}
         {!activeHasPreview ? (
           designHasContent ? (
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--color-background)]">
