@@ -71,17 +71,36 @@ function recoverableViewRequired(
 }
 
 function exactEditFailuresExceeded(
+  command: 'str_replace' | 'insert',
   path: string,
-  count: number,
+  failureCount: number,
+  unrecoveredFailureCount: number,
+  hardLocked: boolean,
 ): AgentToolResult<TextEditorDetails> {
-  return ok(exactEditFailuresExceededText(path, count), {
-    command: 'str_replace',
-    path,
-    result: { blocked: true, reason: 'too_many_failed_edits' },
-  });
+  return ok(
+    exactEditFailuresExceededText(
+      path,
+      hardLocked ? unrecoveredFailureCount : failureCount,
+      hardLocked,
+    ),
+    {
+      command,
+      path,
+      result: {
+        blocked: true,
+        reason: 'too_many_failed_edits',
+        failureCount,
+        unrecoveredFailureCount,
+        recoverableByRangeView: !hardLocked,
+      },
+    },
+  );
 }
 
-function exactEditFailuresExceededText(path: string, count: number): string {
+function exactEditFailuresExceededText(path: string, count: number, hardLocked: boolean): string {
+  if (!hardLocked) {
+    return `Too many failed exact edits for ${path} (${count}). Re-read the exact target lines with view(view_range) before retrying str_replace/insert, or use create to rewrite the complete corrected file.`;
+  }
   return `Too many failed exact edits for ${path} (${count}). Stop using str_replace/insert on this file in this run. Re-read the relevant range and use create to rewrite the complete corrected file, or ask the user to continue.`;
 }
 
@@ -149,7 +168,35 @@ export function makeTextEditorTool(
   const viewedFilePaths = new Set<string>();
   const changedThisRunPaths = new Set<string>();
   const failedExactEditCountByPath = new Map<string, number>();
+  const unrecoveredExactEditFailuresByPath = new Map<string, number>();
+  const pathChains = new Map<string, Promise<unknown>>();
   const FAILED_EXACT_EDIT_LIMIT = 3;
+  const MAX_UNRECOVERED_EXACT_EDIT_FAILURES = 6;
+
+  function withPathLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+    const prev = pathChains.get(path) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    pathChains.set(path, settled);
+    void settled.then(() => {
+      if (pathChains.get(path) === settled) pathChains.delete(path);
+    });
+    return run;
+  }
+
+  function resetExactEditFailures(path: string): void {
+    failedExactEditCountByPath.delete(path);
+    unrecoveredExactEditFailuresByPath.delete(path);
+  }
+
+  function unlockConsecutiveExactEditFailures(path: string): void {
+    if ((unrecoveredExactEditFailuresByPath.get(path) ?? 0) < MAX_UNRECOVERED_EXACT_EDIT_FAILURES) {
+      failedExactEditCountByPath.delete(path);
+    }
+  }
 
   function mutationRequiresView(path: string): boolean {
     if (viewedFilePaths.has(path) || changedThisRunPaths.has(path)) return false;
@@ -169,148 +216,202 @@ export function makeTextEditorTool(
       'to read only a slice of the file — strongly preferred over full-file views after the file has grown past ~100 lines. ' +
       'Without view_range, repeated `view` of the same path within a single run returns only a short summary to protect context.',
     parameters: TextEditorParams,
-    async execute(_toolCallId, params): Promise<AgentToolResult<TextEditorDetails>> {
+    async execute(_toolCallId, params, signal): Promise<AgentToolResult<TextEditorDetails>> {
+      signal?.throwIfAborted();
       const path = normalizeToolPath(params.path);
-      switch (params.command) {
-        case 'view': {
-          const file = fs.view(path);
-          if (file !== null) {
-            // Range view — narrow, always fresh, never capped. Agent should
-            // prefer this after the first orientation read.
-            if (params.view_range) {
-              const [rawStart, rawEnd] = params.view_range;
-              if (
-                typeof rawStart !== 'number' ||
-                typeof rawEnd !== 'number' ||
-                !Number.isFinite(rawStart) ||
-                !Number.isFinite(rawEnd)
-              ) {
-                throw new Error('view_range must be [startLine, endLine] as two finite numbers');
+      return withPathLock(path, async () => {
+        signal?.throwIfAborted();
+        switch (params.command) {
+          case 'view': {
+            const file = fs.view(path);
+            if (file !== null) {
+              // Range view — narrow, always fresh, never capped. Agent should
+              // prefer this after the first orientation read.
+              if (params.view_range) {
+                const [rawStart, rawEnd] = params.view_range;
+                if (
+                  typeof rawStart !== 'number' ||
+                  typeof rawEnd !== 'number' ||
+                  !Number.isFinite(rawStart) ||
+                  !Number.isFinite(rawEnd)
+                ) {
+                  throw new Error('view_range must be [startLine, endLine] as two finite numbers');
+                }
+                const lines = file.content.split('\n');
+                const eof = lines.length;
+                const normalizeBound = (value: number): number =>
+                  value === -1 ? eof : Math.max(1, Math.floor(value));
+                const start = Math.min(normalizeBound(rawStart), eof);
+                const end = rawEnd === -1 ? eof : Math.max(start, normalizeBound(rawEnd));
+                const clampedEnd = Math.min(end, lines.length);
+                const slice = lines
+                  .slice(start - 1, clampedEnd)
+                  .map((ln, i) => `${String(start + i).padStart(4, ' ')}  ${ln}`)
+                  .join('\n');
+                const header = `${path} · lines ${start}-${clampedEnd} of ${lines.length}\n`;
+                viewedFilePaths.add(path);
+                // Unlock consecutive exact-edit retries only when the caller requested a valid,
+                // non-inverted in-bounds range (giving real line context) and has not hit the
+                // unrecovered-failure hard cap.
+                const isValidRange =
+                  (rawStart === -1 || (Math.floor(rawStart) >= 1 && Math.floor(rawStart) <= eof)) &&
+                  (rawEnd === -1 || Math.floor(rawEnd) >= start);
+                if (isValidRange) {
+                  unlockConsecutiveExactEditFailures(path);
+                }
+                return ok(header + slice, {
+                  command: 'view',
+                  path,
+                  result: { numLines: file.numLines, viewRange: [start, clampedEnd] },
+                });
               }
-              const lines = file.content.split('\n');
-              const eof = lines.length;
-              const normalizeBound = (value: number): number =>
-                value === -1 ? eof : Math.max(1, Math.floor(value));
-              const start = Math.min(normalizeBound(rawStart), eof);
-              const end = rawEnd === -1 ? eof : Math.max(start, normalizeBound(rawEnd));
-              const clampedEnd = Math.min(end, lines.length);
-              const slice = lines
-                .slice(start - 1, clampedEnd)
-                .map((ln, i) => `${String(start + i).padStart(4, ' ')}  ${ln}`)
-                .join('\n');
-              const header = `${path} · lines ${start}-${clampedEnd} of ${lines.length}\n`;
+              const count = (viewCountByPath.get(path) ?? 0) + 1;
+              viewCountByPath.set(path, count);
+              if (count === 1) {
+                viewedFilePaths.add(path);
+                // A first full-file view also gives fresh exact file content (e.g. after create -> misses -> view).
+                unlockConsecutiveExactEditFailures(path);
+                return ok(file.content, {
+                  command: 'view',
+                  path,
+                  result: { numLines: file.numLines },
+                });
+              }
+              // Second+ full-file view: return a tight summary. Agent should
+              // switch to view_range for narrow inspections. Summary does NOT unlock failed edits.
+              const head = file.content.slice(0, 400);
+              const ellipsis = file.content.length > 400 ? '…' : '';
+              const summary = `${path} (already viewed ${count - 1} time(s) in this run — ${file.numLines} lines total)\n\nFirst 400 chars for orientation:\n${head}${ellipsis}\n\nTo see a specific region, re-issue view with \`view_range: [startLine, endLine]\` (1-indexed). Full-file re-views are disabled for the rest of this run to keep context from blowing up.`;
               viewedFilePaths.add(path);
-              return ok(header + slice, {
+              return ok(summary, {
                 command: 'view',
                 path,
-                result: { numLines: file.numLines, viewRange: [start, clampedEnd] },
+                result: { numLines: file.numLines, summarized: true },
               });
             }
-            const count = (viewCountByPath.get(path) ?? 0) + 1;
-            viewCountByPath.set(path, count);
-            if (count === 1) {
-              viewedFilePaths.add(path);
-              return ok(file.content, {
-                command: 'view',
-                path,
-                result: { numLines: file.numLines },
-              });
+            // Treat as directory if no file matches
+            const entries = fs.listDir(path);
+            if (entries.length === 0) {
+              throw new Error(`Path not found: ${path}`);
             }
-            // Second+ full-file view: return a tight summary. Agent should
-            // switch to view_range for narrow inspections.
-            const head = file.content.slice(0, 400);
-            const ellipsis = file.content.length > 400 ? '…' : '';
-            const summary = `${path} (already viewed ${count - 1} time(s) in this run — ${file.numLines} lines total)\n\nFirst 400 chars for orientation:\n${head}${ellipsis}\n\nTo see a specific region, re-issue view with \`view_range: [startLine, endLine]\` (1-indexed). Full-file re-views are disabled for the rest of this run to keep context from blowing up.`;
-            viewedFilePaths.add(path);
-            return ok(summary, {
-              command: 'view',
-              path,
-              result: { numLines: file.numLines, summarized: true },
-            });
+            return ok(entries.join('\n'), { command: 'view', path, result: { entries } });
           }
-          // Treat as directory if no file matches
-          const entries = fs.listDir(path);
-          if (entries.length === 0) {
-            throw new Error(`Path not found: ${path}`);
-          }
-          return ok(entries.join('\n'), { command: 'view', path, result: { entries } });
-        }
-        case 'create': {
-          const text = requireString(params.file_text, 'file_text', 'create');
-          const result = await fs.create(path, text);
-          failedExactEditCountByPath.delete(path);
-          changedThisRunPaths.add(path);
-          return ok(`Created ${result.path}`, { command: 'create', path, result });
-        }
-        case 'str_replace': {
-          const oldStr = requireString(params.old_str, 'old_str', 'str_replace');
-          const newStr = requireString(params.new_str, 'new_str', 'str_replace');
-          if (oldStr.length === 0) throw new Error('str_replace requires non-empty old_str');
-          if (mutationRequiresView(path)) return recoverableViewRequired(path, 'str_replace');
-          const failedCount = failedExactEditCountByPath.get(path) ?? 0;
-          if (failedCount >= FAILED_EXACT_EDIT_LIMIT) {
-            return exactEditFailuresExceeded(path, failedCount);
-          }
-          try {
-            const result = await fs.strReplace(path, oldStr, newStr);
-            failedExactEditCountByPath.delete(path);
+          case 'create': {
+            const text = requireString(params.file_text, 'file_text', 'create');
+            const result = await fs.create(path, text);
+            resetExactEditFailures(path);
             changedThisRunPaths.add(path);
-            return ok(`Edited ${result.path}`, { command: 'str_replace', path, result });
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            const workspaceFailure = workspaceWriteFailureText(path, message);
-            if (workspaceFailure !== null) {
-              return ok(workspaceFailure, {
+            return ok(`Created ${result.path}`, { command: 'create', path, result });
+          }
+          case 'str_replace': {
+            const oldStr = requireString(params.old_str, 'old_str', 'str_replace');
+            const newStr = requireString(params.new_str, 'new_str', 'str_replace');
+            if (oldStr.length === 0) throw new Error('str_replace requires non-empty old_str');
+            if (mutationRequiresView(path)) return recoverableViewRequired(path, 'str_replace');
+            const failedCount = failedExactEditCountByPath.get(path) ?? 0;
+            const unrecoveredCount = unrecoveredExactEditFailuresByPath.get(path) ?? 0;
+            if (
+              failedCount >= FAILED_EXACT_EDIT_LIMIT ||
+              unrecoveredCount >= MAX_UNRECOVERED_EXACT_EDIT_FAILURES
+            ) {
+              const hardLocked = unrecoveredCount >= MAX_UNRECOVERED_EXACT_EDIT_FAILURES;
+              return exactEditFailuresExceeded(
+                'str_replace',
+                path,
+                failedCount,
+                unrecoveredCount,
+                hardLocked,
+              );
+            }
+            try {
+              const result = await fs.strReplace(path, oldStr, newStr);
+              resetExactEditFailures(path);
+              changedThisRunPaths.add(path);
+              return ok(`Edited ${result.path}`, { command: 'str_replace', path, result });
+            } catch (err) {
+              signal?.throwIfAborted();
+              const message = err instanceof Error ? err.message : String(err);
+              const workspaceFailure = workspaceWriteFailureText(path, message);
+              if (workspaceFailure !== null) {
+                return ok(workspaceFailure, {
+                  command: 'str_replace',
+                  path,
+                  result: { failed: true, message, reason: 'workspace_write_failed' },
+                });
+              }
+              const isExactFailure = isExactEditFailure(message, path);
+              const nextFailedCount = isExactFailure ? failedCount + 1 : failedCount;
+              const nextUnrecoveredCount = isExactFailure ? unrecoveredCount + 1 : unrecoveredCount;
+              if (isExactFailure) {
+                failedExactEditCountByPath.set(path, nextFailedCount);
+                unrecoveredExactEditFailuresByPath.set(path, nextUnrecoveredCount);
+              }
+              const hardLocked = nextUnrecoveredCount >= MAX_UNRECOVERED_EXACT_EDIT_FAILURES;
+              const prefix =
+                nextFailedCount >= FAILED_EXACT_EDIT_LIMIT || hardLocked
+                  ? `Edit failed: ${message}\n${exactEditFailuresExceededText(path, hardLocked ? nextUnrecoveredCount : nextFailedCount, hardLocked)}`
+                  : `Edit failed: ${message}. Re-read the smallest relevant range, then retry with a more exact old_str.`;
+              return ok(prefix, {
                 command: 'str_replace',
                 path,
-                result: { failed: true, message, reason: 'workspace_write_failed' },
+                result: {
+                  failed: true,
+                  failureCount: nextFailedCount,
+                  unrecoveredFailureCount: nextUnrecoveredCount,
+                  message,
+                },
               });
             }
-            const isExactFailure = isExactEditFailure(message, path);
-            const nextFailedCount = isExactFailure ? failedCount + 1 : failedCount;
-            if (isExactFailure) failedExactEditCountByPath.set(path, nextFailedCount);
-            const prefix =
-              nextFailedCount >= FAILED_EXACT_EDIT_LIMIT
-                ? `Edit failed: ${message}\n${exactEditFailuresExceededText(path, nextFailedCount)}`
-                : `Edit failed: ${message}. Re-read the smallest relevant range, then retry with a more exact old_str.`;
-            return ok(prefix, {
-              command: 'str_replace',
-              path,
-              result: { failed: true, failureCount: nextFailedCount, message },
-            });
           }
-        }
-        case 'insert': {
-          const line = requireNumber(params.insert_line, 'insert_line', 'insert');
-          const text = requireString(params.new_str, 'new_str', 'insert');
-          if (mutationRequiresView(path)) return recoverableViewRequired(path, 'insert');
-          const failedCount = failedExactEditCountByPath.get(path) ?? 0;
-          if (failedCount >= FAILED_EXACT_EDIT_LIMIT) {
-            return exactEditFailuresExceeded(path, failedCount);
-          }
-          try {
-            const result = await fs.insert(path, line, text);
-            failedExactEditCountByPath.delete(path);
-            changedThisRunPaths.add(path);
-            return ok(`Inserted at ${result.path}:${line}`, { command: 'insert', path, result });
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            const workspaceFailure = workspaceWriteFailureText(path, message);
-            if (workspaceFailure !== null) {
-              return ok(workspaceFailure, {
+          case 'insert': {
+            const line = requireNumber(params.insert_line, 'insert_line', 'insert');
+            const text = requireString(params.new_str, 'new_str', 'insert');
+            if (mutationRequiresView(path)) return recoverableViewRequired(path, 'insert');
+            const failedCount = failedExactEditCountByPath.get(path) ?? 0;
+            const unrecoveredCount = unrecoveredExactEditFailuresByPath.get(path) ?? 0;
+            if (
+              failedCount >= FAILED_EXACT_EDIT_LIMIT ||
+              unrecoveredCount >= MAX_UNRECOVERED_EXACT_EDIT_FAILURES
+            ) {
+              const hardLocked = unrecoveredCount >= MAX_UNRECOVERED_EXACT_EDIT_FAILURES;
+              return exactEditFailuresExceeded(
+                'insert',
+                path,
+                failedCount,
+                unrecoveredCount,
+                hardLocked,
+              );
+            }
+            try {
+              const result = await fs.insert(path, line, text);
+              resetExactEditFailures(path);
+              changedThisRunPaths.add(path);
+              return ok(`Inserted at ${result.path}:${line}`, { command: 'insert', path, result });
+            } catch (err) {
+              signal?.throwIfAborted();
+              const message = err instanceof Error ? err.message : String(err);
+              const workspaceFailure = workspaceWriteFailureText(path, message);
+              if (workspaceFailure !== null) {
+                return ok(workspaceFailure, {
+                  command: 'insert',
+                  path,
+                  result: { failed: true, message, reason: 'workspace_write_failed' },
+                });
+              }
+              return ok(`Edit failed: ${message}. Re-read the target range before retrying.`, {
                 command: 'insert',
                 path,
-                result: { failed: true, message, reason: 'workspace_write_failed' },
+                result: {
+                  failed: true,
+                  failureCount: failedCount,
+                  unrecoveredFailureCount: unrecoveredCount,
+                  message,
+                },
               });
             }
-            return ok(`Edit failed: ${message}. Re-read the target range before retrying.`, {
-              command: 'insert',
-              path,
-              result: { failed: true, failureCount: failedCount, message },
-            });
           }
         }
-      }
+      });
     },
   };
 }
