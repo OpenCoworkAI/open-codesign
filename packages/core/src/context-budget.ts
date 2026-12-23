@@ -63,6 +63,7 @@ export type ContextDegradationTier = 1 | 2 | 3 | 4;
 
 export type ContextDegradationKind =
   | 'drop_candidate_design_system'
+  | 'drop_workspace_changes'
   | 'compact_memory'
   | 'drop_memory'
   | 'trim_reference_url_excerpt'
@@ -104,6 +105,8 @@ export interface TieredContextBudgetInput {
     | undefined;
   /** Session context sections (resource state, design system editor). */
   sessionContext?: string[] | undefined;
+  /** Optional host-computed workspace file/tweak delta since last completed run (degraded at Tier 2). */
+  workspaceChangesContext?: string | undefined;
   /** Memory context sections (global user memory + workspace MEMORY.md). */
   memoryContext?: string[] | undefined;
   /** Candidate codebase design-system scan. */
@@ -202,6 +205,7 @@ interface TieredState {
   formattedDesignMd: string | undefined;
   invalidDesignMd: { errors: string[]; raw: string } | undefined;
   sessionContext: string[];
+  workspaceChangesContext: string | undefined;
   memoryContext: string[];
   designSystem: StoredDesignSystem | null;
   attachments: AttachmentContext[];
@@ -217,6 +221,7 @@ function cloneState(s: TieredState): TieredState {
       ? { errors: [...s.invalidDesignMd.errors], raw: s.invalidDesignMd.raw }
       : undefined,
     sessionContext: [...s.sessionContext],
+    workspaceChangesContext: s.workspaceChangesContext,
     memoryContext: [...s.memoryContext],
     designSystem: s.designSystem ? { ...s.designSystem } : null,
     attachments: s.attachments.map((att) => ({ ...att })),
@@ -283,6 +288,9 @@ function renderUserPrompt(
     buildContextSections({
       ...(projectDesignContext.length > 0 ? { projectDesignContext } : {}),
       ...(state.sessionContext.length > 0 ? { sessionContext: state.sessionContext } : {}),
+      ...(state.workspaceChangesContext?.trim()
+        ? { workspaceChangesContext: state.workspaceChangesContext }
+        : {}),
       ...(state.memoryContext.length > 0 ? { memoryContext: state.memoryContext } : {}),
       ...(state.designSystem !== null ? { designSystem: state.designSystem } : {}),
       ...(state.attachments.length > 0 ? { attachments: state.attachments } : {}),
@@ -398,6 +406,8 @@ function describeDegradationForError(kind: ContextDegradationKind): string {
   switch (kind) {
     case 'drop_candidate_design_system':
       return 'candidate design-system scan';
+    case 'drop_workspace_changes':
+      return 'workspace change summary';
     case 'compact_memory':
       return 'memory summary';
     case 'drop_memory':
@@ -458,6 +468,7 @@ export function planTieredContextBudget(
       ? { errors: [...input.invalidDesignMd.errors], raw: input.invalidDesignMd.raw }
       : undefined,
     sessionContext: [...(input.sessionContext ?? [])],
+    workspaceChangesContext: input.workspaceChangesContext,
     memoryContext: [...(input.memoryContext ?? [])],
     designSystem: input.designSystem ?? null,
     attachments: (input.attachments ?? []).map((att) => ({ ...att })),
@@ -527,7 +538,13 @@ export function planTieredContextBudget(
     });
   }
 
-  // Tier 2 (hard overflow only): compact then drop memory context.
+  // Tier 2 (hard overflow only): drop optional workspace-changes summary, then compact/drop memory context.
+  if (current.available < 0 && state.workspaceChangesContext?.trim()) {
+    tryCommit(2, 'drop_workspace_changes', false, (draft) => {
+      draft.workspaceChangesContext = undefined;
+    });
+  }
+
   if (current.available < 0 && state.memoryContext.length > 0) {
     const workspaceMemoryPath = findWorkspaceMemoryPath(input.canViewWorkspacePath);
     const workspaceDiskContent = workspaceMemoryPath

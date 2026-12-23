@@ -313,6 +313,7 @@ export function formatReferenceUrl(
 export function buildContextSections(input: {
   projectDesignContext?: string[] | undefined;
   sessionContext?: string[] | undefined;
+  workspaceChangesContext?: string | undefined;
   designSystem?: StoredDesignSystem | null | undefined;
   attachments?: AttachmentContext[] | undefined;
   referenceUrl?: ReferenceUrlContext | null | undefined;
@@ -329,6 +330,9 @@ export function buildContextSections(input: {
     for (const section of input.sessionContext) {
       if (section.length > 0) sections.push(section);
     }
+  }
+  if (input.workspaceChangesContext?.trim()) {
+    sections.push(input.workspaceChangesContext);
   }
   if (input.memoryContext) {
     for (const section of input.memoryContext) {

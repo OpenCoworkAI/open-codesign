@@ -234,6 +234,34 @@ export interface TruncateTextOptions {
   sliceToBudget?: ((text: string, maxEquivBytes: number) => string) | undefined;
 }
 
+/**
+ * Linear-time ATX heading parser (`#`–`###` followed by whitespace, trimming
+ * optional trailing closing `#` sequence). Avoids polynomial regex backtracking
+ * on untrusted Markdown input.
+ */
+function parseMarkdownHeadingLine(trimmed: string): { level: string; title: string } | null {
+  let hashCount = 0;
+  while (hashCount < trimmed.length && hashCount < 4 && trimmed.charCodeAt(hashCount) === 0x23) {
+    hashCount += 1;
+  }
+  if (hashCount === 0 || hashCount > 3 || hashCount >= trimmed.length) return null;
+  const afterHashes = trimmed.charCodeAt(hashCount);
+  if (afterHashes !== 0x20 && afterHashes !== 0x09) return null;
+
+  let end = trimmed.length;
+  while (end > hashCount && trimmed.charCodeAt(end - 1) <= 0x20) end -= 1;
+  let trailingHashes = end;
+  while (trailingHashes > hashCount && trimmed.charCodeAt(trailingHashes - 1) === 0x23) {
+    trailingHashes -= 1;
+  }
+  if (trailingHashes < end) {
+    end = trailingHashes;
+  }
+  const title = trimmed.slice(hashCount, end).trim();
+  if (title.length === 0) return null;
+  return { level: trimmed.slice(0, hashCount), title };
+}
+
 function scanOmittedMarkdownHeadings(
   lines: readonly string[],
   startIndex: number,
@@ -265,11 +293,9 @@ function scanOmittedMarkdownHeadings(
       continue;
     }
     if (i < startIndex || inFence) continue;
-    const match = /^(#{1,3})\s+(.+?)\s*#*$/.exec(trimmed);
-    if (!match) continue;
-    const level = match[1] ?? '##';
-    const title = (match[2] ?? '').trim();
-    if (title.length === 0) continue;
+    const parsed = parseMarkdownHeadingLine(trimmed);
+    if (parsed === null) continue;
+    const { level, title } = parsed;
     const boundedTitle =
       estimateEquivBytes(title) > 60 ? `${sliceToEquivBytes(title, 56).trimEnd()}…` : title;
     headings.push({
@@ -279,6 +305,21 @@ function scanOmittedMarkdownHeadings(
     if (headings.length >= maxHeadings) break;
   }
   return headings;
+}
+
+/**
+ * Scans Markdown `#`–`###` headings with 1-indexed line numbers while ignoring
+ * headings inside fenced code blocks (backticks or tildes). Shared between
+ * truncation footers and `DESIGN.md` artifact maps.
+ */
+export function scanMarkdownHeadings(
+  source: string,
+  opts: { startLine?: number | undefined; maxHeadings?: number | undefined } = {},
+): OmittedMarkdownHeading[] {
+  const lines = source.split('\n');
+  const startLine = Math.max(1, Math.floor(opts.startLine ?? 1));
+  const maxHeadings = Math.max(1, Math.floor(opts.maxHeadings ?? 16));
+  return scanOmittedMarkdownHeadings(lines, startLine - 1, 0, maxHeadings);
 }
 
 /**
