@@ -1756,6 +1756,15 @@
     "use": "Usar este sistema",
     "fork": "Criar minha própria cópia",
     "edit": "Editar sistema",
+    "refineBoard": "Refinar painel com IA",
+    "refineBoardPrompt": "Leia a versão completa mais recente de DESIGN.md e App.jsx, carregue skill(\"design-system-board\") e refine App.jsx em um painel interativo no estilo Show-don't-tell que incorpore cada princípio de layout, tipografia, superfície e componente de DESIGN.md sem listas de texto Do/Don't. Cubra todos os tokens declarados com âncoras data-design-system detalhadas, mantenha data-design-system-canvas no contêiner intrínseco, mantenha o painel 100% offline sem fontes ou URLs externas, verifique com preview() e finalize com done().",
+    "resetSample": "Redefinir exemplo a partir do DESIGN.md",
+    "resetSampleTitle": "Redefinir painel de exemplo",
+    "resetSampleConfirm": "Regenerar App.jsx a partir do DESIGN.md atual? Edições personalizadas em App.jsx serão substituídas e a validação em cache será limpa.",
+    "sampleModeCustom": "Painel personalizado",
+    "sampleModeCustomHint": "Este painel possui JSX personalizado fora dos dados gerados e não será sobrescrito automaticamente.",
+    "checkWarnings": "Avisos · {{count}}",
+    "warningsHint": "Observações não bloqueantes da verificação da prévia. O sistema ainda pode ser marcado como pronto.",
     "validate": "Verificar e salvar",
     "checking": "Verificando…",
     "export": "Exportar DESIGN.md",
@@ -1777,6 +1786,6 @@
     "createFailed": "Não foi possível criar o design. Tente novamente.",
     "saveFromDesign": "Salvar como sistema de design",
     "back": "Voltar aos sistemas",
-    "createPrompt": "Crie um sistema de design reutilizável neste espaço de trabalho com os requisitos a seguir. Atualize DESIGN.md e App.jsx em conjunto, implemente as regras de componentes e layout, preserve os mapeamentos de data-design-system, teste as interações com preview() e finalize com done(). Os materiais de referência podem ser anexados à conversa."
+    "createPrompt": "Crie um sistema de design reutilizável neste espaço de trabalho com os requisitos a seguir. Carregue skill(\"design-system-board\"), defina tokens e princípios canônicos em DESIGN.md e construa um painel App.jsx no estilo Show-don't-tell que incorpore esses princípios em seu layout, hierarquia e em um trecho interativo representativo (sem listas de texto Do/Don't nem modelos genéricos 2×2). Cubra todos os tokens com âncoras data-design-system, preserve data-design-system-canvas no contêiner intrínseco, mantenha 100% offline sem URLs externas, verifique com preview() e finalize com done(). Os materiais de referência podem ser anexados à conversa."
   }
 }

@@ -906,6 +906,12 @@ const api = {
         schemaVersion: 1,
         designId,
       }) as Promise<LibraryDesignSystemDetail | null>,
+    resetSample: (id: string, expectedFingerprint: string) =>
+      ipcRenderer.invoke('design-systems:v1:reset-sample', {
+        schemaVersion: 1,
+        id,
+        expectedFingerprint,
+      }) as Promise<LibraryDesignSystemDetail>,
     remove: (id: string) =>
       ipcRenderer.invoke('design-systems:v1:delete', { schemaVersion: 1, id }) as Promise<void>,
     export: (id: string) =>

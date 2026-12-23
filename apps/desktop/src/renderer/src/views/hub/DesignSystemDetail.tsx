@@ -1,6 +1,6 @@
 import { useT, useTranslation } from '@open-codesign/i18n';
 import type { LibraryDesignSystemDetail } from '@open-codesign/shared';
-import { ArrowLeft, Check, ChevronDown, FileText, Maximize2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, ChevronDown, FileText, Maximize2 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 
@@ -198,6 +198,7 @@ export function DesignSystemDetail({
   const { i18n } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   const { system } = detail;
+  const warnings = system.warnings ?? [];
   useEffect(() => {
     heading.current?.focus();
   }, []);
@@ -231,6 +232,12 @@ export function DesignSystemDetail({
             </span>
             <p>{t(system.status === 'ready' ? 'library.readyHint' : 'library.draftHint')}</p>
           </div>
+          {!system.builtin && system.sampleMode === 'custom' && (
+            <div className="system-detail-sample-mode" data-design-system-sample-mode="custom">
+              <strong>{t('library.sampleModeCustom')}</strong>
+              <span>{t('library.sampleModeCustomHint')}</span>
+            </div>
+          )}
           <div className="system-detail-actions">{children}</div>
           {error && (
             <p className="system-error" role="alert">
@@ -244,6 +251,20 @@ export function DesignSystemDetail({
               <ul>
                 {system.issues.map((issue, index) => (
                   <li key={`${index}:${issue}`}>{issue}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {warnings.length > 0 && (
+            <details className="system-detail-warnings" data-design-system-warnings>
+              <summary>
+                <AlertTriangle size={14} />
+                {t('library.checkWarnings', { count: warnings.length })}
+              </summary>
+              <p>{t('library.warningsHint')}</p>
+              <ul>
+                {warnings.map((warning, index) => (
+                  <li key={`${index}:${warning}`}>{warning}</li>
                 ))}
               </ul>
             </details>

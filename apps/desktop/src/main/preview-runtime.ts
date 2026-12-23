@@ -38,6 +38,8 @@ export interface RunPreviewOptions extends CorePreviewOptions {
   workspaceRoot: string;
 }
 
+export type BoardCheck = NonNullable<PreviewResult['boardCheck']>;
+
 const LOAD_TIMEOUT_MS = 15_000;
 const SETTLE_AFTER_LOAD_MS = 800;
 const MAX_CONSOLE_ENTRIES = 50;
@@ -81,19 +83,27 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
     return emptyFail(err instanceof Error ? err.message : String(err));
   }
 
+  const disableRemoteFonts = Boolean(opts.disableRemoteFonts || opts.boardProbe);
+  const guardNavigation = (opts.steps?.length ?? 0) > 0 || Boolean(opts.boardProbe);
+
   let html: string;
   try {
-    html = await buildWorkspacePreviewDocument(source, absWorkspace, sourcePath);
+    html = await buildWorkspacePreviewDocument(source, absWorkspace, sourcePath, {
+      disableRemoteFonts,
+    });
   } catch (err) {
     return emptyFail(err instanceof Error ? err.message : String(err));
   }
 
   const consoleErrors: PreviewResult['consoleErrors'] = [];
   const assetErrors: PreviewResult['assetErrors'] = [];
-  const ignoreOptionalRuntimeFontFailures = previewIncludesRuntimeFontLinks(html);
+  const ignoreOptionalRuntimeFontFailures =
+    !disableRemoteFonts && previewIncludesRuntimeFontLinks(html);
   const startTs = Date.now();
   let steps: PreviewResult['steps'];
+  let boardCheck: BoardCheck | undefined;
   let navigationFailure: string | undefined;
+  let externalRequestsAttempted = 0;
   let report: PreviewResult | undefined;
   const hasSteps = (opts.steps?.length ?? 0) > 0;
   try {
@@ -159,15 +169,18 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         const previewFilePath = join(tmpdir(), `codesign-preview-${randomUUID()}`, 'preview.html');
         const previewUrl = pathToFileURL(previewFilePath).href;
         let initialNavigation = true;
-        if (hasSteps) {
+        if (guardNavigation) {
           await page.evaluateOnNewDocument(
-            `window.open = () => { throw new Error('Preview interactions cannot open another document'); };`,
+            `Object.defineProperty(window, 'open', { value: () => { throw new Error('Preview interactions cannot open another document'); }, writable: false, configurable: false });`,
           );
         }
         await page.setRequestInterception(true);
         page.on('request', (req: HTTPRequest) => {
-          if (hasSteps && req.isNavigationRequest()) {
+          if (guardNavigation && req.isNavigationRequest()) {
             if (!initialNavigation || req.url() !== previewUrl) {
+              if (disableRemoteFonts && isExternalRequestUrl(req.url())) {
+                externalRequestsAttempted += 1;
+              }
               navigationFailure = 'Navigation outside the current preview document is not allowed';
               // ERR_ABORTED keeps the source document instead of displaying Chrome's error page.
               void req.abort('aborted').catch((error: unknown) => {
@@ -176,6 +189,11 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
               return;
             }
             initialNavigation = false;
+          }
+          if (disableRemoteFonts && isExternalRequestUrl(req.url())) {
+            externalRequestsAttempted += 1;
+            void req.abort('blockedbyclient').catch(() => {});
+            return;
           }
           void handlePreviewRequest(req, absWorkspace, previewFilePath, html);
         });
@@ -195,6 +213,24 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         if (opts.steps !== undefined) {
           steps = await runPreviewSteps(page, opts.steps, opts.signal, () => navigationFailure);
         }
+        // Capture board thumbnails before runBoardProbe clicks an interactive control
+        // so validated design-system previews reflect the initial rendered state.
+        let preBoardProbeScreenshot: string | undefined;
+        if (opts.boardProbe && opts.vision) {
+          const png = await boundedPreview(
+            page.screenshot({ type: 'png', encoding: 'base64' }),
+            2000,
+            opts.signal,
+          );
+          preBoardProbeScreenshot = `data:image/png;base64,${png}`;
+        }
+        if (opts.boardProbe) {
+          boardCheck = await runBoardProbe(page, opts.signal, () => ({
+            navigationFailure,
+            errorCount: consoleErrors.filter((entry) => entry.level === 'error').length,
+            assetCount: assetErrors.length,
+          }));
+        }
 
         const metrics = await boundedPreview(
           page.evaluate(() => {
@@ -212,12 +248,23 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
           opts.signal,
         );
         const failedStep = steps?.find((step) => !step.ok);
+        const boardFailure =
+          opts.boardProbe && boardCheck
+            ? !boardCheck.visibleRootContent
+              ? 'Design system board rendered no visible content inside #root'
+              : boardCheck.interactiveAttempted && !boardCheck.interactiveOk
+                ? (boardCheck.interactiveReason ?? 'Board interaction failed')
+                : undefined
+            : undefined;
         const reason = failedStep
           ? `Step ${failedStep.index + 1} (${failedStep.action} ${failedStep.selector}): ${failedStep.reason}`
-          : navigationFailure;
+          : (navigationFailure ?? boardFailure);
+        const blockingConsoleErrors = opts.boardProbe
+          ? consoleErrors.filter((entry) => entry.level === 'error')
+          : consoleErrors;
 
         const result: PreviewResult = {
-          ok: !reason && consoleErrors.length === 0 && assetErrors.length === 0,
+          ok: !reason && blockingConsoleErrors.length === 0 && assetErrors.length === 0,
           consoleErrors,
           assetErrors,
           metrics: {
@@ -227,6 +274,8 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
             loadMs: Date.now() - startTs,
           },
           ...(steps !== undefined ? { steps } : {}),
+          ...(boardCheck !== undefined ? { boardCheck } : {}),
+          ...(disableRemoteFonts ? { externalRequestsAttempted } : {}),
           ...(reason ? { reason } : {}),
         };
 
@@ -240,12 +289,16 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         }
 
         if (opts.vision) {
-          const png = await boundedPreview(
-            page.screenshot({ type: 'png', encoding: 'base64' }),
-            2000,
-            opts.signal,
-          );
-          result.screenshot = `data:image/png;base64,${png}`;
+          if (preBoardProbeScreenshot !== undefined) {
+            result.screenshot = preBoardProbeScreenshot;
+          } else {
+            const png = await boundedPreview(
+              page.screenshot({ type: 'png', encoding: 'base64' }),
+              2000,
+              opts.signal,
+            );
+            result.screenshot = `data:image/png;base64,${png}`;
+          }
         } else {
           result.domOutline = await boundedPreview(
             page.evaluate(() => {
@@ -286,7 +339,13 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
             opts.signal,
           );
         }
-        result.ok = result.ok && consoleErrors.length === 0 && assetErrors.length === 0;
+        const finalBlockingConsole = opts.boardProbe
+          ? consoleErrors.filter((entry) => entry.level === 'error')
+          : consoleErrors;
+        result.ok = result.ok && finalBlockingConsole.length === 0 && assetErrors.length === 0;
+        if (disableRemoteFonts) {
+          result.externalRequestsAttempted = externalRequestsAttempted;
+        }
         report = result;
       },
     );
@@ -353,12 +412,315 @@ export async function buildWorkspacePreviewDocument(
   source: string,
   workspaceRoot: string,
   sourcePath: string,
+  opts?: { disableRemoteFonts?: boolean | undefined },
 ): Promise<string> {
   const absoluteSource = await resolveSafeWorkspaceChildPath(workspaceRoot, sourcePath);
   return buildPreviewDocument(source, {
     path: sourcePath,
     baseHref: pathToFileURL(`${dirname(absoluteSource)}${sep}`).href,
+    ...(opts?.disableRemoteFonts !== undefined
+      ? { disableRemoteFonts: opts.disableRemoteFonts }
+      : {}),
   });
+}
+
+export function isExternalRequestUrl(rawUrl: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === 'http:' ||
+    url.protocol === 'https:' ||
+    url.protocol === 'ws:' ||
+    url.protocol === 'wss:'
+  );
+}
+
+interface BoardProbeErrorSnapshot {
+  navigationFailure: string | undefined;
+  errorCount: number;
+  assetCount: number;
+}
+
+interface RawBoardDomProbe {
+  visibleRootContent: boolean;
+  rootVisibleElements: number;
+  rootHeight: number;
+  rootTextLength: number;
+  rootVisualElements: number;
+  hasCanvas: boolean;
+  canvasWidth: number;
+  canvasHeight: number;
+  anchorCount: number;
+  anchorKeys: string[];
+  target?: { x: number; y: number; label: string };
+}
+
+async function runBoardProbe(
+  page: {
+    evaluate: <T>(fn: () => T) => Promise<T>;
+    mouse: { click(x: number, y: number): Promise<void> };
+  },
+  signal: AbortSignal | undefined,
+  getErrorState: () => BoardProbeErrorSnapshot,
+): Promise<BoardCheck> {
+  const probed = await boundedPreview(
+    page.evaluate((): RawBoardDomProbe => {
+      interface DomRect {
+        x: number;
+        y: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+      }
+      interface DomEl {
+        tagName: string;
+        innerText?: string;
+        parentElement: DomEl | null;
+        getAttribute(name: string): string | null;
+        getBoundingClientRect(): DomRect;
+        getClientRects(): { length: number };
+        querySelector(selector: string): DomEl | null;
+        querySelectorAll(selector: string): ArrayLike<DomEl>;
+        matches(selector: string): boolean;
+        closest(selector: string): DomEl | null;
+        contains(el: DomEl | null): boolean;
+        scrollIntoView(options: { block: string; inline: string }): void;
+      }
+      interface StyleLike {
+        display: string;
+        visibility: string;
+        opacity: string;
+        backgroundColor: string;
+        backgroundImage: string;
+        borderTopWidth: string;
+        borderTopStyle: string;
+        borderTopColor: string;
+        borderLeftWidth: string;
+        borderLeftStyle: string;
+        borderLeftColor: string;
+      }
+      // @ts-expect-error browser context
+      const doc = document as {
+        getElementById(id: string): DomEl | null;
+        documentElement: { clientWidth: number; clientHeight: number };
+        elementFromPoint(x: number, y: number): DomEl | null;
+        defaultView: {
+          location: { href: string };
+          getComputedStyle(el: DomEl): StyleLike;
+        };
+      };
+      const root = doc.getElementById('root');
+      if (!root) {
+        return {
+          visibleRootContent: false,
+          rootVisibleElements: 0,
+          rootHeight: 0,
+          rootTextLength: 0,
+          rootVisualElements: 0,
+          hasCanvas: false,
+          canvasWidth: 0,
+          canvasHeight: 0,
+          anchorCount: 0,
+          anchorKeys: [],
+        };
+      }
+      const skipTags = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TITLE', 'NOSCRIPT']);
+      const isTransparent = (color: string) =>
+        !color || color === 'transparent' || color === 'rgba(0, 0, 0, 0)';
+      const isVisible = (el: DomEl): boolean => {
+        if (el.getClientRects().length === 0) return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        for (let cur: DomEl | null = el; cur; cur = cur.parentElement) {
+          const style = doc.defaultView.getComputedStyle(cur);
+          if (
+            style.display === 'none' ||
+            style.visibility === 'hidden' ||
+            Number(style.opacity) === 0
+          ) {
+            return false;
+          }
+        }
+        return true;
+      };
+
+      const descendants = Array.from(root.querySelectorAll('*'));
+      let rootVisibleElements = 0;
+      let rootVisualElements = 0;
+      let minTop = Number.POSITIVE_INFINITY;
+      let maxBottom = Number.NEGATIVE_INFINITY;
+      for (const el of descendants) {
+        if (skipTags.has(el.tagName)) continue;
+        if (!isVisible(el)) continue;
+        const rect = el.getBoundingClientRect();
+        rootVisibleElements += 1;
+        if (rect.top < minTop) minTop = rect.top;
+        if (rect.bottom > maxBottom) maxBottom = rect.bottom;
+        if (el.tagName === 'SVG' || el.tagName === 'IMG' || el.tagName === 'CANVAS') {
+          rootVisualElements += 1;
+        } else {
+          const style = doc.defaultView.getComputedStyle(el);
+          const hasBg = !isTransparent(style.backgroundColor) || style.backgroundImage !== 'none';
+          const hasBorder =
+            (Number.parseFloat(style.borderTopWidth) > 0 &&
+              style.borderTopStyle !== 'none' &&
+              !isTransparent(style.borderTopColor)) ||
+            (Number.parseFloat(style.borderLeftWidth) > 0 &&
+              style.borderLeftStyle !== 'none' &&
+              !isTransparent(style.borderLeftColor));
+          if (hasBg || hasBorder) rootVisualElements += 1;
+        }
+      }
+      const rootHeight =
+        rootVisibleElements > 0 && Number.isFinite(minTop) && Number.isFinite(maxBottom)
+          ? Math.max(0, Math.round(maxBottom - minTop))
+          : 0;
+      const rootTextLength =
+        rootVisibleElements > 0 ? (root.innerText ?? '').replace(/\s+/g, ' ').trim().length : 0;
+      const visibleRootContent =
+        rootVisibleElements > 0 && rootHeight > 0 && (rootTextLength > 0 || rootVisualElements > 0);
+
+      const canvas = root.querySelector('[data-design-system-canvas]');
+      const canvasVisible = Boolean(canvas && isVisible(canvas));
+      const canvasRect = canvasVisible && canvas ? canvas.getBoundingClientRect() : null;
+
+      const anchorNodes = Array.from(root.querySelectorAll('[data-design-system]'));
+      const uniqueKeys = new Set<string>();
+      for (const node of anchorNodes) {
+        const key = node.getAttribute('data-design-system')?.trim();
+        if (key && uniqueKeys.size < 200) uniqueKeys.add(key);
+      }
+
+      // Safely pick ONE visible, enabled, unobstructed interactive control inside #root.
+      let target: { x: number; y: number; label: string } | undefined;
+      const prioritySelectors = [
+        '[data-design-system-role="primary-button"]',
+        '[role="tab"]',
+        'button',
+      ];
+      for (const selector of prioritySelectors) {
+        if (target) break;
+        const candidates = Array.from(root.querySelectorAll(selector));
+        for (const el of candidates) {
+          if (!isVisible(el)) continue;
+          if (el.matches(':disabled') || el.closest('[inert], [aria-disabled="true"]')) continue;
+          const anchor = el.closest('a[href]');
+          if (anchor) {
+            if (anchor.getAttribute('download') !== null) continue;
+            if (anchor.getAttribute('target') === '_blank') continue;
+            try {
+              const targetUrl = new URL(
+                anchor.getAttribute('href') ?? '',
+                doc.defaultView.location.href,
+              );
+              const currentUrl = new URL(doc.defaultView.location.href);
+              targetUrl.hash = '';
+              currentUrl.hash = '';
+              if (targetUrl.href !== currentUrl.href) continue;
+            } catch {
+              continue;
+            }
+          }
+          const form = el.closest('form');
+          const formTarget = el.getAttribute('formtarget') ?? form?.getAttribute('target');
+          if (formTarget && formTarget !== '_self') continue;
+          el.scrollIntoView({ block: 'center', inline: 'center' });
+          const rect = el.getBoundingClientRect();
+          const x =
+            (Math.max(0, rect.x) + Math.min(doc.documentElement.clientWidth, rect.x + rect.width)) /
+            2;
+          const y =
+            (Math.max(0, rect.y) +
+              Math.min(doc.documentElement.clientHeight, rect.y + rect.height)) /
+            2;
+          const hit = doc.elementFromPoint(x, y);
+          if (!hit || (!el.contains(hit) && hit !== el)) continue;
+          const textSnippet = (el.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 48);
+          target = {
+            x,
+            y,
+            label: textSnippet ? `${selector} (${textSnippet})` : selector,
+          };
+          break;
+        }
+      }
+
+      return {
+        visibleRootContent,
+        rootVisibleElements,
+        rootHeight,
+        rootTextLength,
+        rootVisualElements,
+        hasCanvas: canvasVisible,
+        canvasWidth: canvasRect ? Math.round(canvasRect.width) : 0,
+        canvasHeight: canvasRect ? Math.round(canvasRect.height) : 0,
+        anchorCount: anchorNodes.length,
+        anchorKeys: [...uniqueKeys],
+        ...(target ? { target } : {}),
+      };
+    }),
+    2500,
+    signal,
+  );
+
+  let interactiveAttempted = false;
+  let interactiveTarget: string | undefined;
+  let interactiveOk = true;
+  let interactiveReason: string | undefined;
+
+  if (probed.target) {
+    interactiveAttempted = true;
+    interactiveTarget = probed.target.label;
+    const before = getErrorState();
+    try {
+      await boundedPreview(page.mouse.click(probed.target.x, probed.target.y), 2000, signal);
+      await boundedPreview(new Promise<void>((resolve) => setTimeout(resolve, 120)), 300, signal);
+      const after = getErrorState();
+      if (after.navigationFailure) {
+        interactiveOk = false;
+        interactiveReason = after.navigationFailure;
+      } else if (after.errorCount > before.errorCount) {
+        interactiveOk = false;
+        interactiveReason = 'Board interaction triggered a runtime error';
+      } else if (after.assetCount > before.assetCount) {
+        interactiveOk = false;
+        interactiveReason = 'Board interaction triggered a failing asset request';
+      }
+      await boundedPreview(
+        page.evaluate(() => {
+          // @ts-expect-error browser context
+          window.scrollTo(0, 0);
+        }),
+        1000,
+        signal,
+      ).catch(() => {});
+    } catch (error) {
+      interactiveOk = false;
+      interactiveReason = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  return {
+    visibleRootContent: probed.visibleRootContent,
+    rootVisibleElements: probed.rootVisibleElements,
+    rootHeight: probed.rootHeight,
+    rootTextLength: probed.rootTextLength,
+    rootVisualElements: probed.rootVisualElements,
+    hasCanvas: probed.hasCanvas,
+    canvasWidth: probed.canvasWidth,
+    canvasHeight: probed.canvasHeight,
+    anchorCount: probed.anchorCount,
+    anchorKeys: probed.anchorKeys,
+    interactiveAttempted,
+    ...(interactiveTarget ? { interactiveTarget } : {}),
+    interactiveOk,
+    ...(interactiveReason ? { interactiveReason } : {}),
+  };
 }
 
 export async function isPreviewFileUrlAllowed(

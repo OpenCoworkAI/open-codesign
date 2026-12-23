@@ -1764,6 +1764,15 @@
     "use": "Usar este sistema",
     "fork": "Crear mi propia copia",
     "edit": "Editar sistema",
+    "refineBoard": "Perfeccionar tablero con IA",
+    "refineBoardPrompt": "Lee la versión completa más reciente de DESIGN.md y App.jsx, carga skill(\"design-system-board\") y perfecciona App.jsx como un tablero interactivo de tipo Show-don't-tell que integre cada principio de distribución, tipografía, superficie y componente de DESIGN.md sin listas de texto Do/Don't. Cubre todos los tokens declarados con anclas data-design-system detalladas, mantén data-design-system-canvas en el contenedor intrínseco, mantén el tablero 100 % sin conexión y sin fuentes ni URLs externas, inspecciona con preview() y finaliza con done().",
+    "resetSample": "Restablecer ejemplo desde DESIGN.md",
+    "resetSampleTitle": "Restablecer tablero de ejemplo",
+    "resetSampleConfirm": "¿Regenerar App.jsx a partir del DESIGN.md actual? Se reemplazarán los cambios personalizados en App.jsx y se borrará la validación en caché.",
+    "sampleModeCustom": "Tablero personalizado",
+    "sampleModeCustomHint": "Este tablero contiene JSX personalizado fuera de los datos generados y no se sobrescribirá automáticamente.",
+    "checkWarnings": "Avisos · {{count}}",
+    "warningsHint": "Notas no bloqueantes de la comprobación de vista previa. El sistema aún puede marcarse como listo.",
     "validate": "Comprobar y guardar",
     "checking": "Comprobando…",
     "export": "Exportar DESIGN.md",
@@ -1785,6 +1794,6 @@
     "createFailed": "No se pudo crear el diseño. Inténtalo de nuevo.",
     "saveFromDesign": "Guardar como sistema de diseño",
     "back": "Volver a los sistemas",
-    "createPrompt": "Crea un sistema de diseño reutilizable en este espacio de trabajo con los siguientes requisitos. Actualiza DESIGN.md y App.jsx a la vez, implementa las reglas de componentes y distribución, conserva las correspondencias de data-design-system, prueba las interacciones con preview() y termina con done(). Puedes adjuntar materiales de referencia en la conversación."
+    "createPrompt": "Crea un sistema de diseño reutilizable en este espacio de trabajo con los siguientes requisitos. Carga skill(\"design-system-board\"), define tokens y principios canónicos en DESIGN.md y construye un tablero App.jsx de tipo Show-don't-tell que refleje esos principios en su distribución, jerarquía y un fragmento interactivo representativo (sin listas de texto Do/Don't ni plantillas genéricas 2×2). Cubre todos los tokens con anclas data-design-system, conserva data-design-system-canvas en el contenedor intrínseco, mantén el tablero 100 % sin conexión y sin URLs externas, comprueba con preview() y termina con done(). Puedes adjuntar materiales de referencia en la conversación."
   }
 }

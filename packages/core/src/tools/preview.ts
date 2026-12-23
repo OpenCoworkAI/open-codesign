@@ -148,6 +148,24 @@ export const LayoutIssue = Type.Object({
 });
 export type LayoutIssue = Static<typeof LayoutIssue>;
 
+export const BoardCheck = Type.Object({
+  visibleRootContent: Type.Boolean(),
+  rootVisibleElements: Type.Integer(),
+  rootHeight: Type.Number(),
+  rootTextLength: Type.Integer(),
+  rootVisualElements: Type.Integer(),
+  hasCanvas: Type.Boolean(),
+  canvasWidth: Type.Number(),
+  canvasHeight: Type.Number(),
+  anchorCount: Type.Integer(),
+  anchorKeys: Type.Array(Type.String(), { maxItems: 200 }),
+  interactiveAttempted: Type.Boolean(),
+  interactiveTarget: Type.Optional(Type.String()),
+  interactiveOk: Type.Boolean(),
+  interactiveReason: Type.Optional(Type.String()),
+});
+export type BoardCheck = Static<typeof BoardCheck>;
+
 export const PreviewResult = Type.Object({
   ok: Type.Boolean(),
   /** Set only when capabilities.vision === true. */
@@ -166,6 +184,8 @@ export const PreviewResult = Type.Object({
   warnings: Type.Optional(Type.Array(Type.String(), { maxItems: MAX_PREVIEW_WARNINGS })),
   layoutIssues: Type.Optional(Type.Array(LayoutIssue, { maxItems: MAX_LAYOUT_ISSUES })),
   visibleText: Type.Optional(Type.String()),
+  boardCheck: Type.Optional(BoardCheck),
+  externalRequestsAttempted: Type.Optional(Type.Integer()),
   steps: Type.Optional(
     Type.Array(
       Type.Object({
@@ -194,6 +214,14 @@ export function trimPreviewResult(result: PreviewResult): PreviewResult {
       : {}),
     ...(result.layoutIssues !== undefined
       ? { layoutIssues: result.layoutIssues.slice(0, MAX_LAYOUT_ISSUES) }
+      : {}),
+    ...(result.boardCheck !== undefined
+      ? {
+          boardCheck: {
+            ...result.boardCheck,
+            anchorKeys: result.boardCheck.anchorKeys.slice(0, 200),
+          },
+        }
       : {}),
   };
 }
@@ -239,6 +267,10 @@ function previewContent(summary: string, result: PreviewResult): Array<TextConte
 export type RunPreviewOptions = Omit<PreviewInput, 'vision'> & {
   vision: boolean;
   signal?: AbortSignal;
+  /** Run the protected design-system board probe inside `#root` and force navigation/offline guards. */
+  boardProbe?: boolean | undefined;
+  /** Skip automatic Google Fonts injection and track external network requests. */
+  disableRemoteFonts?: boolean | undefined;
 };
 export type RunPreviewFn = (opts: RunPreviewOptions) => Promise<PreviewResult>;
 
