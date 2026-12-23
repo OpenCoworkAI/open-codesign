@@ -16,6 +16,7 @@ import {
 } from '@open-codesign/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActiveRunMessages } from './active-messages';
+import { modelSupportsConfirmedVision } from './agent';
 import { buildDesignContextPack } from './design-context';
 import { formatMemoryContext } from './memory';
 import { inspectWorkspaceFiles } from './workspace-inspection';
@@ -3541,4 +3542,19 @@ it.each([
     expect(reply).not.toHaveProperty('nativeSearch');
     expect(reply).toMatchObject({ content: [{ type: 'text', text: 'Done.' }] });
   }
+});
+
+describe('modelSupportsConfirmedVision', () => {
+  it('detects confirmed vision models and rejects known text-only or unknown openai-chat models', () => {
+    expect(modelSupportsConfirmedVision('anthropic', 'anthropic', 'claude-sonnet-4-6')).toBe(true);
+    expect(modelSupportsConfirmedVision('openai', 'openai-responses', 'gpt-4o')).toBe(true);
+    expect(modelSupportsConfirmedVision('openai', 'openai-responses', 'o3-mini')).toBe(false);
+    expect(modelSupportsConfirmedVision('custom', 'openai-chat', 'deepseek-chat')).toBe(false);
+    expect(modelSupportsConfirmedVision('custom', 'openai-chat', 'deepseek-reasoner')).toBe(false);
+    expect(modelSupportsConfirmedVision('custom', 'openai-chat', 'qwen2.5-coder-32b')).toBe(false);
+    expect(modelSupportsConfirmedVision('custom', 'openai-chat', 'mystery-text-model')).toBe(false);
+    expect(modelSupportsConfirmedVision('custom', 'openai-chat', 'qwen3.6-35b-a3b')).toBe(true);
+    expect(modelSupportsConfirmedVision('custom', 'openai-chat', 'kimi-k2.5')).toBe(true);
+    expect(modelSupportsConfirmedVision('custom', 'openai-chat', 'qwen2.5-vl-72b')).toBe(true);
+  });
 });

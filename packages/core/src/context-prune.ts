@@ -498,6 +498,73 @@ function compactTailSkillToBudget(
   return { ...(original as object), content: nextContent } as unknown as AgentMessage;
 }
 
+const DEFAULT_DROPPED_IMAGE_STUB =
+  '[prior tool image dropped — use view() or text-only preview if needed]';
+const MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES = 320;
+
+function viewportLabel(width: number): 'mobile' | 'tablet' | 'desktop' {
+  if (width <= 480) return 'mobile';
+  if (width <= 900) return 'tablet';
+  return 'desktop';
+}
+
+function imageEvictionStubOf(m: AgentMessage): string {
+  if (m.role !== 'toolResult') return DEFAULT_DROPPED_IMAGE_STUB;
+  const rec = m as unknown as Record<string, unknown>;
+  const toolName = rec['toolName'];
+  const details = rec['details'];
+  if (toolName === 'preview' && details !== null && typeof details === 'object') {
+    const d = details as Record<string, unknown>;
+    const path = typeof d['path'] === 'string' && d['path'].length > 0 ? d['path'] : null;
+    const viewport =
+      d['viewport'] !== null &&
+      typeof d['viewport'] === 'object' &&
+      typeof (d['viewport'] as Record<string, unknown>)['width'] === 'number' &&
+      typeof (d['viewport'] as Record<string, unknown>)['height'] === 'number'
+        ? (d['viewport'] as { width: number; height: number })
+        : null;
+    const ok = typeof d['ok'] === 'boolean' ? d['ok'] : null;
+    const consoleCount = Array.isArray(d['consoleErrors']) ? d['consoleErrors'].length : null;
+    const assetCount = Array.isArray(d['assetErrors']) ? d['assetErrors'].length : null;
+    const layoutCount = Array.isArray(d['layoutIssues']) ? d['layoutIssues'].length : 0;
+    const steps = Array.isArray(d['steps']) ? d['steps'] : null;
+    const failedSteps =
+      steps !== null
+        ? steps.filter(
+            (s) =>
+              s !== null && typeof s === 'object' && (s as Record<string, unknown>)['ok'] === false,
+          ).length
+        : 0;
+    if (ok !== null || path !== null || viewport !== null) {
+      const targetParts = [
+        ...(path ? [path] : []),
+        ...(viewport
+          ? [`${viewport.width}x${viewport.height} (${viewportLabel(viewport.width)})`]
+          : []),
+      ];
+      const statusParts: string[] = [];
+      if (ok !== null) statusParts.push(ok ? 'ok' : 'failed');
+      if (consoleCount !== null) statusParts.push(`${consoleCount} console errors`);
+      if (assetCount !== null) statusParts.push(`${assetCount} asset errors`);
+      if (layoutCount > 0) {
+        statusParts.push(`${layoutCount} layout ${layoutCount === 1 ? 'issue' : 'issues'}`);
+      }
+      if (failedSteps > 0) {
+        statusParts.push(`${failedSteps} failed ${failedSteps === 1 ? 'step' : 'steps'}`);
+      }
+      const prefix =
+        targetParts.length > 0
+          ? `[prior preview image dropped — ${targetParts.join(' ')}: `
+          : '[prior preview image dropped — ';
+      const full = `${prefix}${statusParts.join(', ')}]`;
+      return estimateEquivBytes(full) <= MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES
+        ? full
+        : `${sliceToEquivBytes(full, MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES - 4).trimEnd()}...]`;
+    }
+  }
+  return DEFAULT_DROPPED_IMAGE_STUB;
+}
+
 function compactToolResult(
   m: AgentMessage,
   limit: number | null,
@@ -512,6 +579,7 @@ function compactToolResult(
   if (!Array.isArray(original.content)) return m;
   const skillName = loadedSkillNameOf(m);
   const viewedFilePath = skillName === null ? viewedFullFilePathOf(m) : null;
+  const droppedImageStub = dropImages ? imageEvictionStubOf(m) : DEFAULT_DROPPED_IMAGE_STUB;
   let changed = false;
   const nextContent = original.content.map((rawBlock) => {
     if (rawBlock === null || typeof rawBlock !== 'object') return rawBlock;
@@ -533,7 +601,7 @@ function compactToolResult(
     }
     if (dropImages && isImageBlock(block)) {
       changed = true;
-      const nextText = '[prior tool image dropped — use view() or text-only preview if needed]';
+      const nextText = droppedImageStub;
       recordCompaction(
         stats,
         'tool_result_image',

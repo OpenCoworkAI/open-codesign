@@ -849,4 +849,50 @@ describe('buildTransformContext — cache-friendly segmented compaction', () => 
     expect(evicted).toEqual([]);
     expect(viewCountByPath.get('App.jsx')).toBe(1);
   });
+
+  it('replaces evicted preview images with structured path, viewport, and issue summaries', async () => {
+    const transform = buildTransformContext(undefined, undefined, {
+      recentWindow: 2,
+      softHighWaterBytes: 20_000,
+      reclaimableTriggerBytes: 5_000,
+    });
+    const messages: AgentMessage[] = [
+      userMsg('check desktop layout'),
+      assistantWithArgs('p1', 'preview'),
+      {
+        role: 'toolResult',
+        toolCallId: 'p1',
+        toolName: 'preview',
+        content: [
+          { type: 'text', text: 'preview ok: 42 nodes, 0 console errors, 0 asset errors' },
+          { type: 'image', mimeType: 'image/jpeg', data: 'a'.repeat(40_000) },
+        ],
+        details: {
+          ok: true,
+          path: 'App.jsx',
+          viewport: { width: 1280, height: 800 },
+          consoleErrors: [],
+          assetErrors: [],
+          layoutIssues: [
+            { check: 'clipped-text', viewportWidth: 1280, selector: '.hero', message: 'clipped' },
+            { check: 'low-contrast', viewportWidth: 1280, selector: '.btn', message: 'contrast' },
+          ],
+        },
+        isError: false,
+      } as unknown as AgentMessage,
+      assistantWithArgs('e1', 'e'.repeat(25_000)),
+      toolResult('e1', 'ok'),
+      assistantWithArgs('e2', 'f'.repeat(25_000)),
+      toolResult('e2', 'ok'),
+      assistantWithArgs('e3', 'g'.repeat(5_000)),
+      toolResult('e3', 'ok'),
+    ];
+
+    const out = await transform(messages);
+    const stub = (out[2] as { content: Array<{ type?: string; text?: string }> }).content[1];
+    expect(stub?.type).toBe('text');
+    expect(stub?.text).toBe(
+      '[prior preview image dropped — App.jsx 1280x800 (desktop): ok, 0 console errors, 0 asset errors, 2 layout issues]',
+    );
+  });
 });

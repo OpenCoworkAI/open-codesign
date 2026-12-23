@@ -25,7 +25,11 @@ import { composeSystemPrompt, type PromptComposeOptions } from './prompts/index.
 
 export { ActiveRunMessages } from './active-messages.js';
 export type { AgentEvent, GenerateViaAgentDeps } from './agent.js';
-export { aggregateAssistantUsage, generateViaAgent } from './agent.js';
+export {
+  aggregateAssistantUsage,
+  generateViaAgent,
+  modelSupportsConfirmedVision,
+} from './agent.js';
 export type {
   CreateSessionOptions,
   PermissionDecision,
@@ -168,6 +172,7 @@ export {
 export {
   type LayoutIssue,
   MAX_LAYOUT_ISSUES,
+  MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES,
   makePreviewTool,
   type PreviewInput,
   type PreviewResult,

@@ -28,6 +28,8 @@ import {
   type AgentToolResult,
 } from '@earendil-works/pi-agent-core';
 import {
+  getModel,
+  getProviders,
   type ImageContent as PiAiImageContent,
   type Message as PiAiMessage,
   type Model as PiAiModel,
@@ -246,24 +248,70 @@ function openAIChatCompatForBaseUrl(
   return undefined;
 }
 
-function supportsImageInput(wire: WireApi | undefined, modelId: string): boolean {
-  if (wire === 'anthropic' || wire === 'openai-responses' || wire === 'openai-codex-responses') {
+const TEXT_ONLY_MODEL_DENYLIST =
+  /(?:^|[/:-])(?:o1-mini|o3-mini|deepseek-(?:chat|reasoner|r1|v3|coder)|qwen[\d.]*-coder|codestral|codex-mini|devstral|starcoder|codegemma)(?:$|[/:-])/i;
+
+const CONFIRMED_VISION_MODEL_PATTERN =
+  /(?:vision|[-_]vl(?:$|[-_.\d])|^vl[-_]|multimodal|gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|claude-3|claude-sonnet-4|claude-opus-4|claude-haiku-4|gemini-(?:1\.5|2|3)|qwen(?:2\.5|3)-vl|qwen3\.[56]|qvq|kimi-(?:k2\.5|vl)|pixtral|llama-3\.2-(?:11b|90b)|llama-4|glm-4(?:\.[56])?v|minimax-vl|internvl|llava|gemma-3|mistral-(?:small-3\.1|medium-3)|nova-(?:lite|pro|premier)|(?:^|[/:-])(?:o1|o3|o4)(?:$|-(?!mini)))/i;
+
+function lookupPiCatalogImageSupport(provider: string, modelId: string): boolean | null {
+  try {
+    const providers = getProviders() as readonly string[];
+    if (!Array.isArray(providers) || !providers.includes(provider)) {
+      return null;
+    }
+    const catalog = getModel(provider as never, modelId as never) as
+      | { input?: readonly string[] }
+      | undefined;
+    if (catalog && Array.isArray(catalog.input)) {
+      return catalog.input.includes('image');
+    }
+  } catch {
+    // Unknown provider/model in pi-ai catalog — fall through to heuristics.
+  }
+  return null;
+}
+
+/**
+ * Strict vision capability check used to gate automatic/tool-driven multimodal
+ * output (`preview` screenshots and on-demand `view(image)` in Slice 5.4).
+ * Checks pi-ai's model catalog first, applies explicit text-only denials on
+ * every wire, and returns false for unknown models lacking vision evidence.
+ */
+export function modelSupportsConfirmedVision(
+  provider: string,
+  wire: WireApi | undefined,
+  modelId: string,
+): boolean {
+  const catalogSupport = lookupPiCatalogImageSupport(provider, modelId);
+  if (catalogSupport !== null) return catalogSupport;
+  if (TEXT_ONLY_MODEL_DENYLIST.test(modelId)) return false;
+  if (CONFIRMED_VISION_MODEL_PATTERN.test(modelId)) return true;
+  if (wire === 'anthropic' || wire === 'openai-codex-responses') {
     return true;
   }
-  if (wire === 'openai-chat') {
+  return false;
+}
+
+/**
+ * Capability check for `piModel.input` (gating user-explicit prompt image
+ * attachments). Respects pi-ai catalog and explicit text-only denials on every
+ * wire while preserving compatibility for custom OpenAI-compatible gateways
+ * when the user explicitly attaches an image.
+ */
+function supportsImageInput(provider: string, wire: WireApi | undefined, modelId: string): boolean {
+  const catalogSupport = lookupPiCatalogImageSupport(provider, modelId);
+  if (catalogSupport !== null) return catalogSupport;
+  if (TEXT_ONLY_MODEL_DENYLIST.test(modelId)) return false;
+  if (
+    wire === 'anthropic' ||
+    wire === 'openai-responses' ||
+    wire === 'openai-codex-responses' ||
+    wire === 'openai-chat'
+  ) {
     return true;
   }
-  const lower = modelId.toLowerCase();
-  return (
-    lower.includes('vision') ||
-    lower.includes('vl') ||
-    lower.includes('multimodal') ||
-    lower.includes('gpt-4o') ||
-    lower.includes('gpt-5') ||
-    lower.includes('claude-3') ||
-    lower.includes('claude-sonnet-4') ||
-    lower.includes('claude-opus-4')
-  );
+  return modelSupportsConfirmedVision(provider, wire, modelId);
 }
 
 const BUILTIN_PUBLIC_BASE_URLS: Record<string, string> = {
@@ -312,7 +360,9 @@ function buildPiModel(
     provider: model.provider,
     baseUrl: canonicalBase,
     reasoning: inferReasoning(wire, effectiveModelId, canonicalBase),
-    input: supportsImageInput(wire, effectiveModelId) ? ['text', 'image'] : ['text'],
+    input: supportsImageInput(model.provider, wire, effectiveModelId)
+      ? ['text', 'image']
+      : ['text'],
     cost: resolveModelCost(model, canonicalBase),
     contextWindow: resolveContextWindow(model, canonicalBase, contextWindow),
     maxTokens: 32000,
@@ -1132,11 +1182,14 @@ async function generateViaAgentInternal(
     }
   }
   if (input.runPreview) {
-    const vision = piModel.input?.includes('image') === true;
+    const vision = modelSupportsConfirmedVision(piModel.provider, input.wire, piModel.id);
     defaultToolsByName.set(
       'preview',
       wrapPlanningGate(
-        makePreviewTool(input.runPreview, { vision }) as unknown as AgentTool<TSchema, unknown>,
+        makePreviewTool(input.runPreview, {
+          vision,
+          allowVision: vision,
+        }) as unknown as AgentTool<TSchema, unknown>,
         runProtocolState,
       ),
     );

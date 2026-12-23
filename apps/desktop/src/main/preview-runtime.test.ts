@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { PreviewStep } from '@open-codesign/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
+import { readJpegDimensions } from './image-resize';
 import {
   isPreviewFileUrlAllowed,
   isRuntimeConsoleNoise,
@@ -440,9 +441,13 @@ describeIfChrome('runPreview with real Chrome', () => {
     });
     expect(result.ok, JSON.stringify(result, null, 2)).toBe(true);
     expect(result.visibleText).toContain('Escaped');
-    const png = Buffer.from(result.screenshot?.split(',')[1] ?? '', 'base64');
-    expect(png.readUInt32BE(16)).toBe(400);
-    expect(png.readUInt32BE(20)).toBe(700);
+    expect(result.path).toBe('keyboard.html');
+    expect(result.viewport).toEqual({ width: 400, height: 700 });
+    expect(result.domOutline).toContain('html');
+    expect(result.screenshot?.startsWith('data:image/jpeg;base64,')).toBe(true);
+    const jpeg = Buffer.from(result.screenshot?.split(',')[1] ?? '', 'base64');
+    expect(readJpegDimensions(jpeg)).toEqual({ width: 400, height: 700 });
+    expect(result.imageSize).toEqual({ width: 400, height: 700 });
   }, 30_000);
 
   it('waits briefly for asynchronous React changes without network-idle waits', async () => {
