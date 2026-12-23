@@ -22,7 +22,10 @@ import { type CachedSession, SessionFileCache } from './session-file-cache';
 import { type Database, getDesign, listSnapshots, touchDesignActivity } from './snapshots-db';
 import {
   type AgentWorkspaceBaselineV1,
+  baselineByteSize,
   baselinesEqual,
+  fitWorkspaceBaseline,
+  MAX_BASELINE_RECORD_BYTES,
   MAX_BASELINE_TWEAK_KEYS,
   MAX_TRACKED_BASELINE_FILES,
 } from './workspace-baseline';
@@ -35,7 +38,6 @@ export const COMMENT_CUSTOM_TYPE = 'open-codesign.comment.v1';
 export const ACTIVE_MESSAGE_CUSTOM_TYPE = 'open-codesign.active-message.v1';
 export const AGENT_BASELINE_CUSTOM_TYPE = 'open-codesign.agent-baseline.v1';
 const NATIVE_SEARCH_CUSTOM_TYPE = 'open-codesign.native-search.v1';
-const MAX_BASELINE_RECORD_BYTES = 8 * 1024;
 
 export function appendSessionNativeSearchMessage(
   opts: SessionChatStoreOptions,
@@ -620,44 +622,6 @@ export function getLatestAgentBaseline(
 
 export type AgentBaselineRecordStatus = 'recorded' | 'unchanged' | 'oversize' | 'invalid';
 
-function baselineByteSize(baseline: AgentWorkspaceBaselineV1): number {
-  return Buffer.byteLength(JSON.stringify(baseline), 'utf8');
-}
-
-function trimBaselineToFit(baseline: AgentWorkspaceBaselineV1): AgentWorkspaceBaselineV1 {
-  if (baselineByteSize(baseline) <= MAX_BASELINE_RECORD_BYTES) return baseline;
-  // Step 1: cap long string tweak values to 160 chars.
-  let candidate: AgentWorkspaceBaselineV1 = baseline;
-  if (candidate.tweakTokens !== null) {
-    const cappedTokens: Record<string, string | number | boolean> = {};
-    for (const [k, v] of Object.entries(candidate.tweakTokens)) {
-      cappedTokens[k] = typeof v === 'string' && v.length > 160 ? v.slice(0, 160) : v;
-    }
-    candidate = { ...candidate, tweakTokens: cappedTokens };
-    if (baselineByteSize(candidate) <= MAX_BASELINE_RECORD_BYTES) return candidate;
-  }
-  // Step 2: drop tweakTokens if still over 8 KB.
-  if (candidate.tweakTokens !== null) {
-    candidate = { ...candidate, tweakTokens: null };
-    if (baselineByteSize(candidate) <= MAX_BASELINE_RECORD_BYTES) return candidate;
-  }
-  // Step 3: trim trackedFileHashes while keeping entry/DESIGN.md hashes.
-  if (candidate.trackedFileHashes !== undefined) {
-    const entries = Object.entries(candidate.trackedFileHashes);
-    const { trackedFileHashes: _droppedHashes, ...withoutTracked } = candidate;
-    while (entries.length > 0) {
-      entries.pop();
-      const next: AgentWorkspaceBaselineV1 =
-        entries.length > 0
-          ? { ...withoutTracked, trackedFileHashes: Object.fromEntries(entries) }
-          : withoutTracked;
-      if (baselineByteSize(next) <= MAX_BASELINE_RECORD_BYTES) return next;
-    }
-    return withoutTracked;
-  }
-  return candidate;
-}
-
 export function recordAgentBaselineIfChanged(
   opts: SessionChatStoreOptions,
   designId: string,
@@ -665,7 +629,7 @@ export function recordAgentBaselineIfChanged(
 ): AgentBaselineRecordStatus {
   const validated = parseAgentBaseline(baseline);
   if (validated === null) return 'invalid';
-  const fitted = trimBaselineToFit(validated);
+  const fitted = fitWorkspaceBaseline(validated, MAX_BASELINE_RECORD_BYTES);
   if (baselineByteSize(fitted) > MAX_BASELINE_RECORD_BYTES) {
     return 'oversize';
   }

@@ -123,4 +123,24 @@ describe('workspace-baseline capture and edit delta', () => {
     const summary = computeWorkspaceChangesSummary(baseline, current);
     expect(summary).toBeNull();
   });
+
+  it('produces zero phantom diffs after capturing and fitting an oversized tweak baseline', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codesign-baseline-oversize-'));
+    try {
+      const longTokens = Object.fromEntries(
+        Array.from({ length: 20 }, (_, i) => [`longKey${i}`, 'v'.repeat(600)]),
+      );
+      await writeFile(
+        join(dir, 'App.jsx'),
+        `const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/${JSON.stringify(longTokens)}/*EDITMODE-END*/;\nexport default function App(){return <div/>;}`,
+        'utf8',
+      );
+      const first = await captureRawWorkspaceBaseline(dir, 'gen-1');
+      const second = await captureRawWorkspaceBaseline(dir, 'gen-2');
+      expect(baselinesEqual(first, second)).toBe(true);
+      expect(computeWorkspaceChangesSummary(first, second)).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

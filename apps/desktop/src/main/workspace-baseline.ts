@@ -23,6 +23,8 @@ import {
 
 export const MAX_TRACKED_BASELINE_FILES = 16;
 export const MAX_BASELINE_TWEAK_KEYS = 64;
+export const MAX_BASELINE_TWEAK_STRING_CHARS = 160;
+export const MAX_BASELINE_RECORD_BYTES = 8 * 1024;
 export const MAX_WORKSPACE_CHANGES_EQUIV_BYTES = 1_200;
 const MAX_HASHED_FILE_BYTES = 512 * 1024;
 const MAX_REPORTED_TWEAK_DIFFS = 20;
@@ -79,7 +81,66 @@ async function readSafeDiskBytes(
 function capTweakTokens(tokens: EditmodeTokens | null): EditmodeTokens | null {
   if (tokens === null) return null;
   const entries = Object.entries(tokens).slice(0, MAX_BASELINE_TWEAK_KEYS);
-  return Object.fromEntries(entries);
+  const out: EditmodeTokens = {};
+  for (const [k, v] of entries) {
+    out[k] =
+      typeof v === 'string' && v.length > MAX_BASELINE_TWEAK_STRING_CHARS
+        ? v.slice(0, MAX_BASELINE_TWEAK_STRING_CHARS)
+        : v;
+  }
+  return out;
+}
+
+export function baselineByteSize(baseline: AgentWorkspaceBaselineV1): number {
+  return Buffer.byteLength(JSON.stringify(baseline), 'utf8');
+}
+
+/**
+ * Symmetrically bounds a baseline record to fit within `MAX_BASELINE_RECORD_BYTES`
+ * (8 KB) at both capture time and persistence time so diffs between stored and
+ * freshly captured snapshots never report phantom changes.
+ */
+export function fitWorkspaceBaseline(
+  baseline: AgentWorkspaceBaselineV1,
+  maxBytes = MAX_BASELINE_RECORD_BYTES,
+): AgentWorkspaceBaselineV1 {
+  const cappedTokens = capTweakTokens(baseline.tweakTokens);
+  let candidate: AgentWorkspaceBaselineV1 = { ...baseline, tweakTokens: cappedTokens };
+  if (baselineByteSize(candidate) <= maxBytes) return candidate;
+
+  // Step 1: drop tweakTokens if still over budget.
+  if (candidate.tweakTokens !== null) {
+    candidate = { ...candidate, tweakTokens: null };
+    if (baselineByteSize(candidate) <= maxBytes) return candidate;
+  }
+
+  // Step 2: trim trackedFileHashes while keeping entry/DESIGN.md hashes and recording dropped files as skipped.
+  if (candidate.trackedFileHashes !== undefined) {
+    const entries = Object.entries(candidate.trackedFileHashes);
+    const dropped: string[] = [];
+    const { trackedFileHashes: _droppedHashes, ...withoutTracked } = candidate;
+    while (entries.length > 0) {
+      const removed = entries.pop();
+      if (removed) dropped.push(removed[0]);
+      const mergedSkipped = [...new Set([...(withoutTracked.skippedFiles ?? []), ...dropped])]
+        .sort()
+        .slice(0, 32);
+      const next: AgentWorkspaceBaselineV1 = {
+        ...withoutTracked,
+        ...(entries.length > 0 ? { trackedFileHashes: Object.fromEntries(entries) } : {}),
+        ...(mergedSkipped.length > 0 ? { skippedFiles: mergedSkipped } : {}),
+      };
+      if (baselineByteSize(next) <= maxBytes) return next;
+    }
+    const mergedSkipped = [...new Set([...(withoutTracked.skippedFiles ?? []), ...dropped])]
+      .sort()
+      .slice(0, 32);
+    return {
+      ...withoutTracked,
+      ...(mergedSkipped.length > 0 ? { skippedFiles: mergedSkipped } : {}),
+    };
+  }
+  return candidate;
 }
 
 /**
@@ -150,7 +211,7 @@ export async function captureRawWorkspaceBaseline(
     }
   }
 
-  return {
+  return fitWorkspaceBaseline({
     schemaVersion: 1,
     generationId,
     capturedAt: new Date().toISOString(),
@@ -160,7 +221,7 @@ export async function captureRawWorkspaceBaseline(
     designMdSha256,
     ...(Object.keys(trackedFileHashes).length > 0 ? { trackedFileHashes } : {}),
     ...(skippedFiles.length > 0 ? { skippedFiles: [...new Set(skippedFiles)].sort() } : {}),
-  };
+  });
 }
 
 export function baselinesEqual(
