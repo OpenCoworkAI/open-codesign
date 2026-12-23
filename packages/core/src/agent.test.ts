@@ -901,6 +901,58 @@ describe('generateViaAgent()', () => {
     });
   });
 
+  it('wires DeepSeek wire compat and reasoning_content payload normalization for OpenCode Go without clobbering Together', async () => {
+    scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+    await generateViaAgent({
+      prompt: 'design a dashboard',
+      history: [],
+      model: { provider: 'custom-opencode', modelId: 'deepseek-v4.1-flash' },
+      apiKey: 'sk-test',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      wire: 'openai-chat',
+    });
+
+    const openCodeCall = agentCalls[0];
+    const openCodeModel = openCodeCall?.options.initialState?.model as
+      | { reasoning?: boolean; compat?: Record<string, unknown> }
+      | undefined;
+    expect(openCodeModel?.reasoning).toBe(true);
+    expect(openCodeModel?.compat).toEqual({
+      supportsDeveloperRole: false,
+      supportsStore: false,
+      supportsReasoningEffort: true,
+      maxTokensField: 'max_tokens',
+      requiresReasoningContentOnAssistantMessages: true,
+      thinkingFormat: 'deepseek',
+    });
+    const onPayload = openCodeCall?.options.onPayload as
+      | ((payload: unknown) => unknown)
+      | undefined;
+    expect(onPayload).toBeTypeOf('function');
+    expect(
+      onPayload?.({
+        messages: [{ role: 'assistant', content: 'hi', reasoning: 'plan', reasoning_content: '' }],
+      }),
+    ).toEqual({
+      messages: [{ role: 'assistant', content: 'hi', reasoning_content: 'plan' }],
+    });
+
+    scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+    await generateViaAgent({
+      prompt: 'design a dashboard',
+      history: [],
+      model: { provider: 'custom-together', modelId: 'deepseek-ai/DeepSeek-R1' },
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.together.xyz/v1',
+      wire: 'openai-chat',
+    });
+    const togetherModel = agentCalls[1]?.options.initialState?.model as
+      | { compat?: Record<string, unknown> }
+      | undefined;
+    expect(togetherModel?.compat).toEqual({ supportsDeveloperRole: false });
+    expect(agentCalls[1]?.options.onPayload).toBeUndefined();
+  });
+
   it('uses supported default reasoning for Astra on a custom Responses gateway', async () => {
     scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
     await generateViaAgent({

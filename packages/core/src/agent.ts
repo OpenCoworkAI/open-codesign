@@ -45,7 +45,10 @@ import {
   isTransportLevelError,
   looksLikeClaudeOAuthToken,
   type NativeSearchOptions,
+  normalizeDeepSeekReasoningPayload,
   normalizeGeminiModelId,
+  type OpenAIChatCompat,
+  openAIChatCompatForModel,
   shouldForceClaudeCodeIdentity,
   withBackoff,
 } from '@open-codesign/providers';
@@ -176,13 +179,7 @@ interface PiModel {
   baseUrl: string;
   reasoning: boolean;
   thinkingLevelMap?: Partial<Record<ReasoningLevel, string | null>>;
-  compat?: {
-    supportsDeveloperRole?: boolean;
-    supportsReasoningEffort?: boolean;
-    supportsStore?: boolean;
-    supportsStrictMode?: boolean;
-    maxTokensField?: 'max_completion_tokens' | 'max_tokens';
-  };
+  compat?: OpenAIChatCompat;
   input: ('text' | 'image')[];
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow: number;
@@ -215,44 +212,6 @@ function apiForWire(wire: WireApi | undefined): string {
   // openai-chat is the canonical wire for everything else that uses the
   // openai chat-completions wire format (openai, openrouter, deepseek, etc.).
   return 'openai-completions';
-}
-
-function supportsOpenAIDeveloperRole(wire: WireApi | undefined, baseUrl: string): boolean {
-  if (wire !== 'openai-chat') return true;
-  const host = (() => {
-    try {
-      return new URL(baseUrl).hostname.toLowerCase();
-    } catch {
-      return '';
-    }
-  })();
-  return host === 'api.openai.com' || host.endsWith('.openai.com') || host === 'openrouter.ai';
-}
-
-function openAIChatCompatForBaseUrl(
-  wire: WireApi | undefined,
-  baseUrl: string,
-): PiModel['compat'] | undefined {
-  if (wire !== 'openai-chat') return undefined;
-  let host = '';
-  try {
-    host = new URL(baseUrl).hostname.toLowerCase();
-  } catch {
-    return { supportsDeveloperRole: false };
-  }
-  if (host === 'api.deepinfra.com' || host.endsWith('.deepinfra.com')) {
-    return {
-      supportsDeveloperRole: false,
-      supportsReasoningEffort: false,
-      supportsStore: false,
-      supportsStrictMode: false,
-      maxTokensField: 'max_tokens',
-    };
-  }
-  if (!supportsOpenAIDeveloperRole(wire, baseUrl)) {
-    return { supportsDeveloperRole: false };
-  }
-  return undefined;
 }
 
 function supportsImageInput(wire: WireApi | undefined, modelId: string): boolean {
@@ -326,7 +285,7 @@ function buildPiModel(
     contextWindow: resolveContextWindow(model, canonicalBase, contextWindow),
     maxTokens: 32000,
   };
-  const compat = openAIChatCompatForBaseUrl(wire, canonicalBase);
+  const compat = openAIChatCompatForModel(wire, canonicalBase, effectiveModelId);
   if (compat !== undefined) out.compat = compat;
   // Explicit config beats the id heuristic, exactly like the non-agent path in
   // @open-codesign/providers.
@@ -1451,7 +1410,12 @@ async function generateViaAgentInternal(
     retryThinkingLevel = thinkingLevel,
   ): Agent => {
     const onPayload =
-      piModel.api === 'openai-responses' ? sanitizeOpenAIResponsesPayloadForStoreFalse : undefined;
+      piModel.api === 'openai-responses'
+        ? sanitizeOpenAIResponsesPayloadForStoreFalse
+        : piModel.api === 'openai-completions' &&
+            piModel.compat?.requiresReasoningContentOnAssistantMessages === true
+          ? normalizeDeepSeekReasoningPayload
+          : undefined;
     const retryAgent = new Agent({
       initialState: {
         systemPrompt: augmentedSystemPrompt,
