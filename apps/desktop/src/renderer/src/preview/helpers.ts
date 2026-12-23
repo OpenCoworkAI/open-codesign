@@ -8,6 +8,7 @@ import {
   isSourceEditInlineEditRequestMessage,
   isSourceEditSelection,
   isVideoMetaMessage,
+  isVideoStagesMessage,
   isVideoStateMessage,
   type OverlayMessage,
   type SourceEditHotSwappedMessage,
@@ -18,6 +19,8 @@ import {
   type VideoConfigMeta,
   type VideoLoopRange,
   type VideoMetaMessage,
+  type VideoStageEntry,
+  type VideoStagesMessage,
   type VideoStateMessage,
 } from '@open-codesign/runtime';
 import {
@@ -38,6 +41,8 @@ export type {
   VideoConfigMeta,
   VideoLoopRange,
   VideoMetaMessage,
+  VideoStageEntry,
+  VideoStagesMessage,
   VideoStateMessage,
 };
 
@@ -357,13 +362,13 @@ export function postClearPinToPreviewWindow(
 }
 
 export type PreviewVideoCommand =
-  | { type: 'VIDEO_PLAY' }
-  | { type: 'VIDEO_PAUSE' }
-  | { type: 'VIDEO_SEEK'; frame: number }
-  | { type: 'VIDEO_SET_RATE'; rate: number }
-  | { type: 'VIDEO_SET_LOOP'; loop: boolean }
-  | { type: 'VIDEO_SET_LOOP_RANGE'; range: VideoLoopRange | null }
-  | { type: 'VIDEO_QUERY' };
+  | { type: 'VIDEO_PLAY'; stageId?: string | undefined }
+  | { type: 'VIDEO_PAUSE'; stageId?: string | undefined }
+  | { type: 'VIDEO_SEEK'; frame: number; stageId?: string | undefined }
+  | { type: 'VIDEO_SET_RATE'; rate: number; stageId?: string | undefined }
+  | { type: 'VIDEO_SET_LOOP'; loop: boolean; stageId?: string | undefined }
+  | { type: 'VIDEO_SET_LOOP_RANGE'; range: VideoLoopRange | null; stageId?: string | undefined }
+  | { type: 'VIDEO_QUERY'; stageId?: string | undefined };
 
 export function postVideoCommandToPreviewWindow(
   win: Window | null | undefined,
@@ -417,7 +422,8 @@ export type AllowedPreviewMessageType =
   | 'SOURCE_EDIT_INLINE_EDIT_REQUEST'
   | 'SOURCE_EDIT_HOT_SWAPPED'
   | 'VIDEO_META'
-  | 'VIDEO_STATE';
+  | 'VIDEO_STATE'
+  | 'VIDEO_STAGES';
 
 export interface PreviewMessageHandlers {
   onPreviewEscape?: () => void;
@@ -428,6 +434,7 @@ export interface PreviewMessageHandlers {
   onInlineEditRequest?: (msg: SourceEditInlineEditRequest) => void;
   onVideoMeta?: (msg: VideoMetaMessage) => void;
   onVideoState?: (msg: VideoStateMessage) => void;
+  onVideoStages?: (msg: VideoStagesMessage) => void;
 }
 
 export type PreviewMessageOutcome =
@@ -546,6 +553,12 @@ export function handlePreviewMessage(
       if (isVideoStateMessage(data)) {
         handlers.onVideoState?.(data);
         return { status: 'handled', type: 'VIDEO_STATE' };
+      }
+      return { status: 'rejected', reason: 'shape', type: envelope.type };
+    case 'VIDEO_STAGES':
+      if (isVideoStagesMessage(data)) {
+        handlers.onVideoStages?.(data);
+        return { status: 'handled', type: 'VIDEO_STAGES' };
       }
       return { status: 'rejected', reason: 'shape', type: envelope.type };
     default:

@@ -1071,4 +1071,98 @@ describe('FilesTab source edit integration', () => {
       }),
     );
   });
+
+  it('renders embedded <MotionStage> pages with light iframe background, stage switcher pills, and unanchored static comments in Phase 1', async () => {
+    read.mockResolvedValue({
+      content:
+        'function App() { return <main><h1>Poster</h1><MotionStage id="hero" name="Hero Motion" fps={30} durationInFrames={180}><div /></MotionStage></main>; }',
+      path: 'App.jsx',
+    } satisfies WorkspacePreviewReadResult);
+
+    await mount('App.jsx');
+    const frame = container.querySelector('iframe');
+    if (!frame) throw new Error('No iframe');
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'VIDEO_STAGES',
+            stages: [
+              {
+                meta: {
+                  stageId: 'hero',
+                  stageName: 'Hero Motion',
+                  mode: 'embedded',
+                  width: 560,
+                  height: 360,
+                  fps: 30,
+                  durationInFrames: 180,
+                  posterFrame: 90,
+                  loop: true,
+                  scenes: [],
+                },
+                state: { frame: 45, playing: true, rate: 1, loop: true, loopRange: null },
+              },
+              {
+                meta: {
+                  stageId: 'badge',
+                  stageName: 'Badge Pulse',
+                  mode: 'embedded',
+                  width: 220,
+                  height: 120,
+                  fps: 30,
+                  durationInFrames: 90,
+                  loop: true,
+                  scenes: [],
+                },
+                state: { frame: 12, playing: true, rate: 1, loop: true, loopRange: null },
+              },
+            ],
+          },
+        }),
+      );
+    });
+
+    // Embedded-only pages keep light iframe surface instead of dark cinema backdrop
+    expect(frame.className).toContain('bg-white');
+    expect(frame.className).not.toContain('bg-[#0b0d12]');
+
+    const transport = container.querySelector('[data-video-transport]');
+    expect(transport).not.toBeNull();
+    expect(container.querySelector('[data-video-stage-tab="hero"]')).not.toBeNull();
+    expect(container.querySelector('[data-video-stage-tab="badge"]')).not.toBeNull();
+    expect(transport?.textContent).toContain('F45/180');
+
+    // Switching stage tab updates scrubber to stage 2
+    const badgeTab = container.querySelector<HTMLButtonElement>('[data-video-stage-tab="badge"]');
+    await act(async () => {
+      badgeTab?.click();
+    });
+    expect(container.querySelector('[data-video-transport]')?.textContent).toContain('F12/90');
+
+    // Phase 1 keeps comments on embedded-only pages unanchored so static page pins never blink
+    useCodesignStore.setState({ interactionMode: 'comment' });
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'ELEMENT_SELECTED',
+            selector: '/main[1]/h1[1]',
+            tag: 'h1',
+            outerHTML: '<h1>Poster</h1>',
+            rect: { top: 20, left: 20, width: 200, height: 40 },
+          },
+        }),
+      );
+    });
+    const lastBubbleCall = openCommentBubble.mock.calls.at(-1)?.[0] as
+      | { videoAnchor?: unknown }
+      | undefined;
+    expect(lastBubbleCall?.videoAnchor).toBeUndefined();
+  });
 });

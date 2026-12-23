@@ -6,6 +6,7 @@ import {
   interpolate,
   isVideoLoopRange,
   isVideoMetaMessage,
+  isVideoStagesMessage,
   isVideoStateMessage,
   needsVideoRuntime,
   seededRandom,
@@ -16,6 +17,7 @@ import {
   VIDEO_BRIDGE_SETUP,
   type VideoConfigMeta,
   type VideoLoopRange,
+  type VideoStageEntry,
   type VideoStateMessage,
 } from './video-bridge';
 
@@ -124,6 +126,11 @@ describe('video runtime math & detection', () => {
     expect(
       needsVideoRuntime('<Sequence from={0} durationInFrames={60}><span>Intro</span></Sequence>'),
     ).toBe(true);
+    expect(
+      needsVideoRuntime(
+        '<MotionStage id="hero" fps={30} durationInFrames={120}><span>Hero</span></MotionStage>',
+      ),
+    ).toBe(true);
   });
 
   it('interpolates piecewise ranges with safe clamping by default', () => {
@@ -202,6 +209,77 @@ describe('video runtime math & detection', () => {
         rate: 1.5,
         loop: true,
         loopRange: { from: 90, to: 30 },
+      }),
+    ).toBe(false);
+
+    // Embedded stages allow 0..4096 dimensions (responsive containers) and posterFrame
+    expect(
+      isVideoStagesMessage({
+        __codesign: true,
+        type: 'VIDEO_STAGES',
+        stages: [
+          {
+            meta: {
+              stageId: 'hero-demo',
+              stageName: 'Hero Demo',
+              mode: 'embedded',
+              width: 0,
+              height: 0,
+              fps: 30,
+              durationInFrames: 180,
+              posterFrame: 90,
+              loop: true,
+              scenes: [],
+            },
+            state: {
+              frame: 24,
+              playing: true,
+              rate: 1,
+              loop: true,
+              loopRange: null,
+            },
+          },
+        ],
+      }),
+    ).toBe(true);
+
+    // Full stages still require dimensions >= 120 and posterFrame < durationInFrames
+    expect(
+      isVideoStagesMessage({
+        __codesign: true,
+        type: 'VIDEO_STAGES',
+        stages: [
+          {
+            meta: {
+              stageId: 'root',
+              mode: 'full',
+              width: 80,
+              height: 80,
+              fps: 30,
+              durationInFrames: 120,
+              loop: true,
+              scenes: [],
+            },
+            state: { frame: 0, playing: true, rate: 1, loop: true },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      isVideoMetaMessage({
+        __codesign: true,
+        type: 'VIDEO_META',
+        meta: {
+          stageId: 'hero',
+          mode: 'embedded',
+          width: 400,
+          height: 300,
+          fps: 30,
+          durationInFrames: 120,
+          posterFrame: 120,
+          loop: true,
+          scenes: [],
+        },
       }),
     ).toBe(false);
   });
@@ -332,5 +410,200 @@ describe('video bridge host protocol & document injection', () => {
     const standaloneChromeless = buildStandaloneDocument(videoJsx, { videoPlayer: false });
     expect(standaloneChromeless).toContain('CODESIGN_VIDEO_RUNTIME');
     expect(standaloneChromeless).not.toContain(VIDEO_STANDALONE_PLAYER_MARKER);
+
+    // Mixed HTML with <MotionStage> also receives React/Babel + video runtime
+    const mixedEmbeddedHtml =
+      '<!doctype html><html><body><div id="root"></div><script type="text/babel">function App(){return <MotionStage id="hero" durationInFrames={90}><div/></MotionStage>;}</script></body></html>';
+    const previewEmbeddedHtml = buildPreviewDocument(mixedEmbeddedHtml, { path: 'index.html' });
+    expect(previewEmbeddedHtml).toContain('CODESIGN_JSX_RUNTIME');
+    expect(previewEmbeddedHtml).toContain('CODESIGN_VIDEO_RUNTIME');
+  });
+
+  it('does not falsely hijack #root on startup when no VIDEO_CONFIG exists, and supports multi-stage targeting, scoped Web Animations, poster frames, and hot-swap cleanup', async () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, MessageListener>();
+    const postMessage = vi.fn();
+    const flushSync = vi.fn((fn: () => void) => fn());
+    const rootStyle: Record<string, string> = {};
+    const bodyStyle: Record<string, string> = {};
+    const globalAnim = {
+      currentTime: 0,
+      pause: vi.fn(),
+      effect: { target: { closest: () => null } },
+    };
+    const stage1Anim = { currentTime: 0, pause: vi.fn(), effect: null };
+    const stage2Anim = { currentTime: 0, pause: vi.fn(), effect: null };
+    const rafCallbacks: Array<(ts: number) => void> = [];
+
+    type EffectFn = () => undefined | (() => void);
+    const cleanups: Array<() => void> = [];
+    const mountedRefs: Array<{ current: unknown }> = [];
+    let currentRefIdx = 0;
+
+    const fakeWindow: Record<string, unknown> = {
+      location: { search: '?autoplay=0' },
+      innerWidth: 1440,
+      innerHeight: 900,
+      parent: { postMessage },
+      React: {
+        createContext: (defaultValue: unknown) => ({
+          Provider: 'CtxProvider',
+          _currentValue: defaultValue,
+        }),
+        useRef: (init: unknown) => {
+          const idx = currentRefIdx++;
+          if (!mountedRefs[idx]) mountedRefs[idx] = { current: init };
+          return mountedRefs[idx];
+        },
+        useLayoutEffect: (fn: EffectFn) => {
+          const cleanup = fn();
+          if (typeof cleanup === 'function') cleanups.push(cleanup);
+        },
+        useEffect: (fn: EffectFn) => {
+          const cleanup = fn();
+          if (typeof cleanup === 'function') cleanups.push(cleanup);
+        },
+        useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
+        useContext: (ctx: { _currentValue: unknown }) => ctx._currentValue,
+        createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({
+          type,
+          props,
+          children,
+        }),
+      },
+      ReactDOM: { flushSync },
+      addEventListener: vi.fn((type: string, listener: MessageListener) => {
+        listeners.set(type, listener);
+      }),
+      requestAnimationFrame: vi.fn((cb: (ts: number) => void) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      }),
+      cancelAnimationFrame: vi.fn(),
+    };
+
+    const fakeDocument = {
+      readyState: 'complete',
+      body: { style: bodyStyle },
+      getElementById: vi.fn((id: string) => (id === 'root' ? { style: rootStyle } : null)),
+      getAnimations: vi.fn(() => [globalAnim]),
+      addEventListener: vi.fn(),
+    };
+
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+
+    new Function(VIDEO_BRIDGE_SETUP)();
+    vi.runAllTimers();
+
+    const ctrl = fakeWindow['__codesign_video__'] as {
+      getStages: () => VideoStageEntry[];
+      seekAndFlush: (frame: number, stageId?: string) => Promise<number>;
+      seekAllToPosterFrames: () => Promise<Record<string, number>>;
+      prepareHotSwap: () => void;
+      configure: (cfg: Partial<VideoConfigMeta>) => VideoConfigMeta;
+    };
+
+    // No VIDEO_CONFIG and no <MotionStage> mounted yet -> zero stages, #root untouched!
+    expect(ctrl.getStages()).toEqual([]);
+    expect(rootStyle['transform']).toBeUndefined();
+    expect(bodyStyle['overflow']).toBeUndefined();
+
+    // Mount two embedded <MotionStage> instances (including duplicate id disambiguation)
+    const MotionStage = fakeWindow['MotionStage'] as (props: Record<string, unknown>) => {
+      props: Record<string, unknown>;
+    };
+    const el1 = {
+      clientWidth: 480,
+      clientHeight: 320,
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      getAnimations: vi.fn(() => [stage1Anim]),
+    };
+    const el2 = {
+      clientWidth: 360,
+      clientHeight: 240,
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      getAnimations: vi.fn(() => [stage2Anim]),
+    };
+
+    // Simulate first stage mount
+    mountedRefs[1] = { current: el1 };
+    currentRefIdx = 0;
+    MotionStage({
+      id: 'hero-demo',
+      name: 'Hero Demo',
+      fps: 30,
+      durationInFrames: 180,
+      posterFrame: 90,
+      loop: true,
+    });
+
+    // Simulate second stage mount with colliding id -> disambiguated to hero-demo-2
+    mountedRefs[3] = { current: el2 };
+    currentRefIdx = 2;
+    MotionStage({
+      id: 'hero-demo',
+      name: 'Secondary Widget',
+      fps: 60,
+      durationInFrames: 240,
+      loop: true,
+    });
+
+    const stages = ctrl.getStages();
+    expect(stages.map((s) => s.meta.stageId)).toEqual(['hero-demo', 'hero-demo-2']);
+    expect(stages[0]?.meta).toMatchObject({
+      mode: 'embedded',
+      width: 480,
+      height: 320,
+      posterFrame: 90,
+    });
+    expect(el2.setAttribute).toHaveBeenCalledWith('data-codesign-motion-stage', 'hero-demo-2');
+    // Embedded stages never lock #root!
+    expect(rootStyle['transform']).toBeUndefined();
+    expect(bodyStyle['overflow']).toBeUndefined();
+
+    // Seek ONLY stage 1 -> only stage1Anim is synced; globalAnim and stage2Anim untouched!
+    const onMessage = listeners.get('message');
+    onMessage?.({
+      data: { __codesign: true, type: 'VIDEO_SEEK', stageId: 'hero-demo', frame: 60 },
+    });
+    expect(ctrl.getStages()[0]?.state.frame).toBe(60);
+    expect(ctrl.getStages()[1]?.state.frame).toBe(0);
+    expect(stage1Anim.pause).toHaveBeenCalledOnce();
+    expect(stage1Anim.currentTime).toBe(2000);
+    expect(stage2Anim.pause).not.toHaveBeenCalled();
+    expect(globalAnim.pause).not.toHaveBeenCalled();
+
+    // Play both, then SET_MODE comment pauses ALL stages
+    onMessage?.({ data: { __codesign: true, type: 'VIDEO_PLAY', stageId: 'hero-demo' } });
+    onMessage?.({ data: { __codesign: true, type: 'VIDEO_PLAY', stageId: 'hero-demo-2' } });
+    expect(ctrl.getStages().every((s) => s.state.playing)).toBe(true);
+    onMessage?.({ data: { __codesign: true, type: 'SET_MODE', mode: 'comment' } });
+    expect(ctrl.getStages().every((s) => !s.state.playing)).toBe(true);
+
+    // seekAllToPosterFrames resolves declared posterFrame (90) and fallback 40% (96)
+    const posterPromise = ctrl.seekAllToPosterFrames();
+    while (rafCallbacks.length > 0) rafCallbacks.shift()?.(16);
+    const posterMap = await posterPromise;
+    expect(posterMap).toEqual({ 'hero-demo': 90, 'hero-demo-2': 96 });
+
+    // Hot-swap cleanup resets a full root stage and #root styles
+    ctrl.configure({ width: 1280, height: 720, fps: 30, durationInFrames: 120 });
+    expect(rootStyle['transform']).toContain('scale(');
+    ctrl.prepareHotSwap();
+    expect(rootStyle['transform']).toBe('');
+    expect(ctrl.getStages().some((s) => s.meta.stageId === 'root')).toBe(false);
+
+    // Unmounting all embedded stages emits empty VIDEO_STAGES
+    postMessage.mockClear();
+    for (const fn of cleanups) fn();
+    expect(ctrl.getStages()).toEqual([]);
+    expect(postMessage).toHaveBeenCalledWith(
+      { __codesign: true, type: 'VIDEO_STAGES', stages: [] },
+      '*',
+    );
+    vi.useRealTimers();
   });
 });

@@ -295,7 +295,9 @@
       "loopScene": "Loop scene",
       "speed": "Playback speed",
       "exportHtml": "Export playable HTML",
-      "commentMarker": "Comment #{{index}} at frame {{frame}}"
+      "commentMarker": "Comment #{{index}} at frame {{frame}}",
+      "stages": "Motion stages",
+      "stageCanvas": "Main canvas"
     }
   },
   "tweaks": {

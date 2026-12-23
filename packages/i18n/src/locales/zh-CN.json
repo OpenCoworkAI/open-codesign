@@ -295,7 +295,9 @@
       "loopScene": "单镜循环",
       "speed": "播放倍速",
       "exportHtml": "导出可播放 HTML",
-      "commentMarker": "评论 #{{index}}（第 {{frame}} 帧）"
+      "commentMarker": "评论 #{{index}}（第 {{frame}} 帧）",
+      "stages": "动态舞台",
+      "stageCanvas": "主画布"
     }
   },
   "tweaks": {

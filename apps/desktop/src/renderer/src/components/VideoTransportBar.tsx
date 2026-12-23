@@ -1,5 +1,11 @@
 import { useT } from '@open-codesign/i18n';
-import type { VideoConfigMeta, VideoLoopRange, VideoSceneMeta } from '@open-codesign/runtime';
+import type {
+  VideoConfigMeta,
+  VideoLoopRange,
+  VideoSceneMeta,
+  VideoStageEntry,
+  VideoStateMessage,
+} from '@open-codesign/runtime';
 import type {
   CommentKind,
   CommentRect,
@@ -42,6 +48,9 @@ export interface VideoTimelineCommentMarker {
 export interface VideoTransportBarProps {
   meta: VideoConfigMeta;
   state: VideoPlaybackSnapshot;
+  stages?: readonly VideoStageEntry[] | undefined;
+  activeStageId?: string | null | undefined;
+  onSelectStage?: ((stageId: string) => void) | undefined;
   commentMarkers?: readonly VideoTimelineCommentMarker[] | undefined;
   activeCommentId?: string | null | undefined;
   keyboardShortcutsEnabled?: boolean | undefined;
@@ -52,6 +61,80 @@ export interface VideoTransportBarProps {
   onSetLoopRange?: ((range: VideoLoopRange | null) => void) | undefined;
   onSelectCommentMarker?: ((commentId: string, frame: number) => void) | undefined;
   onExportHtml: () => void;
+}
+
+export function isFullVideoStage(meta: VideoConfigMeta | null | undefined): boolean {
+  return meta !== null && meta !== undefined && (meta.mode ?? 'full') === 'full';
+}
+
+export function stageIdOf(meta: VideoConfigMeta): string {
+  return meta.stageId ?? 'root';
+}
+
+export function upsertVideoStageMeta(
+  stages: readonly VideoStageEntry[],
+  meta: VideoConfigMeta,
+): VideoStageEntry[] {
+  const id = stageIdOf(meta);
+  let replaced = false;
+  const next = stages.map((entry) => {
+    if (stageIdOf(entry.meta) !== id) return entry;
+    replaced = true;
+    return {
+      meta,
+      state: { ...entry.state, loop: meta.loop },
+    };
+  });
+  if (replaced) return next;
+  return [
+    ...next,
+    {
+      meta,
+      state: {
+        frame: 0,
+        playing: true,
+        rate: 1,
+        loop: meta.loop,
+      },
+    },
+  ];
+}
+
+export function applyVideoStageState(
+  stages: readonly VideoStageEntry[],
+  msg: VideoStateMessage,
+): VideoStageEntry[] {
+  if (stages.length === 0) return stages.slice();
+  const targetId =
+    msg.stageId ?? (stages.length === 1 && stages[0] ? stageIdOf(stages[0].meta) : 'root');
+  let matched = false;
+  const next = stages.map((entry) => {
+    if (stageIdOf(entry.meta) !== targetId) return entry;
+    matched = true;
+    return {
+      meta: entry.meta,
+      state: {
+        frame: msg.frame,
+        playing: msg.playing,
+        rate: msg.rate,
+        loop: msg.loop,
+        ...(msg.loopRange !== undefined ? { loopRange: msg.loopRange } : {}),
+      },
+    };
+  });
+  return matched ? next : stages.slice();
+}
+
+export function resolveActiveVideoStage(
+  stages: readonly VideoStageEntry[],
+  activeStageId: string | null | undefined,
+): VideoStageEntry | undefined {
+  if (stages.length === 0) return undefined;
+  if (activeStageId) {
+    const found = stages.find((entry) => stageIdOf(entry.meta) === activeStageId);
+    if (found) return found;
+  }
+  return stages[0];
 }
 
 const RATES = [0.5, 1, 1.5, 2] as const;
@@ -263,6 +346,9 @@ export function resolveVideoTransportKeyAction(
 export function VideoTransportBar({
   meta,
   state,
+  stages,
+  activeStageId,
+  onSelectStage,
   commentMarkers,
   activeCommentId,
   keyboardShortcutsEnabled = false,
@@ -282,6 +368,10 @@ export function VideoTransportBar({
   const activeScene = findActiveVideoScene(meta.scenes, clampedFrame);
   const activeLoopRange = state.loopRange ?? null;
   const isSceneLoopActive = activeLoopRange !== null;
+  const resolvedActiveStageId = activeStageId ?? stageIdOf(meta);
+  const showStageSwitcher =
+    Boolean(stages && stages.length > 0) && ((stages?.length ?? 0) > 1 || !isFullVideoStage(meta));
+  const showDimensions = isFullVideoStage(meta) || (meta.width > 0 && meta.height > 0);
 
   const progressPct = maxFrame > 0 ? (clampedFrame / maxFrame) * 100 : 0;
   const loopStartPct =
@@ -327,6 +417,40 @@ export function VideoTransportBar({
       data-video-transport
       className="flex flex-col gap-[var(--space-1_5)] border-t border-[var(--color-border-muted)] bg-[var(--color-background-secondary)] px-[var(--space-3)] py-[var(--space-2)]"
     >
+      {showStageSwitcher && stages ? (
+        <div
+          data-video-stage-switcher
+          aria-label={t('preview.video.stages')}
+          className="codesign-scroll-x flex items-center gap-[var(--space-1)] overflow-x-auto"
+        >
+          {stages.map((entry, index) => {
+            const id = stageIdOf(entry.meta);
+            const active = id === resolvedActiveStageId;
+            const label =
+              entry.meta.stageName?.trim() ||
+              (isFullVideoStage(entry.meta)
+                ? t('preview.video.stageCanvas')
+                : entry.meta.stageId || `Stage ${index + 1}`);
+            const durText = formatVideoTimecode(entry.meta.durationInFrames, entry.meta.fps);
+            return (
+              <button
+                key={id}
+                type="button"
+                data-video-stage-tab={id}
+                aria-pressed={active}
+                onClick={() => onSelectStage?.(id)}
+                className={`shrink-0 rounded-[var(--radius-sm)] border px-[var(--space-2)] py-[2px] text-[var(--text-xs)] transition-colors duration-[var(--duration-fast)] ${
+                  active
+                    ? 'border-[var(--color-accent)] bg-[var(--color-accent-soft)] font-medium text-[var(--color-accent)]'
+                    : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                }`}
+              >
+                {`${label} · ${durText}`}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       {meta.scenes.length > 0 ? (
         <div className="codesign-scroll-x flex items-center gap-[var(--space-1)] overflow-x-auto">
           {meta.scenes.map((scene, index) => {
@@ -501,7 +625,7 @@ export function VideoTransportBar({
             className="ml-[var(--space-1)] tabular-nums text-[var(--text-xs)] text-[var(--color-text-secondary)]"
             style={{ fontFamily: 'var(--font-mono)' }}
           >
-            {`${currentText} / ${durationText} · F${clampedFrame}/${meta.durationInFrames} · ${meta.fps}fps · ${meta.width}×${meta.height}`}
+            {`${currentText} / ${durationText} · F${clampedFrame}/${meta.durationInFrames} · ${meta.fps}fps${showDimensions ? ` · ${meta.width}×${meta.height}` : ''}`}
           </span>
         </div>
 
