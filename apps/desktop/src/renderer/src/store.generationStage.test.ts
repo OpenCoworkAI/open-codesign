@@ -8,7 +8,6 @@ const READY_CONFIG: OnboardingState = {
   provider: 'anthropic',
   modelPrimary: 'claude-sonnet-4-6',
   baseUrl: null,
-  designSystem: null,
 };
 
 const initialState = useCodesignStore.getState();

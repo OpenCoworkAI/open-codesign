@@ -598,8 +598,6 @@
   "sidebar": {
     "localContext": "本地上下文",
     "attachLocalFiles": "添加本地文件",
-    "linkDesignSystemRepo": "关联设计系统仓库",
-    "refreshDesignSystemRepo": "刷新设计系统仓库",
     "referenceUrl": "参考链接",
     "decomposeToUiKit": "拆解为 UI Kit",
     "decomposeToUiKitDisabled": "先生成一个设计, 然后再拆解",
@@ -612,9 +610,7 @@
     "decomposeJudgeResultDescription": "自检花了 {{cost}}。BENCHMARKS.md 里有完整的 boolean rubric 方法论。",
     "attachedFiles": "已附加文件",
     "removeFile": "移除 {{name}}",
-    "activeDesignSystem": "当前设计系统",
     "clear": "清除",
-    "designSystemHint": "关联一个仓库，提取颜色、排版、间距等样式线索，用于后续生成。",
     "startHint": "先写一段简要需求，再补充文件、链接或本地仓库，让生成结果更贴近你的上下文。",
     "empty": {
       "title": "想设计点什么？",
@@ -1305,10 +1301,6 @@
     }
   },
   "notifications": {
-    "designSystemLinked": "设计系统已关联",
-    "designSystemScanFailed": "设计系统扫描失败",
-    "designSystemCleared": "设计系统已清除",
-    "clearDesignSystemFailed": "无法清除设计系统",
     "generationFailed": "生成失败",
     "systemDesignReady": "设计已完成",
     "systemGenerationFailed": "生成失败",
@@ -1455,7 +1447,6 @@
     "exporterNotReady": "导出器还在加载，稍等片刻再试。",
     "rendererDisconnected": "渲染进程未连接到主进程。",
     "onboardingIncomplete": "引导流程尚未完成。",
-    "designSystemRequiresOnboarding": "请先完成引导流程，再关联设计系统。",
     "providerMissingKey": "当前 provider「{{provider}}」没有 API key，请打开 Settings 填入。",
     "modelListFailed": "无法加载模型列表。",
     "unknown": "未知错误",

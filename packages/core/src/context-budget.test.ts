@@ -1,5 +1,5 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { formatDesignMdForPrompt, type StoredDesignSystem } from '@open-codesign/shared';
+import { formatDesignMdForPrompt } from '@open-codesign/shared';
 import { describe, expect, it } from 'vitest';
 import {
   planContextBudget,
@@ -9,7 +9,7 @@ import {
 import { buildTransformContext } from './context-prune.js';
 import { formatUntrustedContext } from './lib/context-format.js';
 import { formatMemoryContext } from './memory.js';
-import { estimateMessageTokens, estimateTextTokens } from './token-estimate.js';
+import { estimateMessageTokens } from './token-estimate.js';
 
 const user = (chars: number): AgentMessage => ({
   role: 'user',
@@ -136,21 +136,6 @@ describe('planContextBudget', () => {
   });
 });
 
-function makeDesignSystem(size = 200): StoredDesignSystem {
-  return {
-    schemaVersion: 1,
-    rootPath: '/repo',
-    summary: `Corporate dashboard design tokens ${'s'.repeat(size)}`,
-    colors: Array.from({ length: 16 }, (_, i) => `#${String(i).padStart(6, '0')}`),
-    fonts: ['Inter', 'JetBrains Mono', 'Space Grotesk', 'IBM Plex Sans', 'Noto Sans SC'],
-    spacing: Array.from({ length: 12 }, (_, i) => `${i * 4}px`),
-    radius: ['4px', '8px', '12px'],
-    shadows: ['0 1px 2px rgba(0,0,0,0.08)'],
-    sourceFiles: ['src/tokens.css', 'tailwind.config.ts'],
-    extractedAt: '2026-12-23T00:00:00.000Z',
-  };
-}
-
 describe('planTieredContextBudget', () => {
   it('computes gentle Tier 1 headroom thresholds clamped between 2,048 and 8,192 tokens', () => {
     expect(resolveGentleHeadroomTokens(16_384)).toBe(2_048);
@@ -216,39 +201,6 @@ describe('planTieredContextBudget', () => {
 
     expect(result.degradations).toEqual([]);
     expect(result.warnings).toEqual([]);
-    expect(result.userPrompt).toContain('design_context_pack');
-    expect(result.userPrompt).toContain('# Design system editor');
-    expect(result.userPrompt).toContain('Keep warm palette');
-  });
-
-  it('gently drops only the redundant candidate design-system scan at Tier 1 when authoritative DESIGN.md exists', () => {
-    const resourcePack = formatUntrustedContext(
-      'design_context_pack',
-      'The following is host-computed resource state for this design session.',
-      'Resource state:\n- loadedSkills: chart-rendering',
-    );
-    const editorContract = '# Design system editor\nKeep DESIGN.md and App.jsx consistent.';
-
-    const result = planTieredContextBudget({
-      contextWindow: 8_192,
-      maxOutputTokens: 32_000,
-      baseSystemPrompt: 's'.repeat(16_000), // 4,000 tokens
-      tools: [],
-      baseUserPrompt: 'Update button hover state',
-      formattedDesignMd: '---\nversion: alpha\n---\n# Design System\n- Primary: #1d4ed8',
-      designSystem: makeDesignSystem(1_200),
-      sessionContext: [resourcePack, editorContract],
-      memoryContext: formatMemoryContext({
-        userMemory: null,
-        workspaceMemory: '# Project Memory\n- Keep warm palette',
-      }),
-      promptImages: 0,
-      history: [],
-    });
-
-    expect(result.degradations.map((d) => d.kind)).toEqual(['drop_candidate_design_system']);
-    expect(result.warnings).toEqual([]);
-    expect(result.userPrompt).toContain('#1d4ed8');
     expect(result.userPrompt).toContain('design_context_pack');
     expect(result.userPrompt).toContain('# Design system editor');
     expect(result.userPrompt).toContain('Keep warm palette');
@@ -360,14 +312,12 @@ describe('planTieredContextBudget', () => {
       tools: [],
       baseUserPrompt: '调整卡片间距',
       formattedDesignMd,
-      designSystem: makeDesignSystem(800),
       promptImages: 0,
       history: [],
       canViewWorkspacePath: (p) => p === 'DESIGN.md' || p === 'AGENTS.md',
       readWorkspaceFile: (p) => (p === 'AGENTS.md' ? hugeAgentsMd : formattedDesignMd),
     });
 
-    expect(result.degradations.map((d) => d.kind)).toContain('drop_candidate_design_system');
     expect(result.degradations.map((d) => d.kind)).toContain('trim_design_md_body');
     expect(result.degradations.map((d) => d.kind)).toContain('trim_agents_md');
     // DESIGN.md YAML frontmatter tokens remain intact!
@@ -638,22 +588,5 @@ describe('planTieredContextBudget', () => {
     });
     expect(resAtt.userPrompt).not.toContain('view("brief.md"');
     expect(resAtt.degradations.every((d) => d.savedTokens > 0)).toBe(true);
-
-    // Dropping a candidate scan completely reports drop_design_system_scan (not compacted).
-    const resDropScan = planTieredContextBudget({
-      contextWindow: 8_192,
-      maxOutputTokens: 4_096,
-      baseSystemPrompt: 's'.repeat(20_000),
-      agentsMd: 'a'.repeat(14_000),
-      tools: [],
-      baseUserPrompt: 'help',
-      designSystem: makeDesignSystem(1_200),
-      promptImages: 0,
-      history: [],
-    });
-    expect(resDropScan.degradations.map((d) => d.kind)).toContain('drop_design_system_scan');
-    expect(resDropScan.warnings[0]).toContain('omitted linked design-system scan');
-    expect(resDropScan.warnings[0]).not.toContain('compacted linked design-system scan');
-    expect(estimateTextTokens(resDropScan.systemPrompt)).toBeLessThan(6_144);
   });
 });

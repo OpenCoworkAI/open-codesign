@@ -1,4 +1,3 @@
-import type { StoredDesignSystem } from '@open-codesign/shared';
 import type { AttachmentContext, ReferenceUrlContext } from '../index.js';
 import {
   estimateEquivBytes,
@@ -207,28 +206,6 @@ ${escapeUntrustedXml(result.text)}
   return { section: rebuilt, truncated: result.truncated, result };
 }
 
-export function formatDesignSystem(designSystem: StoredDesignSystem): string {
-  const lines = [
-    '## Linked design-system scan',
-    'This is a candidate design-system scan. DESIGN.md is the authoritative design-system artifact when present.',
-    `Root path: ${designSystem.rootPath}`,
-    `Summary: ${designSystem.summary}`,
-  ];
-  if (designSystem.colors.length > 0) lines.push(`Colors: ${designSystem.colors.join(', ')}`);
-  if (designSystem.fonts.length > 0) lines.push(`Fonts: ${designSystem.fonts.join(', ')}`);
-  if (designSystem.spacing.length > 0) lines.push(`Spacing: ${designSystem.spacing.join(', ')}`);
-  if (designSystem.radius.length > 0) lines.push(`Radius: ${designSystem.radius.join(', ')}`);
-  if (designSystem.shadows.length > 0) lines.push(`Shadows: ${designSystem.shadows.join(', ')}`);
-  if (designSystem.sourceFiles.length > 0) {
-    lines.push(`Source files: ${designSystem.sourceFiles.join(', ')}`);
-  }
-  return formatUntrustedContext(
-    'design_system',
-    "The following design tokens were extracted from the user's codebase.",
-    lines.join('\n'),
-  );
-}
-
 export function formatProjectInstructionsContext(agentsMd: string): string {
   return formatUntrustedContext(
     'project_instructions',
@@ -288,7 +265,6 @@ export function formatReferenceUrl(
 export function buildContextSections(input: {
   projectDesignContext?: string[] | undefined;
   sessionContext?: string[] | undefined;
-  designSystem?: StoredDesignSystem | null | undefined;
   attachments?: AttachmentContext[] | undefined;
   referenceUrl?: ReferenceUrlContext | null | undefined;
   memoryContext?: string[] | undefined;
@@ -309,7 +285,6 @@ export function buildContextSections(input: {
       if (section.length > 0) sections.push(section);
     }
   }
-  if (input.designSystem) sections.push(formatDesignSystem(input.designSystem));
   const attachmentSection = formatAttachments(input.attachments ?? []);
   if (attachmentSection) sections.push(attachmentSection);
   const referenceSection = formatReferenceUrl(input.referenceUrl);

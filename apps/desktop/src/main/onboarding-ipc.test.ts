@@ -1996,7 +1996,6 @@ describe('web search settings survive unrelated config saves', () => {
           setAsActive: false,
         }),
       deleteProvider: () => crud.runDeleteProvider('anthropic'),
-      clearDesignSystem: () => cache.setDesignSystem(null),
       importCodex: () =>
         imports.runImportCodex({
           providers: [imported],

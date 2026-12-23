@@ -121,9 +121,6 @@ export async function runImportCodex(imported: CodexImport): Promise<OnboardingS
     secrets: nextSecrets,
     providers: nextProviders,
     ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
-    ...(cachedConfig?.designSystem !== undefined
-      ? { designSystem: cachedConfig.designSystem }
-      : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -170,9 +167,6 @@ export async function runImportClaudeCode(imported: ClaudeCodeImport): Promise<O
     secrets: nextSecrets,
     providers: nextProviders,
     ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
-    ...(cachedConfig?.designSystem !== undefined
-      ? { designSystem: cachedConfig.designSystem }
-      : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -214,9 +208,6 @@ export async function runImportGemini(imported: GeminiImport): Promise<Onboardin
     secrets: nextSecrets,
     providers: nextProviders,
     ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
-    ...(cachedConfig?.designSystem !== undefined
-      ? { designSystem: cachedConfig.designSystem }
-      : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -264,9 +255,6 @@ export async function runImportOpencode(imported: OpencodeImport): Promise<Onboa
     secrets: nextSecrets,
     providers: nextProviders,
     ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
-    ...(cachedConfig?.designSystem !== undefined
-      ? { designSystem: cachedConfig.designSystem }
-      : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);

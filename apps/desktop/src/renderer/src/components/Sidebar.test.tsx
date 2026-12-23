@@ -1,5 +1,5 @@
 import { i18n, initI18n } from '@open-codesign/i18n';
-import type { LocalInputFile, OnboardingState } from '@open-codesign/shared';
+import type { LocalInputFile } from '@open-codesign/shared';
 import { describe, expect, it } from 'vitest';
 import { buildComposerContextItems, formatDesignUsageBreakdown } from './Sidebar';
 
@@ -8,43 +8,27 @@ function file(path: string, name: string): LocalInputFile {
 }
 
 describe('buildComposerContextItems', () => {
-  it('includes attached files, reference URL, and design system when present', () => {
-    const config = {
-      designSystem: {
-        rootPath: 'D:/repo/design-system',
-        summary: 'Tokens + components',
-        colors: [],
-        fonts: [],
-        spacing: [],
-        radius: [],
-        shadows: [],
-        sourceFiles: [],
-      },
-    } as OnboardingState;
-
+  it('includes attached files and reference URL when present', () => {
     const items = buildComposerContextItems({
       inputFiles: [
         file('D:/repo/brief.md', 'brief.md'),
         file('D:/repo/tokens.json', 'tokens.json'),
       ],
       referenceUrl: 'https://example.com/spec',
-      config,
     });
 
-    expect(items.map((item) => item.icon)).toEqual(['file', 'file', 'url', 'designSystem']);
+    expect(items.map((item) => item.icon)).toEqual(['file', 'file', 'url']);
     expect(items.map((item) => item.label)).toEqual([
       'brief.md',
       'tokens.json',
       'https://example.com/spec',
-      'Tokens + components',
     ]);
   });
 
-  it('omits empty URL and missing design system', () => {
+  it('omits empty URL', () => {
     const items = buildComposerContextItems({
       inputFiles: [file('D:/repo/brief.md', 'brief.md')],
       referenceUrl: '   ',
-      config: null,
     });
 
     expect(items).toHaveLength(1);

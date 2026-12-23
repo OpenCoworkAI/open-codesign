@@ -598,8 +598,6 @@
   "sidebar": {
     "localContext": "Local context",
     "attachLocalFiles": "Attach local files",
-    "linkDesignSystemRepo": "Link design system repo",
-    "refreshDesignSystemRepo": "Refresh design system repo",
     "referenceUrl": "Reference URL",
     "decomposeToUiKit": "Decompose to UI Kit",
     "decomposeToUiKitDisabled": "Generate a design first, then decompose it",
@@ -612,9 +610,7 @@
     "decomposeJudgeResultDescription": "Self-verify spent {{cost}}. Open BENCHMARKS.md for the boolean rubric methodology.",
     "attachedFiles": "Attached files",
     "removeFile": "Remove {{name}}",
-    "activeDesignSystem": "Active design system",
     "clear": "Clear",
-    "designSystemHint": "Link a repo to extract colors, typography, spacing, and other styling cues for future generations.",
     "startHint": "Start with a brief, then add files, a URL, or a local repo to ground the result.",
     "empty": {
       "title": "What should we design?",
@@ -1305,10 +1301,6 @@
     }
   },
   "notifications": {
-    "designSystemLinked": "Design system linked",
-    "designSystemScanFailed": "Design system scan failed",
-    "designSystemCleared": "Design system cleared",
-    "clearDesignSystemFailed": "Unable to clear design system",
     "generationFailed": "Generation failed",
     "systemDesignReady": "Design ready",
     "systemGenerationFailed": "Generation failed",
@@ -1455,7 +1447,6 @@
     "exporterNotReady": "Exporter is still loading. Try again in a moment.",
     "rendererDisconnected": "Renderer is not connected to the main process.",
     "onboardingIncomplete": "Onboarding is not complete.",
-    "designSystemRequiresOnboarding": "Complete onboarding before linking a design system.",
     "providerMissingKey": "The active provider \"{{provider}}\" has no API key. Open Settings to add one.",
     "modelListFailed": "Could not load model list.",
     "unknown": "Unknown error",

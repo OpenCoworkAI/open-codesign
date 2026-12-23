@@ -1,5 +1,4 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { StoredDesignSystem } from '@open-codesign/shared';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import type { AttachmentContext, ReferenceUrlContext } from './index.js';
 import {
@@ -17,12 +16,10 @@ import {
 import { formatMemoryContext } from './memory.js';
 import {
   EQUIV_BYTES_PER_TOKEN,
-  estimateEquivBytes,
   estimateMessageTokens,
   estimateTextTokens,
   formatLineTruncationFooter,
   IMAGE_TOKENS,
-  sliceToEquivBytes,
   truncateTextWithFooter,
 } from './token-estimate.js';
 
@@ -32,9 +29,6 @@ export const TIER2_COMPACT_MEMORY_EQUIV_BYTES = 2_400;
 const MAX_HARD_OVERFLOW_TOOL_HEADROOM_TOKENS = 1_024;
 const MIN_ATTACHMENT_EXCERPT_EQUIV_BYTES = 400;
 const MIN_AGENTS_MD_EXCERPT_EQUIV_BYTES = 400;
-const COMPACT_DESIGN_SYSTEM_SUMMARY_EQUIV_BYTES = 400;
-const COMPACT_DESIGN_SYSTEM_MAX_COLORS = 8;
-const COMPACT_DESIGN_SYSTEM_MAX_FONTS = 4;
 
 export interface ContextBudgetInput {
   contextWindow: number;
@@ -62,14 +56,11 @@ export interface ContextBudget {
 export type ContextDegradationTier = 1 | 2 | 3 | 4;
 
 export type ContextDegradationKind =
-  | 'drop_candidate_design_system'
   | 'compact_memory'
   | 'drop_memory'
   | 'trim_reference_url_excerpt'
   | 'trim_attachment_excerpts'
   | 'omit_attachment_excerpts'
-  | 'compact_design_system_scan'
-  | 'drop_design_system_scan'
   | 'trim_design_md_body'
   | 'trim_invalid_design_md_raw'
   | 'trim_agents_md';
@@ -106,8 +97,6 @@ export interface TieredContextBudgetInput {
   sessionContext?: string[] | undefined;
   /** Memory context sections (global user memory + workspace MEMORY.md). */
   memoryContext?: string[] | undefined;
-  /** Candidate codebase design-system scan. */
-  designSystem?: StoredDesignSystem | null | undefined;
   /** User-attached local files (text excerpts and/or images). */
   attachments?: AttachmentContext[] | undefined;
   /** User-supplied reference URL metadata and excerpt. */
@@ -201,7 +190,6 @@ interface TieredState {
   invalidDesignMd: { errors: string[]; raw: string } | undefined;
   sessionContext: string[];
   memoryContext: string[];
-  designSystem: StoredDesignSystem | null;
   attachments: AttachmentContext[];
   referenceUrl: ReferenceUrlContext | null;
 }
@@ -216,7 +204,6 @@ function cloneState(s: TieredState): TieredState {
       : undefined,
     sessionContext: [...s.sessionContext],
     memoryContext: [...s.memoryContext],
-    designSystem: s.designSystem ? { ...s.designSystem } : null,
     attachments: s.attachments.map((att) => ({ ...att })),
     referenceUrl: s.referenceUrl ? { ...s.referenceUrl } : null,
   };
@@ -278,7 +265,6 @@ function renderUserPrompt(baseUserPrompt: string, state: TieredState): string {
       ...(projectDesignContext.length > 0 ? { projectDesignContext } : {}),
       ...(state.sessionContext.length > 0 ? { sessionContext: state.sessionContext } : {}),
       ...(state.memoryContext.length > 0 ? { memoryContext: state.memoryContext } : {}),
-      ...(state.designSystem !== null ? { designSystem: state.designSystem } : {}),
       ...(state.attachments.length > 0 ? { attachments: state.attachments } : {}),
       ...(state.referenceUrl !== null ? { referenceUrl: state.referenceUrl } : {}),
     }),
@@ -372,10 +358,6 @@ function describeDegradationForUser(kind: ContextDegradationKind): string | null
       return 'trimmed attachment excerpts';
     case 'omit_attachment_excerpts':
       return 'omitted text attachment excerpts';
-    case 'compact_design_system_scan':
-      return 'compacted linked design-system scan';
-    case 'drop_design_system_scan':
-      return 'omitted linked design-system scan';
     case 'trim_design_md_body':
       return 'trimmed DESIGN.md prose body';
     case 'trim_invalid_design_md_raw':
@@ -389,8 +371,6 @@ function describeDegradationForUser(kind: ContextDegradationKind): string | null
 
 function describeDegradationForError(kind: ContextDegradationKind): string {
   switch (kind) {
-    case 'drop_candidate_design_system':
-      return 'candidate design-system scan';
     case 'compact_memory':
       return 'memory summary';
     case 'drop_memory':
@@ -400,9 +380,6 @@ function describeDegradationForError(kind: ContextDegradationKind): string {
     case 'trim_attachment_excerpts':
     case 'omit_attachment_excerpts':
       return 'text attachment excerpts';
-    case 'compact_design_system_scan':
-    case 'drop_design_system_scan':
-      return 'linked design-system scan';
     case 'trim_design_md_body':
       return 'DESIGN.md body';
     case 'trim_invalid_design_md_raw':
@@ -416,10 +393,6 @@ function describeDegradationForError(kind: ContextDegradationKind): string {
  * Tiered context-budget planner that progressively degrades lower-priority,
  * optional turn context before failing with `GENERATION_CONTEXT_EXCEEDED`:
  *
- * - Gentle Tier 1 (when headroom < `resolveGentleHeadroomTokens(contextWindow)`):
- *   drops candidate `designSystem` scans when authoritative `DESIGN.md` is
- *   already present (never dropping `design_context_pack` or design-system
- *   editor mode instructions).
  * - Hard-overflow Tiers 2–4 (only when `available < 0`):
  *   - Tier 2: compacts then omits `memoryContext` (re-formatting directly from
  *     trusted workspace disk `MEMORY.md` when verified so `view_range` stays
@@ -428,9 +401,9 @@ function describeDegradationForError(kind: ContextDegradationKind): string {
  *     text `attachments` excerpts (reserving tool-loop headroom so follow-up
  *     tool turns stay within the window, verifying workspace provenance, and
  *     never silently dropping image attachments).
- *   - Tier 4: compacts/drops candidate `designSystem`, trims/omits `DESIGN.md`
- *     prose body (keeping frontmatter tokens) / `invalidDesignMd.raw` (keeping
- *     validation diagnostics), and as a last resort trims/omits `AGENTS.md`.
+ *   - Tier 4: trims/omits `DESIGN.md` prose body (keeping frontmatter tokens) /
+ *     `invalidDesignMd.raw` (keeping validation diagnostics), and as a last
+ *     resort trims/omits `AGENTS.md`.
  * - Every degradation step commits ONLY when it strictly reduces tokens.
  * - Tier 5: runs `planContextBudget`; if still over budget, throws
  *   `GENERATION_CONTEXT_EXCEEDED` with a full per-component breakdown.
@@ -441,7 +414,6 @@ export function planTieredContextBudget(
   const outputReserve = Math.min(input.maxOutputTokens, Math.floor(input.contextWindow / 4));
   const toolTokens = estimateToolsTokens(input.tools);
   const maxInputTokens = input.contextWindow - outputReserve;
-  const gentleHeadroomTokens = resolveGentleHeadroomTokens(input.contextWindow);
 
   let state: TieredState = {
     agentsMd: input.agentsMd,
@@ -452,7 +424,6 @@ export function planTieredContextBudget(
       : undefined,
     sessionContext: [...(input.sessionContext ?? [])],
     memoryContext: [...(input.memoryContext ?? [])],
-    designSystem: input.designSystem ?? null,
     attachments: (input.attachments ?? []).map((att) => ({ ...att })),
     referenceUrl: input.referenceUrl ? { ...input.referenceUrl } : null,
   };
@@ -507,18 +478,6 @@ export function planTieredContextBudget(
     const tokensToFree = Math.max(0, toolHeadroomTokens - current.available);
     return tokensToFree * EQUIV_BYTES_PER_TOKEN + 256;
   };
-
-  // Tier 1 (gentle headroom or overflow): drop redundant candidate design-system scan
-  // when authoritative DESIGN.md is already present.
-  if (
-    current.available < gentleHeadroomTokens &&
-    state.designSystem !== null &&
-    state.formattedDesignMd?.trim()
-  ) {
-    tryCommit(1, 'drop_candidate_design_system', false, (draft) => {
-      draft.designSystem = null;
-    });
-  }
 
   // Tier 2 (hard overflow only): compact then drop memory context.
   if (current.available < 0 && state.memoryContext.length > 0) {
@@ -697,35 +656,7 @@ export function planTieredContextBudget(
     });
   }
 
-  // Tier 4 (hard overflow only): candidate design system scan, DESIGN.md prose / invalid raw, and last-resort AGENTS.md.
-  if (current.available < 0 && state.designSystem !== null) {
-    const ds = state.designSystem;
-    const compactedScan: StoredDesignSystem = {
-      ...ds,
-      summary:
-        estimateEquivBytes(ds.summary) > COMPACT_DESIGN_SYSTEM_SUMMARY_EQUIV_BYTES
-          ? `${sliceToEquivBytes(ds.summary, COMPACT_DESIGN_SYSTEM_SUMMARY_EQUIV_BYTES).trimEnd()}…`
-          : ds.summary,
-      colors: ds.colors.slice(0, COMPACT_DESIGN_SYSTEM_MAX_COLORS),
-      fonts: ds.fonts.slice(0, COMPACT_DESIGN_SYSTEM_MAX_FONTS),
-      spacing: [],
-      radius: [],
-      shadows: [],
-      sourceFiles: [],
-    };
-    const compactedDraft = cloneState(state);
-    compactedDraft.designSystem = compactedScan;
-    if (measureState(compactedDraft).available >= 0) {
-      tryCommit(4, 'compact_design_system_scan', true, (draft) => {
-        draft.designSystem = compactedScan;
-      });
-    } else {
-      tryCommit(4, 'drop_design_system_scan', true, (draft) => {
-        draft.designSystem = null;
-      });
-    }
-  }
-
+  // Tier 4 (hard overflow only): DESIGN.md prose / invalid raw, and last-resort AGENTS.md.
   if (current.available < 0 && state.formattedDesignMd?.trim()) {
     const formatted = state.formattedDesignMd.replace(/\r\n/g, '\n');
     const fmEndMatch = /^---\n[\s\S]*?\n---(?:\n|$)/.exec(formatted);

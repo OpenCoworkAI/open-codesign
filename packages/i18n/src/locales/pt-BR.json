@@ -525,14 +525,10 @@
   "sidebar": {
     "localContext": "Contexto local",
     "attachLocalFiles": "Anexar arquivos locais",
-    "linkDesignSystemRepo": "Vincular repositório do design system",
-    "refreshDesignSystemRepo": "Atualizar repositório do design system",
     "referenceUrl": "URL de referência",
     "attachedFiles": "Arquivos anexados",
     "removeFile": "Remover {{name}}",
-    "activeDesignSystem": "Design system ativo",
     "clear": "Limpar",
-    "designSystemHint": "Vincule um repositório para extrair cores, tipografia, espaçamento e outros elementos de estilo para gerações futuras.",
     "startHint": "Comece com um resumo e depois adicione arquivos, uma URL ou um repositório local para embasar o resultado.",
     "empty": {
       "title": "O que vamos criar?",
@@ -1101,10 +1097,6 @@
     }
   },
   "notifications": {
-    "designSystemLinked": "Design system vinculado",
-    "designSystemScanFailed": "Falha ao analisar o design system",
-    "designSystemCleared": "Design system removido",
-    "clearDesignSystemFailed": "Não foi possível remover o design system",
     "generationFailed": "Falha na geração",
     "systemDesignReady": "Design pronto",
     "systemGenerationFailed": "Falha na geração",
@@ -1246,7 +1238,6 @@
     "exporterNotReady": "O exportador ainda está carregando. Tente novamente em um instante.",
     "rendererDisconnected": "O renderer não está conectado ao processo principal.",
     "onboardingIncomplete": "O onboarding não foi concluído.",
-    "designSystemRequiresOnboarding": "Conclua o onboarding antes de vincular um design system.",
     "providerMissingKey": "O provedor ativo \"{{provider}}\" não tem chave de API. Abra Configurações para adicionar uma.",
     "modelListFailed": "Não foi possível carregar a lista de modelos.",
     "unknown": "Erro desconhecido",

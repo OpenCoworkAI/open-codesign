@@ -1,6 +1,6 @@
 import { useT } from '@open-codesign/i18n';
 import { IconButton, Tooltip } from '@open-codesign/ui';
-import { FolderOpen, Layers, Link2, Paperclip, Plus } from 'lucide-react';
+import { Layers, Link2, Paperclip, Plus } from 'lucide-react';
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
@@ -11,10 +11,8 @@ import {
 
 export interface AddMenuProps {
   onAttachFiles: () => void;
-  onLinkDesignSystem: () => void;
   referenceUrl: string;
   onReferenceUrlChange: (value: string) => void;
-  hasDesignSystem: boolean;
   disabled?: boolean;
   /** When provided, renders a "Decompose to UI Kit" item that asks the agent
    *  to emit a ui_kits/<slug>/ folder for downstream coding-agent handoff.
@@ -25,18 +23,16 @@ export interface AddMenuProps {
 }
 
 /**
- * Compact `+` button that opens a three-item popover: attach local files,
- * link/refresh design system repo, reference URL. Replaces the former inline
+ * Compact `+` button that opens a context popover: attach local files,
+ * reference URL, and optional UI Kit decomposition. Replaces the former inline
  * button row so the composer area stays quiet until the user wants context.
  *
  * Lightweight popover (no Radix dep) — closes on outside click or Escape.
  */
 export function AddMenu({
   onAttachFiles,
-  onLinkDesignSystem,
   referenceUrl,
   onReferenceUrlChange,
-  hasDesignSystem,
   disabled,
   onDecomposeToUiKit,
   canDecompose,
@@ -111,22 +107,6 @@ export function AddMenu({
               aria-hidden
             />
             <span className="truncate">{t('sidebar.attachLocalFiles')}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={handleItem(onLinkDesignSystem)}
-            className="flex w-full items-center gap-[var(--space-2)] rounded-[var(--radius-sm)] px-[var(--space-2_5)] py-[var(--space-2)] text-left text-[var(--text-sm)] text-[var(--color-text-primary)] hover:bg-[var(--color-surface-hover)] transition-colors"
-          >
-            <FolderOpen
-              className="w-[var(--size-icon-sm)] h-[var(--size-icon-sm)] text-[var(--color-text-secondary)]"
-              aria-hidden
-            />
-            <span className="truncate">
-              {hasDesignSystem
-                ? t('sidebar.refreshDesignSystemRepo')
-                : t('sidebar.linkDesignSystemRepo')}
-            </span>
           </button>
           <div className="flex items-center gap-[var(--space-2)] px-[var(--space-2_5)] py-[var(--space-2)]">
             <Link2

@@ -107,7 +107,6 @@ vi.mock('../onboarding-ipc', () => ({
     provider: 'mock-provider',
     modelPrimary: 'mock-model',
     secrets: {},
-    designSystem: null,
   })),
   hasApiKeyForProvider: vi.fn(() => true),
 }));
@@ -135,7 +134,6 @@ vi.mock('../prompt-context', () => ({
           ...(file.name.toLowerCase().endsWith('.png') ? { mediaType: 'image/png' } : {}),
         })) ?? [],
       referenceUrl: null,
-      designSystem: null,
       projectContext: {},
     }),
   ),
@@ -776,7 +774,6 @@ describe('generate IPC workspace rename coordination', () => {
     vi.mocked(preparePromptContext).mockResolvedValueOnce({
       attachments: [],
       referenceUrl: null,
-      designSystem: null,
       projectContext: names.includes('DESIGN.md')
         ? { designMd: await readFile(path.join(workspace, 'DESIGN.md'), 'utf8') }
         : {},

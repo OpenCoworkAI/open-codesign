@@ -10,7 +10,6 @@ import {
   ERROR_CODES,
   formatDesignMdForPrompt,
   type LocalInputFile,
-  type StoredDesignSystem,
   validateDesignMd,
 } from '@open-codesign/shared';
 import {
@@ -1015,7 +1014,6 @@ async function inspectReferenceUrl(
 }
 
 export interface PreparedPromptContext {
-  designSystem: StoredDesignSystem | null;
   attachments: AttachmentContext[];
   referenceUrl: ReferenceUrlContext | null;
   projectContext: ProjectContext;
@@ -1024,7 +1022,6 @@ export interface PreparedPromptContext {
 export async function preparePromptContext(input: {
   attachments?: LocalInputFile[] | undefined;
   referenceUrl?: string | undefined;
-  designSystem?: StoredDesignSystem | null | undefined;
   resolveReferenceHost?: ReferenceHostResolver | undefined;
   fetchReference?: ReferenceFetcher | undefined;
   workspaceRoot?: string | undefined;
@@ -1043,7 +1040,6 @@ export async function preparePromptContext(input: {
   const projectContext = await readProjectContext(input.workspaceRoot);
 
   return {
-    designSystem: input.designSystem ?? null,
     attachments,
     referenceUrl,
     projectContext,

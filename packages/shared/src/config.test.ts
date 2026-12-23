@@ -205,6 +205,63 @@ describe('config v3 schema', () => {
     ).toThrow();
   });
 
+  it('silently strips legacy top-level designSystem on v3 while keeping strict unknown-key rejection', () => {
+    const raw = {
+      version: 3,
+      activeProvider: 'anthropic',
+      activeModel: 'claude-sonnet-4-6',
+      secrets: {},
+      providers: {
+        anthropic: BUILTIN_PROVIDERS.anthropic,
+      },
+      designSystem: {
+        schemaVersion: 1,
+        rootPath: '/repo/legacy-ds',
+        summary: 'Legacy tokens',
+        extractedAt: '2026-04-01T00:00:00.000Z',
+        colors: ['#111111'],
+      },
+    };
+    const parsed = ConfigV3Schema.parse(raw);
+    expect('designSystem' in parsed).toBe(false);
+    expect('designSystem' in toPersistedV3(hydrateConfig(parsed))).toBe(false);
+    // Does not mutate caller's input object.
+    expect('designSystem' in raw).toBe(true);
+
+    // Unknown sibling keys are still rejected by .strict().
+    expect(() =>
+      ConfigV3Schema.parse({
+        ...raw,
+        junk: 1,
+      }),
+    ).toThrow();
+
+    // .superRefine() invariants still run after stripping designSystem.
+    expect(() =>
+      ConfigV3Schema.parse({
+        ...raw,
+        activeProvider: 'missing-provider',
+      }),
+    ).toThrow(/activeProvider/);
+  });
+
+  it('drops legacy designSystem when migrating v2 configs via parseConfigFlexible', () => {
+    const out = parseConfigFlexible({
+      version: 2,
+      provider: 'openai',
+      modelPrimary: 'gpt-4o',
+      secrets: { openai: { ciphertext: 'plain:sk-test' } },
+      designSystem: {
+        rootPath: '/repo/old',
+        summary: 'Old repo scan',
+        extractedAt: '2026-03-01T00:00:00.000Z',
+      },
+    });
+    expect(out.version).toBe(3);
+    expect('designSystem' in out).toBe(false);
+    expect('designSystem' in toPersistedV3(out)).toBe(false);
+  });
+
   it('rejects unknown provider entry fields instead of stripping them', () => {
     expect(() =>
       ConfigV3Schema.parse({

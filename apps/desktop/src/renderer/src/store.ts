@@ -354,8 +354,6 @@ export interface CodesignState {
   removeInputFile: (path: string) => void;
   clearInputFiles: () => void;
   setReferenceUrl: (value: string) => void;
-  pickDesignSystemDirectory: () => Promise<void>;
-  clearDesignSystem: () => Promise<void>;
 
   selectCanvasElement: (selection: SelectedElement) => void;
   clearCanvasElement: () => void;
@@ -719,53 +717,6 @@ export const useCodesignStore = create<CodesignState>((set, get) => ({
 
   setReferenceUrl(value) {
     set({ referenceUrl: value });
-  },
-
-  async pickDesignSystemDirectory() {
-    if (!window.codesign) return;
-    if (get().config?.hasKey !== true) {
-      get().reportableErrorToast({
-        code: 'DESIGN_SYSTEM_LINK_BLOCKED_ONBOARDING',
-        scope: 'onboarding',
-        title: tr('errors.onboardingIncomplete'),
-        description: tr('errors.designSystemRequiresOnboarding'),
-      });
-      return;
-    }
-    try {
-      const next = await window.codesign.pickDesignSystemDirectory();
-      set({ config: next });
-      if (next.designSystem) {
-        get().pushToast({
-          variant: 'success',
-          title: tr('notifications.designSystemLinked'),
-          description: next.designSystem.summary,
-        });
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : tr('errors.generic');
-      get().pushToast({
-        variant: 'error',
-        title: tr('notifications.designSystemScanFailed'),
-        description: message,
-      });
-    }
-  },
-
-  async clearDesignSystem() {
-    if (!window.codesign) return;
-    try {
-      const next = await window.codesign.clearDesignSystem();
-      set({ config: next });
-      get().pushToast({ variant: 'info', title: tr('notifications.designSystemCleared') });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : tr('errors.generic');
-      get().pushToast({
-        variant: 'error',
-        title: tr('notifications.clearDesignSystemFailed'),
-        description: message,
-      });
-    }
   },
 
   clearError() {

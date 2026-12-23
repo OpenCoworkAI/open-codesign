@@ -109,7 +109,6 @@ it.each([
         provider: 'custom-local',
         modelPrimary: 'frozen',
         baseUrl: null,
-        designSystem: null,
       },
       appendChatMessage: vi.fn(async () => null),
       renameDesign: vi.fn(async () => {}),

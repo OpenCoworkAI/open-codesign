@@ -2,10 +2,7 @@ import {
   CodesignError,
   type Config,
   ERROR_CODES,
-  hydrateConfig,
   type OnboardingState,
-  StoredDesignSystem,
-  type StoredDesignSystem as StoredDesignSystemValue,
 } from '@open-codesign/shared';
 import { readConfig, writeConfig } from '../config';
 import { decryptSecret, migrateSecrets } from '../keychain';
@@ -101,7 +98,6 @@ export function toState(cfg: Config | null): OnboardingState {
       provider: null,
       modelPrimary: null,
       baseUrl: null,
-      designSystem: null,
     };
   }
   const active = cfg.activeProvider;
@@ -111,7 +107,6 @@ export function toState(cfg: Config | null): OnboardingState {
       provider: null,
       modelPrimary: null,
       baseUrl: null,
-      designSystem: cfg.designSystem ?? null,
     };
   }
   const ref = cfg.secrets[active];
@@ -121,7 +116,6 @@ export function toState(cfg: Config | null): OnboardingState {
       provider: active,
       modelPrimary: null,
       baseUrl: null,
-      designSystem: cfg.designSystem ?? null,
     };
   }
   return {
@@ -129,34 +123,9 @@ export function toState(cfg: Config | null): OnboardingState {
     provider: active,
     modelPrimary: cfg.activeModel,
     baseUrl: cfg.providers[active]?.baseUrl ?? null,
-    designSystem: cfg.designSystem ?? null,
   };
 }
 
 export function getOnboardingState(): OnboardingState {
   return toState(getCachedConfig());
-}
-
-export async function setDesignSystem(
-  designSystem: StoredDesignSystemValue | null,
-): Promise<OnboardingState> {
-  const cfg = getCachedConfig();
-  if (cfg === null) {
-    throw new CodesignError(
-      'Cannot save a design system before onboarding has completed.',
-      ERROR_CODES.CONFIG_MISSING,
-    );
-  }
-  const next: Config = hydrateConfig({
-    version: 3,
-    activeProvider: cfg.activeProvider,
-    activeModel: cfg.activeModel,
-    secrets: cfg.secrets,
-    providers: cfg.providers,
-    ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(designSystem !== null ? { designSystem: StoredDesignSystem.parse(designSystem) } : {}),
-  });
-  await writeConfig(next);
-  setCachedConfig(next);
-  return toState(next);
 }
