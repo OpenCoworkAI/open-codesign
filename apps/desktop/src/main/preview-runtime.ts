@@ -29,6 +29,11 @@ import {
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import type { ConsoleMessage, HTTPRequest, HTTPResponse } from 'puppeteer-core';
 import { withHeadlessBrowserPage } from './headless-browser-pool';
+import {
+  DEFAULT_MAX_VISUAL_EDGE_PX,
+  DEFAULT_PREVIEW_JPEG_QUALITY,
+  encodeBoundedPreviewImage,
+} from './image-resize';
 import { inspectLayout, layoutFailureWarning } from './layout-probe';
 import { getLogger } from './logger';
 import { boundedPreview, collectVisibleEvidence, runPreviewSteps } from './preview-interactions';
@@ -126,7 +131,8 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
       },
       async (page) => {
         if (opts.signal?.aborted) throw new Error('Preview cancelled');
-        await page.setViewport(opts.viewport ?? DEFAULT_VIEWPORT);
+        const appliedViewport = opts.viewport ?? DEFAULT_VIEWPORT;
+        await page.setViewport(appliedViewport);
 
         page.on('console', (msg: ConsoleMessage) => {
           if (consoleErrors.length >= MAX_CONSOLE_ENTRIES) return;
@@ -215,14 +221,36 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         }
         // Capture board thumbnails before runBoardProbe clicks an interactive control
         // so validated design-system previews reflect the initial rendered state.
-        let preBoardProbeScreenshot: string | undefined;
-        if (opts.boardProbe && opts.vision) {
-          const png = await boundedPreview(
-            page.screenshot({ type: 'png', encoding: 'base64' }),
+        let preBoardProbeCapture:
+          | { screenshot: string; imageSize?: { width: number; height: number } }
+          | undefined;
+        const captureBoundedScreenshot = async (): Promise<{
+          screenshot: string;
+          imageSize?: { width: number; height: number };
+        }> => {
+          const rawJpeg = await boundedPreview(
+            page.screenshot({
+              type: 'jpeg',
+              quality: DEFAULT_PREVIEW_JPEG_QUALITY,
+              encoding: 'base64',
+            }),
             2000,
             opts.signal,
           );
-          preBoardProbeScreenshot = `data:image/png;base64,${png}`;
+          const encoded = encodeBoundedPreviewImage(Buffer.from(rawJpeg, 'base64'), {
+            maxEdgePx: DEFAULT_MAX_VISUAL_EDGE_PX,
+            jpegQuality: DEFAULT_PREVIEW_JPEG_QUALITY,
+            fallbackMimeType: 'image/jpeg',
+          });
+          return {
+            screenshot: `data:${encoded.mimeType};base64,${encoded.base64}`,
+            ...(encoded.width !== undefined && encoded.height !== undefined
+              ? { imageSize: { width: encoded.width, height: encoded.height } }
+              : {}),
+          };
+        };
+        if (opts.boardProbe && opts.vision) {
+          preBoardProbeCapture = await captureBoundedScreenshot();
         }
         if (opts.boardProbe) {
           boardCheck = await runBoardProbe(page, opts.signal, () => ({
@@ -265,6 +293,8 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
 
         const result: PreviewResult = {
           ok: !reason && blockingConsoleErrors.length === 0 && assetErrors.length === 0,
+          path: opts.path,
+          viewport: { width: appliedViewport.width, height: appliedViewport.height },
           consoleErrors,
           assetErrors,
           metrics: {
@@ -289,49 +319,60 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         }
 
         if (opts.vision) {
-          if (preBoardProbeScreenshot !== undefined) {
-            result.screenshot = preBoardProbeScreenshot;
-          } else {
-            const png = await boundedPreview(
-              page.screenshot({ type: 'png', encoding: 'base64' }),
-              2000,
-              opts.signal,
-            );
-            result.screenshot = `data:image/png;base64,${png}`;
+          const captured = preBoardProbeCapture ?? (await captureBoundedScreenshot());
+          result.screenshot = captured.screenshot;
+          if (captured.imageSize !== undefined) {
+            result.imageSize = captured.imageSize;
           }
-        } else {
-          result.domOutline = await boundedPreview(
-            page.evaluate(() => {
-              // Runs in the browser. Re-declare the minimal DOM surface we need
-              // locally instead of depending on the DOM lib in the main-process
-              // tsconfig.
-              interface El {
-                tagName: string;
-                id: string;
-                classList: { length: number } & Iterable<string>;
-                children: Iterable<El>;
-              }
-              function outline(el: El, depth: number, maxDepth: number): string {
-                const indent = '  '.repeat(depth);
-                const tag = el.tagName.toLowerCase();
-                const idPart = el.id ? `#${el.id}` : '';
-                const clsPart =
-                  el.classList.length > 0
-                    ? `.${Array.from(el.classList).slice(0, 2).join('.')}`
-                    : '';
-                const self = `${indent}${tag}${idPart}${clsPart}`;
-                if (depth >= maxDepth) return self;
-                const kids = Array.from(el.children).slice(0, 20);
-                const children = kids.map((c) => outline(c, depth + 1, maxDepth)).join('\n');
-                return children.length > 0 ? `${self}\n${children}` : self;
-              }
-              // @ts-expect-error browser context
-              return outline(document.documentElement as unknown as El, 0, 4);
-            }),
-            2000,
-            opts.signal,
-          );
         }
+
+        const outlineLimits = opts.vision
+          ? { maxDepth: 3, maxChildren: 12, maxNodes: 120 }
+          : { maxDepth: 4, maxChildren: 20, maxNodes: 250 };
+        result.domOutline = await boundedPreview(
+          page.evaluate((limits: { maxDepth: number; maxChildren: number; maxNodes: number }) => {
+            // Runs in the browser. Re-declare the minimal DOM surface we need
+            // locally instead of depending on the DOM lib in the main-process
+            // tsconfig.
+            interface El {
+              tagName: string;
+              id: string;
+              classList: { length: number; item(index: number): string | null };
+              children: { length: number; [index: number]: El | undefined };
+            }
+            let visited = 0;
+            function outline(el: El, depth: number): string | null {
+              if (visited >= limits.maxNodes) return null;
+              visited += 1;
+              const indent = '  '.repeat(depth);
+              const tag = el.tagName.toLowerCase();
+              const idPart = el.id ? `#${el.id}` : '';
+              const classes: string[] = [];
+              const clsCount = Math.min(el.classList.length, 2);
+              for (let i = 0; i < clsCount; i += 1) {
+                const cls = el.classList.item(i);
+                if (cls) classes.push(cls);
+              }
+              const clsPart = classes.length > 0 ? `.${classes.join('.')}` : '';
+              const self = `${indent}${tag}${idPart}${clsPart}`;
+              if (depth >= limits.maxDepth) return self;
+              const lines = [self];
+              const childLimit = Math.min(el.children.length, limits.maxChildren);
+              for (let i = 0; i < childLimit; i += 1) {
+                if (visited >= limits.maxNodes) break;
+                const child = el.children[i];
+                if (!child) continue;
+                const rendered = outline(child, depth + 1);
+                if (rendered !== null) lines.push(rendered);
+              }
+              return lines.join('\n');
+            }
+            // @ts-expect-error browser context
+            return outline(document.documentElement as unknown as El, 0) ?? '';
+          }, outlineLimits),
+          2000,
+          opts.signal,
+        );
         if (!opts.vision || hasSteps) {
           result.visibleText = await boundedPreview(
             page.evaluate(collectVisibleEvidence),

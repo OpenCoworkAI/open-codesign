@@ -27,6 +27,7 @@ import {
 import type { CodesignState } from '../../store.js';
 import { modelRef, newId, normalizeReferenceUrl, tr, uniqueFiles } from '../lib/locale.js';
 import { isReadyConfig } from '../lib/ready-config.js';
+import { surfaceRunWarnings } from '../lib/run-warnings.js';
 import { commentAnchorAstKey } from './comments.js';
 import {
   buildGenerateDisplayMessage,
@@ -480,6 +481,7 @@ function applyGenerateSuccess(
     resourceState?: ResourceStateV1;
     chatPersisted?: boolean;
     snapshotId?: string;
+    warnings?: string[];
   },
   designIdAtStart: string | null,
 ): void {
@@ -589,6 +591,7 @@ function applyGenerateSuccess(
     const detail = rejectedUsageFields.join(', ');
     console.warn('[open-codesign] dropped non-finite usage values from provider:', detail);
   }
+  surfaceRunWarnings(generationId, result.warnings, get().pushToast);
   if (stateBefore.generationByDesign[designId]?.awaitingResponse) {
     setTimeout(() => get().tryAutoPolish(designId, i18n.language), 1200);
   }
@@ -826,6 +829,7 @@ async function runGenerate(
       resourceState?: ResourceStateV1;
       chatPersisted?: boolean;
       snapshotId?: string;
+      warnings?: string[];
     },
     designIdAtStart,
   );

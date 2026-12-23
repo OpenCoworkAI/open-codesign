@@ -86,6 +86,9 @@ function jsonSize(value: unknown): number {
 }
 
 function compactPreviewDetails(details: Record<string, unknown>): Record<string, unknown> {
+  const path = typeof details['path'] === 'string' ? details['path'] : undefined;
+  const viewport = isRecord(details['viewport']) ? details['viewport'] : undefined;
+  const imageSize = isRecord(details['imageSize']) ? details['imageSize'] : undefined;
   const consoleErrors = Array.isArray(details['consoleErrors'])
     ? details['consoleErrors'].slice(0, 10)
     : undefined;
@@ -100,6 +103,9 @@ function compactPreviewDetails(details: Record<string, unknown>): Record<string,
   const reason = typeof details['reason'] === 'string' ? details['reason'] : undefined;
   return {
     ...(typeof details['ok'] === 'boolean' ? { ok: details['ok'] } : {}),
+    ...(path !== undefined ? { path } : {}),
+    ...(viewport !== undefined ? { viewport } : {}),
+    ...(imageSize !== undefined ? { imageSize } : {}),
     ...(metrics !== undefined ? { metrics } : {}),
     ...(consoleErrors !== undefined ? { consoleErrors } : {}),
     ...(assetErrors !== undefined ? { assetErrors } : {}),
@@ -212,7 +218,18 @@ export function compactToolResultForHistory(toolName: string, result: unknown): 
     content === undefined
       ? undefined
       : content.map((item) => {
-          if (!isRecord(item) || item['type'] !== 'text' || typeof item['text'] !== 'string') {
+          if (!isRecord(item)) return item;
+          if (item['type'] === 'image' || item['type'] === 'image_url') {
+            const mimeType = typeof item['mimeType'] === 'string' ? item['mimeType'] : null;
+            return {
+              type: 'text',
+              text:
+                mimeType !== null
+                  ? `[${mimeType} stripped for chat history]`
+                  : '[image stripped for chat history]',
+            };
+          }
+          if (item['type'] !== 'text' || typeof item['text'] !== 'string') {
             return item;
           }
           return {

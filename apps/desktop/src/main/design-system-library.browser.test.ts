@@ -87,7 +87,6 @@ describe.skipIf(!chromeAvailable)('all 25 built-in design systems in headless Ch
       path: 'App.jsx',
       disableRemoteFonts: true,
     });
-
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     const assetErrors: string[] = [];

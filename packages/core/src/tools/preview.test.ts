@@ -436,4 +436,50 @@ describe('makePreviewTool', () => {
     await makePreviewTool(runPreview).execute('call', input);
     expect(runPreview).toHaveBeenCalledWith({ ...input, vision: false });
   });
+
+  it('blocks params.vision=true override and suppresses unexpected host screenshots when allowVision is false', async () => {
+    const runPreview = vi.fn().mockResolvedValue(
+      cannedResult({
+        screenshot: 'data:image/jpeg;base64,/9j/4AAQ',
+        domOutline: 'html\n  body',
+      }),
+    );
+    const tool = makePreviewTool(runPreview, { vision: false, allowVision: false });
+    const res = await tool.execute('call-non-vision', { path: 'App.jsx', vision: true });
+
+    expect(runPreview).toHaveBeenCalledWith({ path: 'App.jsx', vision: false });
+    expect(res.content.some((block) => block.type === 'image')).toBe(false);
+    expect(res.details.screenshot).toBeUndefined();
+  });
+
+  it('bounds serialized diagnostics while preserving step failures over oversized domOutline', async () => {
+    const runPreview = vi.fn().mockResolvedValue(
+      cannedResult({
+        ok: false,
+        path: 'App.jsx',
+        viewport: { width: 1280, height: 800 },
+        screenshot: 'data:image/jpeg;base64,/9j/4AAQ',
+        steps: [
+          {
+            index: 0,
+            action: 'assert',
+            selector: '#checkout-btn',
+            ok: false,
+            reason: 'Expected button text "Pay now"',
+          },
+        ],
+        consoleErrors: [{ level: 'error', message: 'TypeError: cannot read properties' }],
+        domOutline: 'div.node\n'.repeat(2_000),
+        visibleText: 'visible text '.repeat(1_000),
+      }),
+    );
+    const tool = makePreviewTool(runPreview, { vision: true, allowVision: true });
+    const res = await tool.execute('call-bounded', { path: 'App.jsx' });
+
+    const diagText = res.content[1]?.type === 'text' ? res.content[1].text : '';
+    expect(diagText.length).toBeLessThanOrEqual(8_500);
+    expect(diagText).toContain('Expected button text');
+    expect(diagText).toContain('TypeError: cannot read properties');
+    expect(res.content[2]).toEqual({ type: 'image', mimeType: 'image/jpeg', data: '/9j/4AAQ' });
+  });
 });

@@ -450,6 +450,9 @@ function viewedFullFilePathOf(m: AgentMessage | undefined): string | null {
   const result = detailsRec['result'];
   if (result === null || typeof result !== 'object') return null;
   const resultRec = result as Record<string, unknown>;
+  // On-demand visual image views participate in `onFileViewEvicted` so the model
+  // can re-inspect a reference image after earlier copies are compacted out.
+  if (resultRec['visualAttached'] === true) return filePath;
   if (typeof resultRec['numLines'] !== 'number') return null;
   if (resultRec['viewRange'] !== undefined) return null;
   if (resultRec['summarized'] === true) return null;
@@ -498,6 +501,99 @@ function compactTailSkillToBudget(
   return { ...(original as object), content: nextContent } as unknown as AgentMessage;
 }
 
+const DEFAULT_DROPPED_IMAGE_STUB =
+  '[prior tool image dropped — use view() or text-only preview if needed]';
+const MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES = 320;
+
+function viewportLabel(width: number): 'mobile' | 'tablet' | 'desktop' {
+  if (width <= 480) return 'mobile';
+  if (width <= 900) return 'tablet';
+  return 'desktop';
+}
+
+function imageEvictionStubOf(m: AgentMessage): string {
+  if (m.role !== 'toolResult') return DEFAULT_DROPPED_IMAGE_STUB;
+  const rec = m as unknown as Record<string, unknown>;
+  const toolName = rec['toolName'];
+  const details = rec['details'];
+  if (toolName === 'preview' && details !== null && typeof details === 'object') {
+    const d = details as Record<string, unknown>;
+    const path = typeof d['path'] === 'string' && d['path'].length > 0 ? d['path'] : null;
+    const viewport =
+      d['viewport'] !== null &&
+      typeof d['viewport'] === 'object' &&
+      typeof (d['viewport'] as Record<string, unknown>)['width'] === 'number' &&
+      typeof (d['viewport'] as Record<string, unknown>)['height'] === 'number'
+        ? (d['viewport'] as { width: number; height: number })
+        : null;
+    const ok = typeof d['ok'] === 'boolean' ? d['ok'] : null;
+    const consoleCount = Array.isArray(d['consoleErrors']) ? d['consoleErrors'].length : null;
+    const assetCount = Array.isArray(d['assetErrors']) ? d['assetErrors'].length : null;
+    const layoutCount = Array.isArray(d['layoutIssues']) ? d['layoutIssues'].length : 0;
+    const steps = Array.isArray(d['steps']) ? d['steps'] : null;
+    const failedSteps =
+      steps !== null
+        ? steps.filter(
+            (s) =>
+              s !== null && typeof s === 'object' && (s as Record<string, unknown>)['ok'] === false,
+          ).length
+        : 0;
+    if (ok !== null || path !== null || viewport !== null) {
+      const targetParts = [
+        ...(path ? [path] : []),
+        ...(viewport
+          ? [`${viewport.width}x${viewport.height} (${viewportLabel(viewport.width)})`]
+          : []),
+      ];
+      const statusParts: string[] = [];
+      if (ok !== null) statusParts.push(ok ? 'ok' : 'failed');
+      if (consoleCount !== null) statusParts.push(`${consoleCount} console errors`);
+      if (assetCount !== null) statusParts.push(`${assetCount} asset errors`);
+      if (layoutCount > 0) {
+        statusParts.push(`${layoutCount} layout ${layoutCount === 1 ? 'issue' : 'issues'}`);
+      }
+      if (failedSteps > 0) {
+        statusParts.push(`${failedSteps} failed ${failedSteps === 1 ? 'step' : 'steps'}`);
+      }
+      const prefix =
+        targetParts.length > 0
+          ? `[prior preview image dropped — ${targetParts.join(' ')}: `
+          : '[prior preview image dropped — ';
+      const full = `${prefix}${statusParts.join(', ')}]`;
+      return estimateEquivBytes(full) <= MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES
+        ? full
+        : `${sliceToEquivBytes(full, MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES - 4).trimEnd()}...]`;
+    }
+  }
+  if (
+    toolName === 'str_replace_based_edit_tool' &&
+    details !== null &&
+    typeof details === 'object'
+  ) {
+    const d = details as Record<string, unknown>;
+    const filePath = typeof d['path'] === 'string' && d['path'].length > 0 ? d['path'] : null;
+    const res =
+      d['result'] !== null && typeof d['result'] === 'object'
+        ? (d['result'] as Record<string, unknown>)
+        : null;
+    if (d['command'] === 'view' && filePath !== null && res?.['visualAttached'] === true) {
+      const width = typeof res['width'] === 'number' ? res['width'] : null;
+      const height = typeof res['height'] === 'number' ? res['height'] : null;
+      const mimeType = typeof res['mimeType'] === 'string' ? res['mimeType'] : null;
+      const metaParts = [
+        ...(width !== null && height !== null ? [`${width}x${height}`] : []),
+        ...(mimeType !== null ? [mimeType] : []),
+      ];
+      const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(', ')})` : '';
+      const full = `[prior viewed image dropped — ${filePath}${metaSuffix}; call view("${filePath}") to re-inspect]`;
+      return estimateEquivBytes(full) <= MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES
+        ? full
+        : `${sliceToEquivBytes(full, MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES - 4).trimEnd()}...]`;
+    }
+  }
+  return DEFAULT_DROPPED_IMAGE_STUB;
+}
+
 function compactToolResult(
   m: AgentMessage,
   limit: number | null,
@@ -512,6 +608,7 @@ function compactToolResult(
   if (!Array.isArray(original.content)) return m;
   const skillName = loadedSkillNameOf(m);
   const viewedFilePath = skillName === null ? viewedFullFilePathOf(m) : null;
+  const droppedImageStub = dropImages ? imageEvictionStubOf(m) : DEFAULT_DROPPED_IMAGE_STUB;
   let changed = false;
   const nextContent = original.content.map((rawBlock) => {
     if (rawBlock === null || typeof rawBlock !== 'object') return rawBlock;
@@ -533,7 +630,7 @@ function compactToolResult(
     }
     if (dropImages && isImageBlock(block)) {
       changed = true;
-      const nextText = '[prior tool image dropped — use view() or text-only preview if needed]';
+      const nextText = droppedImageStub;
       recordCompaction(
         stats,
         'tool_result_image',
@@ -998,7 +1095,11 @@ export function buildTransformContext(
       for (let i = 0; i < messages.length; i += 1) {
         const filePath = viewedFullFilePathOf(messages[i]);
         if (filePath === null) continue;
-        if (currentView[i] === messages[i]) {
+        const hadImage = hasToolResultImage(messages[i]);
+        const isLive = hadImage
+          ? hasToolResultImage(currentView[i])
+          : currentView[i] === messages[i];
+        if (isLive) {
           liveFullViews.add(filePath);
         } else {
           compactedFullViews.add(filePath);

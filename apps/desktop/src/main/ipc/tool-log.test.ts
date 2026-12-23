@@ -284,6 +284,40 @@ describe('summarizeToolResultForStream', () => {
     expect((compacted.details?.['errorsPreview'] as unknown[])?.length).toBe(6);
   });
 
+  it('strips inline image and image_url content blocks before persisting tool history', () => {
+    const raw = {
+      content: [
+        { type: 'text', text: 'preview ok: 12 nodes, 0 console errors, 0 asset errors' },
+        { type: 'image', mimeType: 'image/jpeg', data: 'A'.repeat(100_000) },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${'B'.repeat(50_000)}` } },
+      ],
+      details: {
+        ok: true,
+        path: 'App.jsx',
+        viewport: { width: 1280, height: 800 },
+        imageSize: { width: 1280, height: 800 },
+        screenshot: `data:image/jpeg;base64,${'A'.repeat(100_000)}`,
+        consoleErrors: [],
+        assetErrors: [],
+        metrics: { nodes: 12, width: 1280, height: 800, loadMs: 25 },
+      },
+    };
+
+    const compacted = compactToolResultForHistory('preview', raw) as {
+      content?: Array<{ type?: string; text?: string; data?: string }>;
+      details?: Record<string, unknown>;
+    };
+    expect(compacted.content).toEqual([
+      { type: 'text', text: 'preview ok: 12 nodes, 0 console errors, 0 asset errors' },
+      { type: 'text', text: '[image/jpeg stripped for chat history]' },
+      { type: 'text', text: '[image stripped for chat history]' },
+    ]);
+    expect(compacted.details?.['path']).toBe('App.jsx');
+    expect(compacted.details?.['viewport']).toEqual({ width: 1280, height: 800 });
+    expect(JSON.stringify(compacted)).not.toContain('AAAA');
+    expect(JSON.stringify(compacted)).not.toContain('BBBB');
+  });
+
   it('redacts read-only virtual reference page bodies before durable history persistence', () => {
     const compacted = compactToolResultForHistory('str_replace_based_edit_tool', {
       content: [{ type: 'text', text: 'CONFIDENTIAL PRD BODY '.repeat(200) }],

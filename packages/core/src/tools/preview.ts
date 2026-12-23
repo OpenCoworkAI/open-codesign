@@ -3,6 +3,7 @@ import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import { type Static, Type } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
+import { estimateEquivBytes, sliceToEquivBytes } from '../token-estimate.js';
 
 /**
  * `preview` tool (T3.4). Renders a workspace artifact and returns a
@@ -168,9 +169,25 @@ export type BoardCheck = Static<typeof BoardCheck>;
 
 export const PreviewResult = Type.Object({
   ok: Type.Boolean(),
+  /** Workspace-relative artifact path rendered. */
+  path: Type.Optional(Type.String()),
+  /** Applied CSS viewport dimensions (distinct from document scroll metrics). */
+  viewport: Type.Optional(
+    Type.Object({
+      width: Type.Number(),
+      height: Type.Number(),
+    }),
+  ),
+  /** Encoded screenshot pixel dimensions when a screenshot is captured. */
+  imageSize: Type.Optional(
+    Type.Object({
+      width: Type.Number(),
+      height: Type.Number(),
+    }),
+  ),
   /** Set only when capabilities.vision === true. */
   screenshot: Type.Optional(Type.String()),
-  /** Tag tree at depth ≤4 — for text-only models. */
+  /** Compact tag tree (depth ≤3 in vision mode, ≤4 in text-only mode). */
   domOutline: Type.Optional(Type.String()),
   consoleErrors: Type.Array(ConsoleEntry, { maxItems: 50 }),
   assetErrors: Type.Array(AssetError, { maxItems: 20 }),
@@ -203,6 +220,10 @@ export type PreviewResult = Static<typeof PreviewResult>;
 
 export const MAX_CONSOLE_ENTRIES = 50;
 export const MAX_ASSET_ERRORS = 20;
+export const MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES = 8_000;
+const MAX_VISION_DOM_OUTLINE_EQUIV_BYTES = 2_000;
+const MAX_STEP_REASON_EQUIV_BYTES = 400;
+const MAX_VISIBLE_TEXT_EQUIV_BYTES = 2_000;
 
 export function trimPreviewResult(result: PreviewResult): PreviewResult {
   return {
@@ -215,6 +236,17 @@ export function trimPreviewResult(result: PreviewResult): PreviewResult {
     ...(result.layoutIssues !== undefined
       ? { layoutIssues: result.layoutIssues.slice(0, MAX_LAYOUT_ISSUES) }
       : {}),
+    ...(result.steps !== undefined
+      ? {
+          steps: result.steps.slice(0, MAX_PREVIEW_STEPS).map((step) => ({
+            ...step,
+            selector: sliceToEquivBytes(step.selector, 256),
+            ...(step.reason !== undefined
+              ? { reason: sliceToEquivBytes(step.reason, MAX_STEP_REASON_EQUIV_BYTES) }
+              : {}),
+          })),
+        }
+      : {}),
     ...(result.boardCheck !== undefined
       ? {
           boardCheck: {
@@ -226,30 +258,139 @@ export function trimPreviewResult(result: PreviewResult): PreviewResult {
   };
 }
 
-function previewContent(summary: string, result: PreviewResult): Array<TextContent | ImageContent> {
-  const content: Array<TextContent | ImageContent> = [{ type: 'text', text: summary }];
+function serializeBoundedDiagnostics(
+  result: PreviewResult,
+  includeScreenshot: boolean,
+): string | null {
   if (
-    result.warnings !== undefined ||
-    result.layoutIssues !== undefined ||
-    result.steps !== undefined ||
-    result.domOutline !== undefined ||
-    result.visibleText !== undefined
+    result.warnings === undefined &&
+    result.layoutIssues === undefined &&
+    result.steps === undefined &&
+    result.domOutline === undefined &&
+    result.visibleText === undefined &&
+    result.consoleErrors.length === 0 &&
+    result.assetErrors.length === 0
   ) {
-    content.push({
-      type: 'text',
-      text: JSON.stringify({
-        steps: result.steps,
-        warnings: result.warnings,
-        layoutIssues: result.layoutIssues,
-        visibleText: result.visibleText,
-        domOutline: result.domOutline,
-        metrics: result.metrics,
-        consoleErrors: result.consoleErrors,
-        assetErrors: result.assetErrors,
-      }),
-    });
+    return null;
   }
-  if (typeof result.screenshot === 'string' && result.screenshot.startsWith('data:image/')) {
+
+  const payload: Record<string, unknown> = {
+    ...(result.path !== undefined ? { path: result.path } : {}),
+    ...(result.viewport !== undefined ? { viewport: result.viewport } : {}),
+    ...(result.steps !== undefined ? { steps: result.steps } : {}),
+    consoleErrors: result.consoleErrors,
+    assetErrors: result.assetErrors,
+    ...(result.warnings !== undefined ? { warnings: result.warnings } : {}),
+    ...(result.layoutIssues !== undefined ? { layoutIssues: result.layoutIssues } : {}),
+    metrics: result.metrics,
+    ...(result.visibleText !== undefined ? { visibleText: result.visibleText } : {}),
+    ...(result.domOutline !== undefined
+      ? {
+          domOutline:
+            includeScreenshot &&
+            estimateEquivBytes(result.domOutline) > MAX_VISION_DOM_OUTLINE_EQUIV_BYTES
+              ? `${sliceToEquivBytes(result.domOutline, MAX_VISION_DOM_OUTLINE_EQUIV_BYTES - 24).trimEnd()}\n... [outline trimmed]`
+              : result.domOutline,
+        }
+      : {}),
+  };
+
+  let serialized = JSON.stringify(payload);
+  if (estimateEquivBytes(serialized) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+    return serialized;
+  }
+
+  // Priority shedding order (lowest priority shed first so step failures & errors survive):
+  // 1) domOutline -> trim then drop
+  if (typeof payload['domOutline'] === 'string') {
+    const trimmedOutline = `${sliceToEquivBytes(payload['domOutline'], 800).trimEnd()}\n... [outline trimmed]`;
+    payload['domOutline'] = trimmedOutline;
+    serialized = JSON.stringify(payload);
+    if (estimateEquivBytes(serialized) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+      return serialized;
+    }
+    delete payload['domOutline'];
+    serialized = JSON.stringify(payload);
+    if (estimateEquivBytes(serialized) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+      return serialized;
+    }
+  }
+
+  // 2) visibleText -> trim then drop
+  if (typeof payload['visibleText'] === 'string') {
+    const visibleText = payload['visibleText'];
+    if (estimateEquivBytes(visibleText) > MAX_VISIBLE_TEXT_EQUIV_BYTES) {
+      payload['visibleText'] =
+        `${sliceToEquivBytes(visibleText, MAX_VISIBLE_TEXT_EQUIV_BYTES - 16).trimEnd()}...`;
+      serialized = JSON.stringify(payload);
+      if (estimateEquivBytes(serialized) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+        return serialized;
+      }
+    }
+    payload['visibleText'] = `${sliceToEquivBytes(visibleText, 600).trimEnd()}...`;
+    serialized = JSON.stringify(payload);
+    if (estimateEquivBytes(serialized) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+      return serialized;
+    }
+    delete payload['visibleText'];
+    serialized = JSON.stringify(payload);
+    if (estimateEquivBytes(serialized) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+      return serialized;
+    }
+  }
+
+  // 3) layoutIssues / warnings -> cap items
+  if (Array.isArray(payload['layoutIssues']) && payload['layoutIssues'].length > 6) {
+    payload['layoutIssues'] = payload['layoutIssues'].slice(0, 6);
+    serialized = JSON.stringify(payload);
+    if (estimateEquivBytes(serialized) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+      return serialized;
+    }
+  }
+
+  // 4) consoleErrors / assetErrors -> cap message lengths and counts
+  if (Array.isArray(payload['consoleErrors'])) {
+    payload['consoleErrors'] = (payload['consoleErrors'] as PreviewResult['consoleErrors'])
+      .slice(0, 15)
+      .map((entry) => ({ ...entry, message: sliceToEquivBytes(entry.message, 240) }));
+  }
+  if (Array.isArray(payload['assetErrors'])) {
+    payload['assetErrors'] = (payload['assetErrors'] as PreviewResult['assetErrors'])
+      .slice(0, 10)
+      .map((entry) => ({ ...entry, url: sliceToEquivBytes(entry.url, 200) }));
+  }
+  serialized = JSON.stringify(payload);
+  if (estimateEquivBytes(serialized) <= MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES) {
+    return serialized;
+  }
+
+  // Final hard guard preserving steps + counts.
+  return JSON.stringify({
+    ...(result.path !== undefined ? { path: result.path } : {}),
+    ...(result.viewport !== undefined ? { viewport: result.viewport } : {}),
+    ...(result.steps !== undefined ? { steps: result.steps } : {}),
+    consoleErrorCount: result.consoleErrors.length,
+    assetErrorCount: result.assetErrors.length,
+    metrics: result.metrics,
+    truncated: true,
+  });
+}
+
+function previewContent(
+  summary: string,
+  result: PreviewResult,
+  includeScreenshot: boolean,
+): Array<TextContent | ImageContent> {
+  const content: Array<TextContent | ImageContent> = [{ type: 'text', text: summary }];
+  const diagnosticsJson = serializeBoundedDiagnostics(result, includeScreenshot);
+  if (diagnosticsJson !== null) {
+    content.push({ type: 'text', text: diagnosticsJson });
+  }
+  if (
+    includeScreenshot &&
+    typeof result.screenshot === 'string' &&
+    result.screenshot.startsWith('data:image/')
+  ) {
     const match = /^data:([^;,]+);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(result.screenshot.trim());
     const mimeType = match?.[1];
     const data = match?.[2];
@@ -276,9 +417,10 @@ export type RunPreviewFn = (opts: RunPreviewOptions) => Promise<PreviewResult>;
 
 export function makePreviewTool(
   runPreview: RunPreviewFn,
-  opts: { vision?: boolean } = {},
+  opts: { vision?: boolean; allowVision?: boolean } = {},
 ): AgentTool<typeof PreviewInput, PreviewResult> {
   const defaultVision = opts.vision ?? false;
+  const allowVision = opts.allowVision ?? defaultVision;
   return {
     name: 'preview',
     label: 'Preview — render and inspect',
@@ -299,11 +441,14 @@ export function makePreviewTool(
       'Budget-bounded; safe to call repeatedly.',
     parameters: PreviewInput,
     async execute(_toolCallId, params, signal): Promise<AgentToolResult<PreviewResult>> {
-      const vision = params.vision ?? defaultVision;
+      const vision = allowVision ? (params.vision ?? defaultVision) : false;
       try {
         validatePreviewInput(params);
         const raw = await runPreview({ ...params, vision, ...(signal ? { signal } : {}) });
-        const result = trimPreviewResult(raw);
+        const normalizedRaw = vision
+          ? raw
+          : (({ screenshot: _screenshot, imageSize: _imageSize, ...rest }) => rest)(raw);
+        const result = trimPreviewResult(normalizedRaw);
         const layoutCount = result.layoutIssues?.length ?? 0;
         const layout =
           layoutCount > 0
@@ -313,7 +458,7 @@ export function makePreviewTool(
           ? `preview ok: ${result.metrics.nodes} nodes, ${result.consoleErrors.length} console errors, ${result.assetErrors.length} asset errors${layout}`
           : `preview failed${result.reason ? `: ${result.reason}` : ''} (${result.consoleErrors.length} console errors, ${result.assetErrors.length} asset errors)`;
         return {
-          content: previewContent(summary, result),
+          content: previewContent(summary, result, vision),
           details: result,
         };
       } catch (err) {

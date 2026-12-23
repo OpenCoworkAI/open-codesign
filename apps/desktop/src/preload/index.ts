@@ -281,6 +281,7 @@ export interface GenerateResponse {
   cacheWriteTokens?: number;
   costUsd: number;
   resourceState?: ResourceStateV1;
+  warnings?: string[];
 }
 
 export interface Preferences {

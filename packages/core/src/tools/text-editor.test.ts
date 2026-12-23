@@ -419,6 +419,119 @@ describe('str_replace_based_edit_tool', () => {
     expect(fs.view('source.png')?.content).toBe(dataUrl);
   });
 
+  it('attaches bounded ImageContent on demand for confirmed-vision models, deduplicates, and re-enables after eviction', async () => {
+    const viewCountByPath = new Map<string, number>();
+    const fs = makeFs('one');
+    let calls = 0;
+    fs.viewImage = async (p, opts) => {
+      if (p !== 'references/figma.png') return null;
+      if (!opts?.metadataOnly) calls += 1;
+      return {
+        mimeType: 'image/jpeg',
+        base64: opts?.metadataOnly ? '' : 'ZmFrZS1qcGVn',
+        bytes: 1234,
+        width: 1280,
+        height: 720,
+      };
+    };
+
+    const visionTool = makeTextEditorTool(fs, { viewCountByPath, supportsVision: true });
+    const first = await visionTool.execute('v-img-1', {
+      command: 'view',
+      path: 'references/figma.png',
+    });
+    expect(calls).toBe(1);
+    expect(first.content).toEqual([
+      {
+        type: 'text',
+        text: 'references/figma.png (image/jpeg, 1280x720, 1234 bytes) — attached as visual reference.',
+      },
+      { type: 'image', mimeType: 'image/jpeg', data: 'ZmFrZS1qcGVn' },
+    ]);
+    expect(first.details).toMatchObject({
+      command: 'view',
+      path: 'references/figma.png',
+      result: { binaryImage: true, visualAttached: true, width: 1280, height: 720 },
+    });
+
+    // Repeat view while live returns dedup text notice without re-attaching image pixels.
+    const second = await visionTool.execute('v-img-2', {
+      command: 'view',
+      path: 'references/figma.png',
+    });
+    expect(calls).toBe(1);
+    expect(second.content).toHaveLength(1);
+    expect(second.details).toMatchObject({
+      command: 'view',
+      path: 'references/figma.png',
+      result: { binaryImage: true, summarized: true },
+    });
+
+    // view_range on image stays metadata-only even for vision models.
+    const rangeView = await visionTool.execute('v-img-range', {
+      command: 'view',
+      path: 'references/figma.png',
+      view_range: [1, 10],
+    });
+    expect(rangeView.content).toHaveLength(1);
+    expect(rangeView.content[0]?.type === 'text' ? rangeView.content[0].text : '').toContain(
+      'references/figma.png is a binary image',
+    );
+
+    // Evicting the path re-enables one fresh visual load.
+    viewCountByPath.delete('references/figma.png');
+    const reloaded = await visionTool.execute('v-img-3', {
+      command: 'view',
+      path: 'references/figma.png',
+    });
+    expect(calls).toBe(2);
+    expect(reloaded.content[1]).toEqual({
+      type: 'image',
+      mimeType: 'image/jpeg',
+      data: 'ZmFrZS1qcGVn',
+    });
+
+    // Text-only models never receive ImageContent.
+    const textOnlyTool = makeTextEditorTool(fs, { supportsVision: false });
+    const textOnlyRes = await textOnlyTool.execute('v-img-text', {
+      command: 'view',
+      path: 'references/figma.png',
+    });
+    expect(textOnlyRes.content).toHaveLength(1);
+    expect(textOnlyRes.content[0]?.type).toBe('text');
+  });
+
+  it('reserves viewCountByPath before awaiting async viewImage and clears reservation on failure', async () => {
+    const viewCountByPath = new Map<string, number>();
+    const fs = makeFs('one');
+    let fail = true;
+    fs.viewImage = async (p) => {
+      if (p !== 'references/slow.png') return null;
+      if (fail) {
+        fail = false;
+        return {
+          mimeType: 'application/octet-stream',
+          base64: '',
+          bytes: 0,
+          invalidReason: 'Corrupt PNG',
+        };
+      }
+      return { mimeType: 'image/png', base64: 'cG5n', bytes: 3, width: 10, height: 10 };
+    };
+
+    const tool = makeTextEditorTool(fs, { viewCountByPath, supportsVision: true });
+    const failed = await tool.execute('f1', { command: 'view', path: 'references/slow.png' });
+    expect(failed.content).toHaveLength(1);
+    expect(failed.content[0]?.type === 'text' ? failed.content[0].text : '').toContain(
+      'Corrupt PNG',
+    );
+    expect(viewCountByPath.has('references/slow.png')).toBe(false);
+
+    // Retry succeeds because failed reservation was cleared.
+    const okRes = await tool.execute('f2', { command: 'view', path: 'references/slow.png' });
+    expect(okRes.content[1]).toEqual({ type: 'image', mimeType: 'image/png', data: 'cG5n' });
+  });
+
   it('serves paged virtual references read-only and blocks writes before view/retry gates', async () => {
     const fs = makeFs('one');
     fs.isReadOnlyPath = (p) => p.toLowerCase().startsWith('references/_extracted/');
