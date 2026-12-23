@@ -135,7 +135,21 @@ function isFiniteNonNegative(value: unknown): value is number {
 }
 
 function isValidStageId(value: unknown): value is string {
-  return typeof value === 'string' && value.length >= 1 && value.length <= 120;
+  return (
+    typeof value === 'string' &&
+    value.trim().length >= 1 &&
+    value.length <= 120 &&
+    !/[\r\n\0]/.test(value)
+  );
+}
+
+function isValidStageName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length >= 1 &&
+    value.length <= 120 &&
+    !/[\r\n\0]/.test(value)
+  );
 }
 
 function isVideoSceneMeta(value: unknown): value is VideoSceneMeta {
@@ -157,10 +171,7 @@ export function isVideoConfigMeta(value: unknown): value is VideoConfigMeta {
   const mode = m['mode'];
   if (mode !== undefined && mode !== 'full' && mode !== 'embedded') return false;
   if (m['stageId'] !== undefined && !isValidStageId(m['stageId'])) return false;
-  if (
-    m['stageName'] !== undefined &&
-    (typeof m['stageName'] !== 'string' || m['stageName'].length > 120)
-  ) {
+  if (m['stageName'] !== undefined && !isValidStageName(m['stageName'])) {
     return false;
   }
   const minDimension = mode === 'embedded' ? 0 : 120;
@@ -171,6 +182,7 @@ export function isVideoConfigMeta(value: unknown): value is VideoConfigMeta {
   if (!validWidth || !validHeight) return false;
   if (
     !isFinitePositive(m['durationInFrames']) ||
+    !Number.isInteger(m['durationInFrames']) ||
     m['durationInFrames'] < 1 ||
     m['durationInFrames'] > 36_000
   ) {
@@ -434,7 +446,10 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     stageListeners: new Set(),
     standaloneListeners: new Set(),
     standaloneEmbeddedControls: false,
-    pendingLazyRootNotify: false
+    pendingLazyRootNotify: false,
+    interactionMode: 'default',
+    hotSwapFrames: Object.create(null),
+    hotSwapTimer: null
   };
 
   function subscribeStandaloneControls(cb) {
@@ -460,10 +475,18 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     return Math.min(max, Math.max(min, n));
   }
 
-  function sanitizeStageId(raw, fallback) {
-    if (typeof raw === 'string') {
-      var trimmed = raw.trim().slice(0, 120);
-      if (trimmed.length > 0) return trimmed;
+  function sanitizeStageLabel(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.replace(/[\\r\\n\\t\\0]+/g, ' ').trim().slice(0, 120);
+  }
+
+  function sanitizeStageId(raw, fallback, reserveEmbedded) {
+    var cleaned = sanitizeStageLabel(raw);
+    if (cleaned.length > 0) {
+      if (reserveEmbedded && (cleaned === ROOT_STAGE_ID || cleaned === '*')) {
+        return fallback;
+      }
+      return cleaned;
     }
     return fallback;
   }
@@ -506,9 +529,13 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       ? (loopParam !== '0' && loopParam !== 'false')
       : (typeof src.loop === 'boolean' ? src.loop : true);
     var scenes = normalizeScenes(src.scenes, durationInFrames);
-    var resolvedId = sanitizeStageId(stageId !== undefined ? stageId : src.stageId, ROOT_STAGE_ID);
+    var resolvedId = sanitizeStageId(
+      stageId !== undefined ? stageId : src.stageId,
+      ROOT_STAGE_ID,
+      resolvedMode === 'embedded'
+    );
     var rawName = typeof src.stageName === 'string' ? src.stageName : (typeof src.name === 'string' ? src.name : '');
-    var stageName = rawName.trim().slice(0, 120);
+    var stageName = sanitizeStageLabel(rawName);
     var meta = {
       width: width,
       height: height,
@@ -554,10 +581,21 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     }
   }
 
+  function isEditModePaused() {
+    return registry.interactionMode === 'comment' || registry.interactionMode === 'source-edit';
+  }
+
   function createStageController(initialRawMeta, mode, stageId) {
     var meta = normalizeMeta(initialRawMeta, mode, stageId);
     var initialFrame = 0;
-    if (hasInitialFrame) {
+    var initialPlaying = isEditModePaused() ? false : defaultAutoplay;
+    var savedHotSwap = Object.prototype.hasOwnProperty.call(registry.hotSwapFrames, meta.stageId)
+      ? registry.hotSwapFrames[meta.stageId]
+      : null;
+    if (savedHotSwap) {
+      initialFrame = Math.min(Math.max(0, meta.durationInFrames - 1), Math.max(0, Math.round(savedHotSwap.frame)));
+      initialPlaying = isEditModePaused() ? false : Boolean(savedHotSwap.playing);
+    } else if (hasInitialFrame) {
       initialFrame = Math.min(Math.max(0, meta.durationInFrames - 1), parsedInitialFrame);
     } else if (headless && meta.posterFrame !== undefined) {
       initialFrame = meta.posterFrame;
@@ -570,7 +608,7 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       configured: false,
       registered: false,
       frame: initialFrame,
-      playing: defaultAutoplay,
+      playing: initialPlaying,
       rate: 1,
       loopRange: null,
       lastTimestamp: 0,
@@ -725,7 +763,7 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
         var anim = anims[i];
         var animTarget = anim && anim.effect && anim.effect.target;
         if (animTarget && typeof animTarget.closest === 'function') {
-          if (animTarget.closest('[data-codesign-standalone-ui]')) {
+          if (animTarget.closest('[data-codesign-standalone-control]')) {
             continue;
           }
           if (ctrl.mode === 'full' && animTarget.closest('[data-codesign-motion-stage]')) {
@@ -895,15 +933,20 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
   }
 
   function allocateUniqueStageId(desiredId, ctrl) {
-    var base = sanitizeStageId(desiredId, 'stage-' + (++autoStageSeq));
+    var fallback = ctrl && ctrl.mode === 'full' ? ROOT_STAGE_ID : 'stage-' + (++autoStageSeq);
+    var base = sanitizeStageId(desiredId, fallback, !ctrl || ctrl.mode !== 'full');
     if (!registry.byId[base] || registry.byId[base] === ctrl) {
       return base;
     }
     var suffix = 2;
-    while (registry.byId[base + '-' + suffix] && registry.byId[base + '-' + suffix] !== ctrl) {
+    while (true) {
+      var suffixStr = '-' + suffix;
+      var candidate = base.slice(0, Math.max(1, 120 - suffixStr.length)) + suffixStr;
+      if (!registry.byId[candidate] || registry.byId[candidate] === ctrl) {
+        return candidate;
+      }
       suffix += 1;
     }
-    return base + '-' + suffix;
   }
 
   function registerStage(desiredId, ctrl) {
@@ -914,6 +957,16 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     ctrl.id = assignedId;
     if (ctrl.meta.stageId !== assignedId) {
       ctrl.meta = Object.assign({}, ctrl.meta, { stageId: assignedId });
+    }
+    if (Object.prototype.hasOwnProperty.call(registry.hotSwapFrames, assignedId)) {
+      var saved = registry.hotSwapFrames[assignedId];
+      delete registry.hotSwapFrames[assignedId];
+      var maxFrame = Math.max(0, ctrl.meta.durationInFrames - 1);
+      ctrl.frame = Math.min(maxFrame, Math.max(0, Math.round(saved.frame)));
+      ctrl.playing = isEditModePaused() ? false : Boolean(saved.playing);
+      syncWebAnimationsForStage(ctrl, ctrl.frame);
+    } else if (isEditModePaused()) {
+      ctrl.playing = false;
     }
     ctrl.registered = true;
     registry.byId[assignedId] = ctrl;
@@ -1207,6 +1260,21 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
   }
 
   function prepareHotSwap() {
+    var saved = Object.create(null);
+    for (var i = 0; i < registry.stages.length; i++) {
+      var st = registry.stages[i];
+      if (!st || !st.id) continue;
+      saved[st.id] = { frame: st.frame, playing: st.playing };
+    }
+    registry.hotSwapFrames = saved;
+    if (registry.hotSwapTimer !== null) {
+      clearTimeout(registry.hotSwapTimer);
+      registry.hotSwapTimer = null;
+    }
+    registry.hotSwapTimer = setTimeout(function() {
+      registry.hotSwapFrames = Object.create(null);
+      registry.hotSwapTimer = null;
+    }, 2000);
     if (registry.rootStage && registry.rootStage.registered) {
       unregisterStage(registry.rootStage);
     }
@@ -1449,7 +1517,7 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     var hasExplicitH = p.height !== undefined && p.height !== null && Number.isFinite(Number(p.height));
 
     if (!ctrlRef.current) {
-      var initialId = sanitizeStageId(p.id, 'stage-' + (++autoStageSeq));
+      var initialId = sanitizeStageId(p.id, 'stage-' + (++autoStageSeq), true);
       ctrlRef.current = createStageController({
         width: hasExplicitW ? Number(p.width) : 0,
         height: hasExplicitH ? Number(p.height) : 0,
@@ -1466,7 +1534,7 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
 
     useIsoLayoutEffect(function() {
       var wasRegistered = ctrl.registered;
-      var requestedId = sanitizeStageId(p.id, ctrl.id);
+      var requestedId = sanitizeStageId(p.id, ctrl.id, true);
       if (ctrl.registered && ctrl.id !== requestedId && !registry.byId[requestedId]) {
         delete registry.byId[ctrl.id];
         ctrl.id = requestedId;
@@ -1614,6 +1682,7 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       {
         type: 'button',
         'data-codesign-standalone-ui': 'true',
+        'data-codesign-standalone-control': 'true',
         'aria-label': playing ? 'Pause animation' : 'Play animation',
         onClick: function(e) {
           e.stopPropagation();
@@ -1644,17 +1713,29 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
   window.addEventListener('resize', applyViewportStageFit, { passive: true });
 
   window.addEventListener('message', function(event) {
+    // Trust boundary: when embedded inside a parent host iframe, only accept
+    // control commands originating from window.parent.
+    var embedded = Boolean(window.parent && window.parent !== window);
+    if (embedded && (!event || event.source !== window.parent)) return;
     var d = event && event.data;
     if (!d || typeof d !== 'object' || d.__codesign !== true) return;
-    var stageId = typeof d.stageId === 'string' ? d.stageId : undefined;
+    var stageId;
+    if (d.stageId !== undefined) {
+      if (typeof d.stageId !== 'string') return;
+      var cleanedId = sanitizeStageLabel(d.stageId);
+      if (!cleanedId) return;
+      stageId = cleanedId;
+    }
     switch (d.type) {
       case 'VIDEO_PLAY':
+        if (registry.interactionMode === 'source-edit') return;
         play(stageId);
         break;
       case 'VIDEO_PAUSE':
         pause(stageId);
         break;
       case 'VIDEO_SEEK':
+        if (typeof d.frame !== 'number' || !Number.isFinite(d.frame) || d.frame < 0) return;
         if (stageId !== undefined) {
           var seekTarget = resolveStage(stageId);
           if (seekTarget) {
@@ -1670,20 +1751,26 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
         }
         break;
       case 'VIDEO_SET_RATE':
+        if (typeof d.rate !== 'number' || !Number.isFinite(d.rate) || d.rate <= 0 || d.rate > 16) return;
         setRate(d.rate, stageId);
         break;
       case 'VIDEO_SET_LOOP':
+        if (typeof d.loop !== 'boolean') return;
         setLoop(d.loop, stageId);
         break;
       case 'VIDEO_SET_LOOP_RANGE':
+        if (d.range !== null && (typeof d.range !== 'object' || typeof d.range.from !== 'number' || typeof d.range.to !== 'number' || !Number.isFinite(d.range.from) || !Number.isFinite(d.range.to))) return;
         setLoopRange(d.range, stageId);
         break;
       case 'VIDEO_QUERY':
         emitStages(true, resolveStage(stageId) || getPrimaryStage(), true);
         break;
       case 'SET_MODE':
-        if (d.mode === 'comment') {
-          pauseAll();
+        if (d.mode === 'comment' || d.mode === 'source-edit' || d.mode === 'default') {
+          registry.interactionMode = d.mode;
+          if (d.mode === 'comment' || d.mode === 'source-edit') {
+            pauseAll();
+          }
         }
         break;
       default:
@@ -1706,6 +1793,15 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     setLoopRange: setLoopRange,
     prepareHotSwap: prepareHotSwap,
     setStandaloneEmbeddedControls: setStandaloneEmbeddedControls,
+    getStageEntry: function(stageId) {
+      if (typeof stageId !== 'string' || !stageId) return null;
+      var target = registry.byId[stageId];
+      if (!target || !target.registered) return null;
+      return {
+        meta: target.meta,
+        state: target.getStateSnapshot()
+      };
+    },
     getMeta: function(stageId) {
       var target = resolveStage(stageId);
       return target ? target.meta : defaultEmptyMeta;

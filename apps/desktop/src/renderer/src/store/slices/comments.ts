@@ -12,7 +12,11 @@ export function sameCommentVideoTarget(
 ): boolean {
   if (!a && !b) return true;
   if (!a || !b) return false;
-  return a.frame === b.frame && (a.sceneName ?? '') === (b.sceneName ?? '');
+  return (
+    (a.stageId ?? 'root') === (b.stageId ?? 'root') &&
+    a.frame === b.frame &&
+    (a.sceneName ?? '') === (b.sceneName ?? '')
+  );
 }
 
 type SetState = (

@@ -186,6 +186,7 @@ export const VIDEO_STANDALONE_PLAYER_SCRIPT = `(function() {
     hud = document.createElement('div');
     hud.className = 'cdv-hud';
     hud.setAttribute('data-codesign-standalone-ui', 'true');
+    hud.setAttribute('data-codesign-standalone-control', 'true');
     hud.innerHTML = [
       '<div class="cdv-scenes" id="cdv-scenes" style="display:none"></div>',
       '<input type="range" class="cdv-scrubber" id="cdv-scrubber" min="0" max="299" value="0" aria-label="Video timeline" />',

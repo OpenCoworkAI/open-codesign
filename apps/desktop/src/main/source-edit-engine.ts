@@ -877,6 +877,71 @@ function analyze(
     }
   });
 
+  const shadowedMotionWrappers = new Set<string>();
+  const RUNTIME_MOTION_WRAPPERS = new Set(['MotionStage', 'Sequence']);
+  const recordBindingName = (idNode: AstNode | undefined): void => {
+    if (!idNode) return;
+    if (idNode.type === 'Identifier') {
+      const boundName = nameOf(idNode);
+      if (boundName && RUNTIME_MOTION_WRAPPERS.has(boundName)) {
+        shadowedMotionWrappers.add(boundName);
+      }
+      return;
+    }
+    if (idNode.type === 'ObjectPattern') {
+      for (const prop of children(idNode.properties)) {
+        if (prop.type === 'RestElement') recordBindingName(node(prop.argument));
+        else recordBindingName(node(prop.value));
+      }
+      return;
+    }
+    if (idNode.type === 'ArrayPattern') {
+      for (const elem of children(idNode.elements)) recordBindingName(elem);
+      return;
+    }
+    if (idNode.type === 'AssignmentPattern') {
+      recordBindingName(node(idNode.left));
+    }
+  };
+  walk(ast, (current) => {
+    if (
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'FunctionExpression' ||
+      current.type === 'ClassDeclaration' ||
+      current.type === 'ClassExpression'
+    ) {
+      recordBindingName(node(current.id));
+    }
+    if (current.type === 'VariableDeclarator') {
+      recordBindingName(node(current.id));
+    }
+    if (
+      current.type === 'ImportSpecifier' ||
+      current.type === 'ImportDefaultSpecifier' ||
+      current.type === 'ImportNamespaceSpecifier'
+    ) {
+      recordBindingName(node(current.local));
+    }
+    if (
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'FunctionExpression' ||
+      current.type === 'ArrowFunctionExpression'
+    ) {
+      for (const param of children(current.params)) {
+        recordBindingName(param.type === 'RestElement' ? node(param.argument) : param);
+      }
+    }
+  });
+
+  function isUnshadowedMotionWrapper(el: AstNode): boolean {
+    const opening = node(el.openingElement);
+    const wrapperName = nameOf(opening?.name);
+    if (!wrapperName || !RUNTIME_MOTION_WRAPPERS.has(wrapperName)) return false;
+    if (shadowedMotionWrappers.has(wrapperName)) return false;
+    if (!opening || openingProblem(opening)) return false;
+    return true;
+  }
+
   function textBoundary(current: AstNode): SourceEditUnsupported | undefined {
     let ancestor: AstNode | undefined = current;
     const visited = new Set<AstNode>();
@@ -884,12 +949,17 @@ function analyze(
       visited.add(ancestor);
       if (ancestor.type === 'JSXElement') {
         const opening = node(ancestor.openingElement);
-        if (!isHost(ancestor))
+        if (!isHost(ancestor)) {
+          if (isUnshadowedMotionWrapper(ancestor)) {
+            ancestor = parents.get(ancestor);
+            continue;
+          }
           return problem(
             'target',
             'custom-component-ancestor',
             'Forwarded children may be transformed by a component. Select a directly owned text definition instead.',
           );
+        }
         if (opening) {
           const issue = openingProblem(opening);
           if (issue) return issue;
@@ -1372,6 +1442,14 @@ function insertObjectPropertyEdit(
   return { start: lastProp.end, end: lastProp.end, replacement };
 }
 
+const MOTION_DRIVEN_STYLE_EXPR_RE =
+  /\b(?:interpolate|spring|useFrame|useGlobalFrame|seededRandom|Easing|frame)\b/;
+
+function isMotionDrivenStyleExpression(source: string, entry: StylePropertyEntry): boolean {
+  if (entry.staticValue !== undefined) return false;
+  return MOTION_DRIVEN_STYLE_EXPR_RE.test(source.slice(entry.valueNode.start, entry.valueNode.end));
+}
+
 function planStyleSet(
   source: string,
   located: LocatedTarget,
@@ -1406,6 +1484,16 @@ function planStyleSet(
         ? 'backgroundColor'
         : undefined;
   const conflict = conflictProperty ? styleState.editableProps.get(conflictProperty) : undefined;
+  const relatedDynamicConflicts: SourceEditStyleProperty[] =
+    property === 'border'
+      ? ['borderWidth', 'borderColor']
+      : property === 'borderWidth' || property === 'borderColor'
+        ? ['border']
+        : [];
+  const hasDynamicRelatedConflict = relatedDynamicConflicts.some((rel) => {
+    const entry = styleState.editableProps.get(rel);
+    return entry !== undefined && isMotionDrivenStyleExpression(source, entry);
+  });
 
   if (!existing && !conflict && !located.target.capabilities?.canUpsertStyle) {
     return rejectEdit(
@@ -1414,10 +1502,25 @@ function planStyleSet(
     );
   }
 
-  if (existing && !existing.staticValue && !located.target.capabilities?.canUpsertStyle) {
+  if (existing && existing.staticValue === undefined) {
+    if (isMotionDrivenStyleExpression(source, existing)) {
+      return rejectEdit(
+        'unsupported-field',
+        `${property} is controlled by a frame-driven motion expression and cannot be overwritten directly.`,
+      );
+    }
+    if (!located.target.capabilities?.canUpsertStyle) {
+      return rejectEdit(
+        'unsupported-field',
+        located.target.unsupported[0]?.message ?? 'Dynamic style overrides are not supported here.',
+      );
+    }
+  }
+
+  if ((conflict && isMotionDrivenStyleExpression(source, conflict)) || hasDynamicRelatedConflict) {
     return rejectEdit(
       'unsupported-field',
-      located.target.unsupported[0]?.message ?? 'Dynamic style overrides are not supported here.',
+      `Cannot update ${property} because a conflicting style property is controlled by a frame-driven motion expression.`,
     );
   }
 
@@ -1483,6 +1586,12 @@ function planStyleRemove(
   const existing = located.styleState.editableProps.get(property);
   if (!existing) {
     return rejectEdit('unsupported-field', 'This style property is not present on the element.');
+  }
+  if (isMotionDrivenStyleExpression(source, existing)) {
+    return rejectEdit(
+      'unsupported-field',
+      `${property} is controlled by a frame-driven motion expression and cannot be removed directly.`,
+    );
   }
   const edits = removeObjectPropertyEdits(
     source,

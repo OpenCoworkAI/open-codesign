@@ -178,15 +178,38 @@ export function sceneLoopRange(scene: VideoSceneMeta, durationInFrames: number):
   return { from, to };
 }
 
+function sanitizeAnchorStageLabel(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/[\r\n\t\0]+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function resolveCommentStage(
+  stages: readonly VideoStageEntry[],
+  anchor: CommentVideoAnchor | undefined,
+): VideoStageEntry | null {
+  if (!anchor) return null;
+  if (anchor.stageId !== undefined) {
+    return stages.find((entry) => stageIdOf(entry.meta) === anchor.stageId) ?? null;
+  }
+  return stages.find((entry) => isFullVideoStage(entry.meta)) ?? null;
+}
+
 export function buildCommentVideoAnchor(input: {
   meta: VideoConfigMeta;
   frame: number;
   sequenceName?: string | undefined;
   sequenceFrom?: number | undefined;
   sequenceDurationInFrames?: number | undefined;
+  stageId?: string | undefined;
+  stageName?: string | undefined;
 }): CommentVideoAnchor {
-  const maxFrame = Math.max(0, input.meta.durationInFrames - 1);
-  const clampedFrame = Math.min(maxFrame, Math.max(0, Math.round(input.frame)));
+  const durationInFrames = Math.max(1, Math.floor(input.meta.durationInFrames));
+  const maxFrame = Math.max(0, durationInFrames - 1);
+  const clampedFrame = Math.min(maxFrame, Math.max(0, Math.floor(Math.round(input.frame))));
   const activeScene = findActiveVideoScene(input.meta.scenes, clampedFrame);
   const trimmedSeqName = input.sequenceName?.trim();
   const sceneName =
@@ -197,25 +220,82 @@ export function buildCommentVideoAnchor(input: {
   const sceneDurationInFrames = hasDomSequenceBounds
     ? input.sequenceDurationInFrames
     : activeScene?.durationInFrames;
+  const resolvedStageId = sanitizeAnchorStageLabel(input.stageId ?? input.meta.stageId);
+  const isEmbeddedStage =
+    input.meta.mode === 'embedded' || (resolvedStageId !== undefined && resolvedStageId !== 'root');
+  const stageId = isEmbeddedStage ? (resolvedStageId ?? stageIdOf(input.meta)) : undefined;
+  const stageName = isEmbeddedStage
+    ? sanitizeAnchorStageLabel(input.stageName ?? input.meta.stageName)
+    : undefined;
   return {
     frame: clampedFrame,
     fps: input.meta.fps,
-    durationInFrames: input.meta.durationInFrames,
+    durationInFrames,
     ...(sceneName ? { sceneName } : {}),
     ...(sceneFrom !== undefined ? { sceneFrom } : {}),
     ...(sceneDurationInFrames !== undefined ? { sceneDurationInFrames } : {}),
+    ...(stageId ? { stageId } : {}),
+    ...(stageName ? { stageName } : {}),
   };
+}
+
+export function buildCommentVideoAnchorFromSelection(
+  stages: readonly VideoStageEntry[],
+  selection: {
+    stageId?: string | undefined;
+    stageName?: string | undefined;
+    videoFrame?: number | undefined;
+    sequenceName?: string | undefined;
+    sequenceFrom?: number | undefined;
+    sequenceDurationInFrames?: number | undefined;
+  },
+): CommentVideoAnchor | undefined {
+  const targetStage =
+    selection.stageId !== undefined
+      ? (stages.find((entry) => stageIdOf(entry.meta) === selection.stageId) ?? null)
+      : (stages.find((entry) => isFullVideoStage(entry.meta)) ?? null);
+  if (!targetStage) return undefined;
+  const frame =
+    typeof selection.videoFrame === 'number' && Number.isFinite(selection.videoFrame)
+      ? selection.videoFrame
+      : targetStage.state.frame;
+  return buildCommentVideoAnchor({
+    meta: targetStage.meta,
+    frame,
+    stageId: selection.stageId ?? targetStage.meta.stageId,
+    stageName: selection.stageName ?? targetStage.meta.stageName,
+    sequenceName: selection.sequenceName,
+    sequenceFrom: selection.sequenceFrom,
+    sequenceDurationInFrames: selection.sequenceDurationInFrames,
+  });
 }
 
 export function isCommentPinVisibleAtVideoFrame(input: {
   comment: CommentRow;
-  currentFrame: number;
+  currentFrame?: number | undefined;
+  stages?: readonly VideoStageEntry[] | undefined;
   liveRects: Record<string, CommentRect>;
   hasLiveRectsMeasurement: boolean;
 }): boolean {
   const anchor = input.comment.videoAnchor;
-  if (!anchor) return true;
-  const frame = Math.max(0, Math.round(input.currentFrame));
+  if (!anchor) {
+    if (input.hasLiveRectsMeasurement && !(input.comment.selector in input.liveRects)) {
+      return false;
+    }
+    return true;
+  }
+  let rawFrame: number;
+  if (input.stages !== undefined) {
+    const resolvedStage = resolveCommentStage(input.stages, anchor);
+    if (!resolvedStage) return false;
+    rawFrame = resolvedStage.state.frame;
+  } else {
+    rawFrame = input.currentFrame ?? 0;
+  }
+  const frame = Math.max(0, Math.round(rawFrame));
+  if (input.hasLiveRectsMeasurement && !(input.comment.selector in input.liveRects)) {
+    return false;
+  }
   if (frame === anchor.frame) return true;
   if (
     anchor.sceneFrom !== undefined &&
@@ -226,9 +306,6 @@ export function isCommentPinVisibleAtVideoFrame(input: {
   }
   const halfWindow = Math.max(1, Math.round(anchor.fps * 0.5));
   if (Math.abs(frame - anchor.frame) > halfWindow) {
-    return false;
-  }
-  if (input.hasLiveRectsMeasurement && !(input.comment.selector in input.liveRects)) {
     return false;
   }
   return true;

@@ -148,6 +148,14 @@ export const CommentRect = z.object({
 });
 export type CommentRect = z.infer<typeof CommentRect>;
 
+const SafeStageLabel = z
+  .string()
+  .min(1)
+  .max(120)
+  .refine((value) => value.trim().length > 0 && !/[\r\n\0]/.test(value), {
+    message: 'Stage identifier/name must not be blank or contain control characters',
+  });
+
 export const CommentVideoAnchor = z
   .object({
     frame: z.number().int().nonnegative(),
@@ -156,6 +164,8 @@ export const CommentVideoAnchor = z
     sceneName: z.string().min(1).max(120).optional(),
     sceneFrom: z.number().int().nonnegative().optional(),
     sceneDurationInFrames: z.number().int().positive().optional(),
+    stageId: SafeStageLabel.optional(),
+    stageName: SafeStageLabel.optional(),
   })
   .strict();
 export type CommentVideoAnchor = z.infer<typeof CommentVideoAnchor>;

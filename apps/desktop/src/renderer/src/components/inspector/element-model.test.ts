@@ -388,6 +388,44 @@ describe('inspector element-model', () => {
     expect(buildElementInspectorSections(null, baseSnapshot)).toEqual([]);
   });
 
+  it('marks locked frame-driven style bindings as motionDriven while keeping static siblings editable', () => {
+    const motionTarget: SourceEditTarget = {
+      ...baseTarget,
+      capabilities: {
+        canUpsertStyle: true,
+        canUpsertAttribute: true,
+        canEditClassName: true,
+        canReorderUp: false,
+        canReorderDown: false,
+        canDuplicate: false,
+        canDelete: false,
+        sharedDefinition: false,
+        styleMode: 'inline',
+      },
+      editableFields: [{ kind: 'set-style', property: 'color', value: '#111111' }],
+      styleBindings: [
+        {
+          property: 'opacity',
+          expression: 'interpolate(frame, [0, 20], [0, 1])',
+          editable: false,
+        },
+        {
+          property: 'borderRadius',
+          expression: 'theme.radius',
+          editable: false,
+        },
+      ],
+    };
+    const sections = buildElementInspectorSections(motionTarget, baseSnapshot);
+    const byKey = new Map(sections.flatMap((s) => s.fields).map((f) => [f.key, f]));
+    expect(byKey.get('style:opacity')).toMatchObject({
+      provenance: 'locked',
+      motionDriven: true,
+    });
+    expect(byKey.get('style:borderRadius')?.motionDriven).toBeUndefined();
+    expect(byKey.get('style:color')?.provenance).toBe('authored');
+  });
+
   it('maintains 100% key parity under inspector.* across all 4 locales', () => {
     const localesDir = resolve(process.cwd(), '../../packages/i18n/src/locales');
     const flatten = (obj: Record<string, unknown>, prefix = ''): string[] =>

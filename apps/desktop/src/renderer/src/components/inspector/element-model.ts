@@ -125,6 +125,8 @@ export interface InspectorField {
   authored: boolean;
   /** Optional token name or source binding expression shown in provenance hints. */
   bindingLabel?: string;
+  /** Advisory flag when a locked style expression is driven by frame-based motion primitives. */
+  motionDriven?: boolean;
   /** Label key under `inspector.fields`. */
   labelKey: string;
   /** Explicit raw label for dynamic `.map()` item keys. */
@@ -636,6 +638,13 @@ function buildAttributeField(
   };
 }
 
+const MOTION_DRIVEN_EXPR_RE =
+  /\b(?:interpolate|spring|useFrame|useGlobalFrame|seededRandom|Easing|frame)\b/;
+
+export function isMotionDrivenBinding(expression: string | undefined): boolean {
+  return typeof expression === 'string' && MOTION_DRIVEN_EXPR_RE.test(expression);
+}
+
 function buildStyleField(
   target: SourceEditTarget,
   property: SourceEditStyleProperty,
@@ -675,6 +684,10 @@ function buildStyleField(
     provenance = 'computed';
   }
   const bindingLabel = binding?.tokenName ?? tweakVar ?? binding?.expression;
+  const motionDriven =
+    provenance === 'locked' && binding !== undefined && !binding.editable
+      ? isMotionDrivenBinding(binding.expression)
+      : false;
   return {
     key,
     group: semanticStyleGroup(property, tagName),
@@ -684,6 +697,7 @@ function buildStyleField(
     provenance,
     authored: Boolean(authoredOp),
     ...(bindingLabel ? { bindingLabel } : {}),
+    ...(motionDriven ? { motionDriven: true } : {}),
     labelKey: property,
     shared: false,
   };

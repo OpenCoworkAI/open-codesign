@@ -411,7 +411,8 @@
       "token": "Linked to token",
       "tokenNamed": "Token: {{name}}",
       "computed": "Computed style (edit to apply inline)",
-      "locked": "Controlled by code"
+      "locked": "Controlled by code",
+      "motionDriven": "Animated by motion frame (edit via comment or source)"
     },
     "options": {
       "display": {

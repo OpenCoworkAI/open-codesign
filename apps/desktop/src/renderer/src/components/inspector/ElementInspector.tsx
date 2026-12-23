@@ -405,14 +405,17 @@ export function ElementInspector({
 
               const hint = issueStatus
                 ? t(`canvas.sourceEdit.fieldState.${issueStatus}`)
-                : field.provenance === 'locked' && field.bindingLabel
-                  ? t('inspector.provenance.tokenNamed', { name: field.bindingLabel })
-                  : field.shared
-                    ? t('inspector.element.shared')
-                    : undefined;
+                : field.motionDriven
+                  ? t('inspector.provenance.motionDriven')
+                  : field.provenance === 'locked' && field.bindingLabel
+                    ? t('inspector.provenance.tokenNamed', { name: field.bindingLabel })
+                    : field.shared
+                      ? t('inspector.element.shared')
+                      : undefined;
 
-              const provenanceTitle =
-                field.provenance === 'token' && field.bindingLabel
+              const provenanceTitle = field.motionDriven
+                ? t('inspector.provenance.motionDriven')
+                : field.provenance === 'token' && field.bindingLabel
                   ? t('inspector.provenance.tokenNamed', { name: field.bindingLabel })
                   : t(`inspector.provenance.${field.provenance}`);
 

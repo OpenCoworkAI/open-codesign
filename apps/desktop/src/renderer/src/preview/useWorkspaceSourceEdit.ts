@@ -39,6 +39,12 @@ export interface SourceEditPickedElement {
   rect: { top: number; left: number; width: number; height: number };
   parentOuterHTML?: string;
   elementSnapshot?: SourceEditElementSnapshot;
+  stageId?: string;
+  stageName?: string;
+  videoFrame?: number;
+  sequenceName?: string;
+  sequenceFrom?: number;
+  sequenceDurationInFrames?: number;
 }
 
 export interface WorkspaceSourceEditInspection {
@@ -80,8 +86,11 @@ function isOperationEditable(
       if (binding && !binding.editable) return false;
       return Boolean(target.capabilities?.canUpsertStyle);
     }
-    case 'remove-style':
+    case 'remove-style': {
+      const binding = target.styleBindings?.find((item) => item.property === op.property);
+      if (binding && !binding.editable) return false;
       return Boolean(target.capabilities?.canUpsertStyle);
+    }
     case 'set-attribute':
       if (inEditableFields) {
         return sourceEditFieldState(target, op, states).status === 'ready';

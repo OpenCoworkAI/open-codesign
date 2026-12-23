@@ -383,6 +383,19 @@ export function postVideoCommandToPreviewWindow(
   }
 }
 
+export function postScrollToStageToPreviewWindow(
+  win: Window | null | undefined,
+  stageId: string,
+): boolean {
+  if (!win || !stageId.trim()) return false;
+  try {
+    win.postMessage({ __codesign: true, type: 'SCROLL_TO_STAGE', stageId }, '*');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function scaleRectForZoom(
   rect: { top: number; left: number; width: number; height: number },
   zoomPercent: number,

@@ -530,7 +530,10 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
           '.pinned{border:2.5px solid #b5441a;}' +
           '.instance{border:1.5px dashed rgba(201,100,66,0.75);}' +
           '.pill{position:fixed;pointer-events:none;background:#b5441a;color:#ffffff;font:600 10px/1.2 system-ui,-apple-system,sans-serif;padding:2px 6px;border-radius:4px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.25);z-index:2;}' +
+          '.hud-pill-row{position:fixed;display:flex;flex-wrap:wrap;align-items:center;gap:4px;max-width:calc(100vw - 16px);pointer-events:none;z-index:2;}' +
+          '.hud-pill-row .pill{position:static;max-width:100%;overflow:hidden;text-overflow:ellipsis;}' +
           '.design-system-pill{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;max-width:calc(100vw - 16px);overflow:hidden;text-overflow:ellipsis;}' +
+          '.motion-stage-pill{background:#0f4c81;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;}' +
           '.margin-band{position:fixed;box-sizing:border-box;pointer-events:none;background:transparent;border-style:solid;border-color:rgba(245,158,11,0.22);}' +
           '.padding-band{position:fixed;box-sizing:border-box;pointer-events:none;background:transparent;border-style:solid;border-color:rgba(16,185,129,0.24);}';
         var layer = document.createElement('div');
@@ -577,6 +580,52 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
     } catch (_) { return 0; }
   }
 
+  function sanitizeMotionLabel(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.replace(/[\\r\\n\\t\\0]+/g, ' ').trim().slice(0, 120);
+  }
+
+  function motionStageMetaOf(el) {
+    var cur = el;
+    var depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 48) {
+      if (cur.getAttribute) {
+        var rawStageId = cur.getAttribute('data-codesign-motion-stage');
+        var stageId = sanitizeMotionLabel(rawStageId);
+        if (stageId.length > 0) {
+          var videoCtrl = window.__codesign_video__;
+          var entry = videoCtrl && typeof videoCtrl.getStageEntry === 'function'
+            ? videoCtrl.getStageEntry(stageId)
+            : null;
+          var info = { stageId: stageId };
+          var name = entry && entry.meta && typeof entry.meta.stageName === 'string'
+            ? sanitizeMotionLabel(entry.meta.stageName)
+            : sanitizeMotionLabel(cur.getAttribute('data-codesign-stage-name'));
+          if (name.length > 0) info.stageName = name;
+          if (entry && entry.state && typeof entry.state.frame === 'number' && Number.isFinite(entry.state.frame)) {
+            info.videoFrame = Math.max(0, Math.floor(entry.state.frame));
+          }
+          info.registered = Boolean(entry);
+          return info;
+        }
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return null;
+  }
+
+  function rootFullVideoFrameOf() {
+    var videoCtrl = window.__codesign_video__;
+    var entry = videoCtrl && typeof videoCtrl.getStageEntry === 'function'
+      ? videoCtrl.getStageEntry('root')
+      : null;
+    if (entry && entry.meta && entry.meta.mode === 'full' && entry.state && typeof entry.state.frame === 'number' && Number.isFinite(entry.state.frame)) {
+      return Math.max(0, Math.floor(entry.state.frame));
+    }
+    return null;
+  }
+
   function renderHud() {
     if (currentMode === 'comment') {
       var hoverTarget = hovered && hovered !== pinned && hovered.isConnected !== false && !isOverlayNode(hovered) && hovered.getBoundingClientRect ? hovered : null;
@@ -584,7 +633,9 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
         hoverTarget = null;
       }
       var dsKey = hoverTarget ? nearestDesignSystemKey(hoverTarget) : null;
-      if (!hoverTarget || !dsKey) {
+      var stageMeta = hoverTarget ? motionStageMetaOf(hoverTarget) : null;
+      var showStagePill = Boolean(stageMeta && stageMeta.registered);
+      if (!hoverTarget || (!dsKey && !showStagePill)) {
         removeHud();
         return;
       }
@@ -594,15 +645,46 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       try {
         var chr = hoverTarget.getBoundingClientRect();
         if (chr && chr.width >= 0 && chr.height >= 0) {
-          var dsPill = document.createElement('div');
-          dsPill.className = 'pill design-system-pill';
-          if (typeof dsPill.setAttribute === 'function') {
-            dsPill.setAttribute('data-codesign-design-system-badge', '');
+          if (dsKey && !showStagePill) {
+            var singleDsPill = document.createElement('div');
+            singleDsPill.className = 'pill design-system-pill';
+            if (typeof singleDsPill.setAttribute === 'function') {
+              singleDsPill.setAttribute('data-codesign-design-system-badge', '');
+            }
+            singleDsPill.textContent = 'DESIGN.md \\u00b7 ' + dsKey;
+            singleDsPill.style.left = Math.max(0, chr.left) + 'px';
+            singleDsPill.style.top = Math.max(0, chr.top - 20) + 'px';
+            commentLayer.appendChild(singleDsPill);
+          } else {
+            var row = document.createElement('div');
+            row.className = 'hud-pill-row';
+            var maxLeft = Math.max(8, (window.innerWidth || 1280) - 24);
+            var maxTop = Math.max(8, (window.innerHeight || 800) - 28);
+            row.style.left = Math.min(maxLeft, Math.max(8, chr.left)) + 'px';
+            row.style.top = Math.min(maxTop, Math.max(8, chr.top - 22)) + 'px';
+            if (showStagePill && stageMeta) {
+              var stagePill = document.createElement('div');
+              stagePill.className = 'pill motion-stage-pill';
+              if (typeof stagePill.setAttribute === 'function') {
+                stagePill.setAttribute('data-codesign-motion-stage-badge', '');
+              }
+              var label = stageMeta.stageName || stageMeta.stageId;
+              stagePill.textContent = typeof stageMeta.videoFrame === 'number'
+                ? label + ' \\u00b7 F' + stageMeta.videoFrame
+                : label;
+              row.appendChild(stagePill);
+            }
+            if (dsKey) {
+              var dsPill = document.createElement('div');
+              dsPill.className = 'pill design-system-pill';
+              if (typeof dsPill.setAttribute === 'function') {
+                dsPill.setAttribute('data-codesign-design-system-badge', '');
+              }
+              dsPill.textContent = 'DESIGN.md \\u00b7 ' + dsKey;
+              row.appendChild(dsPill);
+            }
+            commentLayer.appendChild(row);
           }
-          dsPill.textContent = 'DESIGN.md \\u00b7 ' + dsKey;
-          dsPill.style.left = Math.max(0, chr.left) + 'px';
-          dsPill.style.top = Math.max(0, chr.top - 20) + 'px';
-          commentLayer.appendChild(dsPill);
         } else {
           removeHud();
         }
@@ -1082,6 +1164,23 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       elementSnapshot: snapshot
     };
     if (provenance) selection.sourceEdit = provenance;
+    var editStageMeta = motionStageMetaOf(el);
+    if (editStageMeta && editStageMeta.registered) {
+      selection.stageId = editStageMeta.stageId;
+      if (editStageMeta.stageName) selection.stageName = editStageMeta.stageName;
+      if (typeof editStageMeta.videoFrame === 'number') selection.videoFrame = editStageMeta.videoFrame;
+    } else {
+      var editRootFrame = rootFullVideoFrameOf();
+      if (typeof editRootFrame === 'number') selection.videoFrame = editRootFrame;
+    }
+    var editSeqMeta = sequenceMetaOf(el);
+    if (editSeqMeta) {
+      if (editSeqMeta.name) selection.sequenceName = editSeqMeta.name;
+      if (typeof editSeqMeta.from === 'number') selection.sequenceFrom = editSeqMeta.from;
+      if (typeof editSeqMeta.durationInFrames === 'number') {
+        selection.sequenceDurationInFrames = editSeqMeta.durationInFrames;
+      }
+    }
     window.parent.postMessage(selection, '*');
   }
 
@@ -1340,6 +1439,15 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
             selection.sequenceDurationInFrames = seqMeta.durationInFrames;
           }
         }
+        var stageMeta = motionStageMetaOf(el);
+        if (stageMeta && stageMeta.registered) {
+          selection.stageId = stageMeta.stageId;
+          if (stageMeta.stageName) selection.stageName = stageMeta.stageName;
+          if (typeof stageMeta.videoFrame === 'number') selection.videoFrame = stageMeta.videoFrame;
+        } else {
+          var rootFrame = rootFullVideoFrameOf();
+          if (typeof rootFrame === 'number') selection.videoFrame = rootFrame;
+        }
         window.parent.postMessage(selection, '*');
       } catch (err) { console.warn('[overlay] postMessage ELEMENT_SELECTED failed:', err); }
       return;
@@ -1575,6 +1683,21 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       if (target) pinElement(target, targetSelector);
       return;
     }
+    if (data.type === 'SCROLL_TO_STAGE') {
+      var targetStageId = sanitizeMotionLabel(data.stageId);
+      if (!targetStageId || !document.querySelectorAll) return;
+      var stageNodes = document.querySelectorAll('[data-codesign-motion-stage]');
+      for (var s = 0; s < stageNodes.length; s++) {
+        var node = stageNodes[s];
+        if (node && node.getAttribute && node.getAttribute('data-codesign-motion-stage') === targetStageId) {
+          try {
+            if (node.scrollIntoView) node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+          } catch (_) {}
+          break;
+        }
+      }
+      return;
+    }
     if (data.type === 'WATCH_SELECTORS') {
       var list = data.selectors;
       if (!Array.isArray(list)) return;
@@ -1797,6 +1920,11 @@ export interface OverlayMessage {
   sequenceName?: string;
   sequenceFrom?: number;
   sequenceDurationInFrames?: number;
+  /** Optional MotionStage metadata from nearest registered `[data-codesign-motion-stage]` ancestor. */
+  stageId?: string;
+  stageName?: string;
+  /** Exact integer video frame captured synchronously at click/selection time. */
+  videoFrame?: number;
   rect: { top: number; left: number; width: number; height: number };
 }
 
@@ -1845,6 +1973,18 @@ export function isOverlayMessage(data: unknown): data is OverlayMessage {
       (typeof d.sequenceDurationInFrames === 'number' &&
         Number.isInteger(d.sequenceDurationInFrames) &&
         d.sequenceDurationInFrames > 0)) &&
+    (d.stageId === undefined ||
+      (typeof d.stageId === 'string' &&
+        d.stageId.trim().length > 0 &&
+        d.stageId.length <= 120 &&
+        !/[\r\n\0]/.test(d.stageId))) &&
+    (d.stageName === undefined ||
+      (typeof d.stageName === 'string' &&
+        d.stageName.trim().length > 0 &&
+        d.stageName.length <= 120 &&
+        !/[\r\n\0]/.test(d.stageName))) &&
+    (d.videoFrame === undefined ||
+      (typeof d.videoFrame === 'number' && Number.isInteger(d.videoFrame) && d.videoFrame >= 0)) &&
     isElementRect(d.rect)
   );
 }

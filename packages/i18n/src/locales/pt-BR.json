@@ -338,7 +338,8 @@
       "token": "Vinculado a um token",
       "tokenNamed": "Token: {{name}}",
       "computed": "Estilo computado (edite para aplicar inline)",
-      "locked": "Controlado pelo código"
+      "locked": "Controlado pelo código",
+      "motionDriven": "Animado por quadros (edite via comentário ou código)"
     },
     "options": {
       "display": {

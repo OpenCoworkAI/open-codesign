@@ -1135,4 +1135,67 @@ function App() {
     expect(result.content).not.toContain('gap');
     expect(result.content).toContain('padding: "16px"');
   });
+
+  it('exempts unshadowed MotionStage and Sequence wrappers while locking shadowed wrappers and dynamic motion styles', () => {
+    const src = `
+      function App() {
+        const frame = useFrame();
+        return (
+          <MotionStage id="hero" name="Hero" fps={30} durationInFrames={120}>
+            <Sequence from={0} durationInFrames={60} name="Intro">
+              <h1 style={{ color: "#111111", opacity: interpolate(frame, [0, 20], [0, 1]) }}>Launch</h1>
+            </Sequence>
+          </MotionStage>
+        );
+      }
+    `;
+    const inspected = inspect(src);
+    const heading = inspected.targets.find((t) => t.tagName === 'h1');
+    expect(heading).toBeDefined();
+    expect(heading?.unsupported.some((u) => u.reason === 'custom-component-ancestor')).toBe(false);
+
+    // Static text and color remain directly editable inside MotionStage/Sequence
+    const editedText = applied(src, { kind: 'set-text', value: 'Launch 2026' }, 'h1');
+    expect(editedText.content).toContain('{"Launch 2026"}');
+    const editedColor = applied(
+      src,
+      { kind: 'set-style', property: 'color', value: '#223344' },
+      'h1',
+    );
+    expect(editedColor.content).toContain('color: "#223344"');
+
+    // Dynamic frame-driven style expression cannot be overwritten or removed directly
+    const rejectSet = planSourceEdit({
+      path: 'App.jsx',
+      source: src,
+      expectedSourceHash: inspected.sourceHash,
+      targetId: heading?.id ?? '',
+      scope: 'source-definition',
+      operation: { kind: 'set-style', property: 'opacity', value: '1' },
+    });
+    expect(rejectSet.status).toBe('rejected');
+
+    const rejectRemove = planSourceEdit({
+      path: 'App.jsx',
+      source: src,
+      expectedSourceHash: inspected.sourceHash,
+      targetId: heading?.id ?? '',
+      scope: 'source-definition',
+      operation: { kind: 'remove-style', property: 'opacity' },
+    });
+    expect(rejectRemove.status).toBe('rejected');
+
+    // Shadowed MotionStage wrapper MUST remain locked as custom-component-ancestor
+    const shadowedSrc = `
+      function MotionStage({ children }) { return <div>{children}</div>; }
+      function App() {
+        return <MotionStage><h1>Shadowed</h1></MotionStage>;
+      }
+    `;
+    const shadowedInspected = inspect(shadowedSrc);
+    const shadowedH1 = shadowedInspected.targets.find((t) => t.tagName === 'h1');
+    expect(shadowedH1?.unsupported.some((u) => u.reason === 'custom-component-ancestor')).toBe(
+      true,
+    );
+  });
 });

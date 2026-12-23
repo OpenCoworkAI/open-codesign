@@ -21,10 +21,11 @@ import {
   type VideoStateMessage,
 } from './video-bridge';
 
-type MessageListener = (event: { data: unknown }) => void;
+type MessageListener = (event: { data: unknown; source?: unknown }) => void;
 
 interface InstalledVideoBridge {
   listeners: Map<string, MessageListener>;
+  parent: { postMessage: ReturnType<typeof vi.fn> };
   postMessage: ReturnType<typeof vi.fn>;
   flushSync: ReturnType<typeof vi.fn>;
   pauseAnim: ReturnType<typeof vi.fn>;
@@ -57,11 +58,12 @@ function installVideoBridge(search = ''): InstalledVideoBridge {
   const rootStyle: Record<string, string> = {};
   let lastRafCb: ((ts: number) => void) | null = null;
 
+  const fakeParent = { postMessage };
   const fakeWindow: Record<string, unknown> = {
     location: { search },
     innerWidth: 1280,
     innerHeight: 720,
-    parent: { postMessage },
+    parent: fakeParent,
     React: {
       createContext: (defaultValue: unknown) => ({
         Provider: 'SequenceProvider',
@@ -101,6 +103,7 @@ function installVideoBridge(search = ''): InstalledVideoBridge {
 
   return {
     listeners,
+    parent: fakeParent,
     postMessage,
     flushSync,
     pauseAnim,
@@ -313,17 +316,35 @@ describe('video bridge host protocol & document injection', () => {
     const onMessage = bridge.listeners.get('message');
     expect(onMessage).toBeDefined();
 
-    onMessage?.({ data: { __codesign: true, type: 'VIDEO_SEEK', frame: 75 } });
+    // Untrusted non-parent sources must be ignored (H4 trust boundary).
+    onMessage?.({ source: {}, data: { __codesign: true, type: 'VIDEO_SEEK', frame: 99 } });
+    expect(bridge.controller.getState().frame).toBe(0);
+
+    onMessage?.({
+      source: bridge.parent,
+      data: { __codesign: true, type: 'VIDEO_SEEK', frame: 75 },
+    });
     expect(bridge.controller.getState().frame).toBe(75);
     expect(bridge.controller.getState().playing).toBe(false);
     expect(bridge.pauseAnim).toHaveBeenCalled();
     expect(bridge.animObj.currentTime).toBe(2500);
 
-    onMessage?.({ data: { __codesign: true, type: 'VIDEO_PLAY' } });
+    onMessage?.({ source: bridge.parent, data: { __codesign: true, type: 'VIDEO_PLAY' } });
     expect(bridge.controller.getState().playing).toBe(true);
 
     // Switching into comment mode automatically freezes the current frame.
-    onMessage?.({ data: { __codesign: true, type: 'SET_MODE', mode: 'comment' } });
+    onMessage?.({
+      source: bridge.parent,
+      data: { __codesign: true, type: 'SET_MODE', mode: 'comment' },
+    });
+    expect(bridge.controller.getState().playing).toBe(false);
+
+    // Switching into source-edit mode freezes playback and ignores VIDEO_PLAY until exited.
+    onMessage?.({
+      source: bridge.parent,
+      data: { __codesign: true, type: 'SET_MODE', mode: 'source-edit' },
+    });
+    onMessage?.({ source: bridge.parent, data: { __codesign: true, type: 'VIDEO_PLAY' } });
     expect(bridge.controller.getState().playing).toBe(false);
   });
 
@@ -344,6 +365,7 @@ describe('video bridge host protocol & document injection', () => {
     const onMessage = bridge.listeners.get('message');
     bridge.flushSync.mockClear();
     onMessage?.({
+      source: bridge.parent,
       data: {
         __codesign: true,
         type: 'VIDEO_SET_LOOP_RANGE',
@@ -380,6 +402,7 @@ describe('video bridge host protocol & document injection', () => {
 
     // Clearing loopRange restores normal timeline bounds.
     onMessage?.({
+      source: bridge.parent,
       data: {
         __codesign: true,
         type: 'VIDEO_SET_LOOP_RANGE',
@@ -566,7 +589,9 @@ describe('video bridge host protocol & document injection', () => {
 
     // Seek ONLY stage 1 -> only stage1Anim is synced; globalAnim and stage2Anim untouched!
     const onMessage = listeners.get('message');
+    const fakeParent = fakeWindow['parent'];
     onMessage?.({
+      source: fakeParent,
       data: { __codesign: true, type: 'VIDEO_SEEK', stageId: 'hero-demo', frame: 60 },
     });
     expect(ctrl.getStages()[0]?.state.frame).toBe(60);
@@ -577,10 +602,19 @@ describe('video bridge host protocol & document injection', () => {
     expect(globalAnim.pause).not.toHaveBeenCalled();
 
     // Play both, then SET_MODE comment pauses ALL stages
-    onMessage?.({ data: { __codesign: true, type: 'VIDEO_PLAY', stageId: 'hero-demo' } });
-    onMessage?.({ data: { __codesign: true, type: 'VIDEO_PLAY', stageId: 'hero-demo-2' } });
+    onMessage?.({
+      source: fakeParent,
+      data: { __codesign: true, type: 'VIDEO_PLAY', stageId: 'hero-demo' },
+    });
+    onMessage?.({
+      source: fakeParent,
+      data: { __codesign: true, type: 'VIDEO_PLAY', stageId: 'hero-demo-2' },
+    });
     expect(ctrl.getStages().every((s) => s.state.playing)).toBe(true);
-    onMessage?.({ data: { __codesign: true, type: 'SET_MODE', mode: 'comment' } });
+    onMessage?.({
+      source: fakeParent,
+      data: { __codesign: true, type: 'SET_MODE', mode: 'comment' },
+    });
     expect(ctrl.getStages().every((s) => !s.state.playing)).toBe(true);
 
     // seekAllToPosterFrames resolves declared posterFrame (90) and fallback 40% (96)
@@ -589,7 +623,7 @@ describe('video bridge host protocol & document injection', () => {
     const posterMap = await posterPromise;
     expect(posterMap).toEqual({ 'hero-demo': 90, 'hero-demo-2': 96 });
 
-    // Hot-swap cleanup resets a full root stage and #root styles
+    // Hot-swap cleanup resets a full root stage and #root styles, and preserves embedded stage frames
     ctrl.configure({ width: 1280, height: 720, fps: 30, durationInFrames: 120 });
     expect(rootStyle['transform']).toContain('scale(');
     ctrl.prepareHotSwap();
@@ -604,6 +638,20 @@ describe('video bridge host protocol & document injection', () => {
       { __codesign: true, type: 'VIDEO_STAGES', stages: [] },
       '*',
     );
+
+    // Re-mounting hero-demo immediately after prepareHotSwap restores its preserved frame (90)
+    mountedRefs[5] = { current: el1 };
+    currentRefIdx = 4;
+    MotionStage({
+      id: 'hero-demo',
+      name: 'Hero Demo',
+      fps: 30,
+      durationInFrames: 180,
+      posterFrame: 90,
+      loop: true,
+    });
+    expect(ctrl.getStages()[0]?.state.frame).toBe(90);
+    expect(ctrl.getStages()[0]?.state.playing).toBe(false);
     vi.useRealTimers();
   });
 });

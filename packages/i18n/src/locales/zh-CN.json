@@ -411,7 +411,8 @@
       "token": "已关联设计令牌",
       "tokenNamed": "令牌：{{name}}",
       "computed": "计算样式（修改后将写入内联样式）",
-      "locked": "由代码动态控制"
+      "locked": "由代码动态控制",
+      "motionDriven": "由动画帧驱动（请通过评论或源码修改）"
     },
     "options": {
       "display": {

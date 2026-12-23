@@ -342,15 +342,23 @@ function formatVideoAnchorTargetLine(anchor: CommentVideoAnchor): string {
       ? `frame ${anchor.frame} / ${anchor.durationInFrames}`
       : `frame ${anchor.frame}`;
   const base = `${framePart} (${timecode} @ ${anchor.fps}fps)`;
+  const stagePart =
+    anchor.stageId !== undefined
+      ? anchor.stageName
+        ? `, stage ${JSON.stringify(anchor.stageName)} (id: ${JSON.stringify(anchor.stageId)})`
+        : `, stage id ${JSON.stringify(anchor.stageId)}`
+      : anchor.stageName
+        ? `, stage ${JSON.stringify(anchor.stageName)}`
+        : '';
   if (!anchor.sceneName) {
-    return `Video timeline: ${base}`;
+    return `Video timeline: ${base}${stagePart}`;
   }
   if (anchor.sceneFrom !== undefined && anchor.sceneDurationInFrames !== undefined) {
     const endFrame = anchor.sceneFrom + anchor.sceneDurationInFrames - 1;
     const localFrame = Math.max(0, anchor.frame - anchor.sceneFrom);
-    return `Video timeline: ${base}, scene "${anchor.sceneName}" [frames ${anchor.sceneFrom}..${endFrame}, local frame ${localFrame}]`;
+    return `Video timeline: ${base}${stagePart}, scene "${anchor.sceneName}" [frames ${anchor.sceneFrom}..${endFrame}, local frame ${localFrame}]`;
   }
-  return `Video timeline: ${base}, scene "${anchor.sceneName}"`;
+  return `Video timeline: ${base}${stagePart}, scene "${anchor.sceneName}"`;
 }
 
 function escapeUntrustedXml(text: string): string {
@@ -435,7 +443,7 @@ export function buildEnrichedPrompt(
     'Use `read` and `edit` to inspect the identified source and modify the intended element. DOM selectors are not source-code locations; resolve rendered markup against the source before editing and preserve unrelated siblings. If the source imports the component, follow that import. Do NOT assume every edit belongs in App.jsx.',
     ...(hasVideoAnchors
       ? [
-          'For video edits that include `Video timeline:` metadata, locate the matching `<Sequence>` or frame window (`useFrame()` returns local frame inside `<Sequence>`) and scope visual or motion changes to that scene/beat without breaking neighboring scenes.',
+          'For video edits that include `Video timeline:` metadata, locate the matching `<MotionStage id="...">` (if stage metadata is present) and `<Sequence>` or frame window (`useFrame()` returns local frame inside `<Sequence>`) and scope visual or motion changes to that stage/scene/beat without breaking neighboring scenes.',
         ]
       : []),
     '',
