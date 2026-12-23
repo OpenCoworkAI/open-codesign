@@ -546,8 +546,12 @@ function trackFsMutations(
   resourceState: ResourceStateV1,
   signal?: AbortSignal,
 ): TextEditorFsCallbacks {
+  const viewImage = fs.viewImage;
+  const listReferenceImages = fs.listReferenceImages;
   return {
     view: (path) => fs.view(path),
+    ...(viewImage ? { viewImage: (path, opts) => viewImage(path, opts) } : {}),
+    ...(listReferenceImages ? { listReferenceImages: () => listReferenceImages() } : {}),
     listDir: (dir) => fs.listDir(dir),
     async create(path, content) {
       signal?.throwIfAborted();
@@ -827,6 +831,7 @@ function sourceCandidates(
 function buildWorkspaceBrief(
   input: GenerateInput,
   fs: TextEditorFsCallbacks | undefined,
+  supportsConfirmedVision = false,
 ): string | null {
   if (!fs) return null;
   const files = workspaceFiles(fs);
@@ -861,6 +866,14 @@ function buildWorkspaceBrief(
     `- .codesign/settings.json: ${hasSettingsJson ? 'present' : 'absent'}`,
     `- Reference materials: attached file(s): ${attachmentCount}; image file(s): ${imageCount}; reference URL: ${hasReferenceUrl ? 'yes' : 'no'}; linked design-system scan: ${input.designSystem ? 'yes' : 'no'}.`,
   ];
+  const referenceImages = (fs.listReferenceImages?.() ?? []).slice(0, 6);
+  if (referenceImages.length > 0) {
+    lines.push(
+      supportsConfirmedVision
+        ? `- Workspace reference images: ${referenceImages.join(', ')} (call view(path) when you need to inspect an image visually).`
+        : `- Workspace reference images: ${referenceImages.join(', ')} (filename hints only — active model does not have confirmed vision).`,
+    );
+  }
   lines.push(
     needsTitle
       ? sources.length > 0
@@ -891,10 +904,14 @@ function buildWorkspaceBrief(
   return lines.join('\n');
 }
 
-function buildTurnPrompt(input: GenerateInput, fs: TextEditorFsCallbacks | undefined): string {
+function buildTurnPrompt(
+  input: GenerateInput,
+  fs: TextEditorFsCallbacks | undefined,
+  supportsConfirmedVision = false,
+): string {
   const prompt = input.prompt.trim();
   if (input.systemPrompt) return prompt;
-  const brief = buildWorkspaceBrief(input, fs);
+  const brief = buildWorkspaceBrief(input, fs, supportsConfirmedVision);
   if (brief === null) return prompt;
   return [brief, '', 'User request:', prompt].join('\n');
 }
@@ -1080,7 +1097,8 @@ async function generateViaAgentInternal(
       mode: 'create',
       userPrompt: input.prompt,
     });
-  const baseUserPrompt = buildTurnPrompt(promptInput, trackedFs);
+  const confirmedVision = modelSupportsConfirmedVision(piModel.provider, input.wire, piModel.id);
+  const baseUserPrompt = buildTurnPrompt(promptInput, trackedFs, confirmedVision);
 
   // Assemble the toolset. Caller can pass an explicit list (including []) to
   // override the default. Defaults:
@@ -1131,6 +1149,7 @@ async function generateViaAgentInternal(
       wrapPlanningGate(
         makeTextEditorTool(trackedFs, {
           viewCountByPath: viewedFullFileCounts,
+          supportsVision: confirmedVision,
         }) as unknown as AgentTool<TSchema, unknown>,
         runProtocolState,
         { allowBeforeTodos: isTextEditorView },

@@ -895,4 +895,57 @@ describe('buildTransformContext — cache-friendly segmented compaction', () => 
       '[prior preview image dropped — App.jsx 1280x800 (desktop): ok, 0 console errors, 0 asset errors, 2 layout issues]',
     );
   });
+
+  it('evicts on-demand viewed reference images with structured stub and triggers onFileViewEvicted', async () => {
+    const evicted: string[] = [];
+    const transform = buildTransformContext(undefined, undefined, {
+      recentWindow: 2,
+      softHighWaterBytes: 20_000,
+      reclaimableTriggerBytes: 5_000,
+      onFileViewEvicted: (p) => evicted.push(p),
+    });
+    const messages: AgentMessage[] = [
+      userMsg('match the sidebar to the reference'),
+      assistantWithArgs('v1', 'view'),
+      {
+        role: 'toolResult',
+        toolCallId: 'v1',
+        toolName: 'str_replace_based_edit_tool',
+        content: [
+          {
+            type: 'text',
+            text: 'references/figma.png (image/jpeg, 1280x720, 1234 bytes) — attached as visual reference.',
+          },
+          { type: 'image', mimeType: 'image/jpeg', data: 'a'.repeat(40_000) },
+        ],
+        details: {
+          command: 'view',
+          path: 'references/figma.png',
+          result: {
+            binaryImage: true,
+            visualAttached: true,
+            mimeType: 'image/jpeg',
+            bytes: 1234,
+            width: 1280,
+            height: 720,
+          },
+        },
+        isError: false,
+      } as unknown as AgentMessage,
+      assistantWithArgs('e1', 'e'.repeat(25_000)),
+      toolResult('e1', 'ok'),
+      assistantWithArgs('e2', 'f'.repeat(25_000)),
+      toolResult('e2', 'ok'),
+      assistantWithArgs('e3', 'g'.repeat(5_000)),
+      toolResult('e3', 'ok'),
+    ];
+
+    const out = await transform(messages);
+    const stub = (out[2] as { content: Array<{ type?: string; text?: string }> }).content[1];
+    expect(stub?.type).toBe('text');
+    expect(stub?.text).toBe(
+      '[prior viewed image dropped — references/figma.png (1280x720, image/jpeg); call view("references/figma.png") to re-inspect]',
+    );
+    expect(evicted).toContain('references/figma.png');
+  });
 });

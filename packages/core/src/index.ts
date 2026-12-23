@@ -195,6 +195,7 @@ export {
   makeTextEditorTool,
   type TextEditorDetails,
   type TextEditorFsCallbacks,
+  type TextEditorImageViewResult,
 } from './tools/text-editor.js';
 export {
   aggregateTweaks,

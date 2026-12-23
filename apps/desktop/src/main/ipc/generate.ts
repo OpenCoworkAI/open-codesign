@@ -813,11 +813,17 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
     const requestTimeoutMs = generationRequestTimeoutMs(
       (await readPreferences()).generationTimeoutSec,
     );
-    const [frames, designSkills, initialWorkspaceFiles] = await Promise.all([
+    const [frames, designSkills, initialWorkspaceFiles, listedWorkspaceFiles] = await Promise.all([
       loadFrameTemplates(path_module.join(templatesRoot, 'frames')),
       loadDesignSkills(path_module.join(templatesRoot, 'design-skills')),
       withStableWorkspacePath(designId, () => readWorkspaceFilesAt(currentWorkspaceRoot())),
+      withStableWorkspacePath(designId, () =>
+        listWorkspaceFilesAt(currentWorkspaceRoot()).catch(() => []),
+      ),
     ]);
+    const workspaceImagePaths = listedWorkspaceFiles
+      .map((item) => item.path)
+      .filter((filePath) => /\.(?:png|jpe?g|webp|gif)$/i.test(filePath));
     const { fs, fsMap, syncWorkspaceTextFile } = createRuntimeTextEditorFs({
       db,
       designId,
@@ -826,6 +832,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
       ...(input.signal ? { signal: input.signal } : {}),
       previousSource,
       initialFiles: initialWorkspaceFiles,
+      workspaceImagePaths,
       attachments: attachmentsForRuntimeFs ?? input.attachments,
       sendEvent,
       frames,

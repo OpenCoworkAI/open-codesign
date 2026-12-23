@@ -1,9 +1,19 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path_module from 'node:path';
-import type { AttachmentContext, CoreLogger, GenerateImageAssetRequest } from '@open-codesign/core';
+import type {
+  AttachmentContext,
+  CoreLogger,
+  GenerateImageAssetRequest,
+  TextEditorImageViewResult,
+} from '@open-codesign/core';
 import { CodesignError, DEFAULT_SOURCE_ENTRY, LEGACY_SOURCE_ENTRY } from '@open-codesign/shared';
 import { withWorkspaceFileWriter } from '@open-codesign/shared/workspace-file-lock';
 import type { AgentStreamEvent } from '../../preload/index';
+import {
+  encodeValidatedWorkspaceImage,
+  readImageDimensions,
+  sniffVisualImageMimeType,
+} from '../image-resize';
 import {
   type Database,
   getDesign,
@@ -83,12 +93,27 @@ interface CreateRuntimeTextEditorFsOptions {
   designId: string | null;
   previousSource: string | null;
   initialFiles?: ReadonlyArray<{ file: string; contents: string }>;
+  /** Safe workspace-relative image paths discovered on disk (e.g. `references/*.png`, `assets/*.png`). */
+  workspaceImagePaths?: ReadonlyArray<string> | undefined;
   attachments?: ReadonlyArray<AttachmentContext> | undefined;
   sendEvent: (event: AgentStreamEvent) => void;
   logger: Pick<CoreLogger, 'error'>;
   frames?: ReadonlyArray<readonly [string, string]>;
   designSkills?: ReadonlyArray<readonly [string, string]>;
   signal?: AbortSignal;
+}
+
+const MAX_WORKSPACE_IMAGE_READ_BYTES = 10_000_000;
+const WORKSPACE_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+
+function decodeImageDataUrl(dataUrl: string): Buffer | null {
+  const match = /^data:image\/[^;,]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match?.[1]) return null;
+  try {
+    return Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+  } catch {
+    return null;
+  }
 }
 
 function dataUrlByteLength(dataUrl: string): number {
@@ -128,6 +153,7 @@ export function createRuntimeTextEditorFs({
   designId,
   previousSource,
   initialFiles = [],
+  workspaceImagePaths = [],
   attachments = [],
   sendEvent,
   logger,
@@ -138,6 +164,15 @@ export function createRuntimeTextEditorFs({
   const baseCtx = { designId: designId ?? '', generationId } as const;
   const fsMap = new Map<string, string>();
   const externalRevisions = new Map<string, number>();
+  const attachmentImageDataUrls = new Map<string, string>();
+  const syntheticSourcePng = { active: false };
+  const knownDiskImagePaths = [
+    ...new Set(
+      workspaceImagePaths
+        .map((p) => canonicalFilePath(p))
+        .filter((p) => WORKSPACE_IMAGE_EXT_RE.test(p) && !isIgnoredWorkspacePath(p)),
+    ),
+  ].sort();
   for (const [name, content] of frames) {
     fsMap.set(canonicalFilePath(`frames/${name}`), content);
   }
@@ -150,12 +185,17 @@ export function createRuntimeTextEditorFs({
   for (const attachment of attachments) {
     const content = attachmentViewContent(attachment);
     if (content === null) continue;
-    fsMap.set(canonicalFilePath(attachment.path), content);
+    const normalizedPath = canonicalFilePath(attachment.path);
+    fsMap.set(normalizedPath, content);
+    if (attachment.imageDataUrl) {
+      attachmentImageDataUrls.set(normalizedPath, attachment.imageDataUrl);
+    }
   }
   const sourceImageDataUrl = firstImageAttachmentDataUrl(attachments);
   const currentSourcePng = fsMap.get('source.png');
   if (sourceImageDataUrl !== null && currentSourcePng?.startsWith('data:') !== true) {
     fsMap.set('source.png', sourceImageDataUrl);
+    syntheticSourcePng.active = true;
   }
   if (
     previousSource &&
@@ -327,6 +367,115 @@ export function createRuntimeTextEditorFs({
     });
   }
 
+  async function loadValidatedImage(
+    rawPath: string,
+    opts?: { metadataOnly?: boolean },
+  ): Promise<TextEditorImageViewResult | null> {
+    const trimmed = rawPath.trim();
+    if (trimmed === '.' || trimmed === '') return null;
+    const normalizedPath = canonicalFilePath(trimmed);
+    if (isIgnoredWorkspacePath(normalizedPath)) return null;
+
+    // Keep synthetic `source.png` parity sentinel isolated from general visual viewing
+    // unless an actual `source.png` exists on disk.
+    if (
+      normalizedPath === 'source.png' &&
+      syntheticSourcePng.active &&
+      !knownDiskImagePaths.includes('source.png')
+    ) {
+      return null;
+    }
+
+    const encodeBuffer = (buffer: Buffer): TextEditorImageViewResult => {
+      if (opts?.metadataOnly) {
+        const mimeType = sniffVisualImageMimeType(buffer);
+        if (mimeType === null) {
+          return {
+            mimeType: 'application/octet-stream',
+            base64: '',
+            bytes: buffer.length,
+            invalidReason: 'Unrecognized or unsupported image format',
+          };
+        }
+        const dims = readImageDimensions(buffer);
+        return {
+          mimeType,
+          base64: '',
+          bytes: buffer.length,
+          ...(dims ? { width: dims.width, height: dims.height } : {}),
+        };
+      }
+      const validated = encodeValidatedWorkspaceImage(buffer);
+      if (!validated.ok) {
+        return {
+          mimeType: sniffVisualImageMimeType(buffer) ?? 'application/octet-stream',
+          base64: '',
+          bytes: buffer.length,
+          invalidReason: validated.reason,
+        };
+      }
+      return validated.image;
+    };
+
+    // 1) In-memory generated/stored image asset (`assets/*.png`) or current-turn attachment image.
+    const inMemoryDataUrl =
+      attachmentImageDataUrls.get(normalizedPath) ??
+      (fsMap.get(normalizedPath)?.startsWith('data:image/')
+        ? fsMap.get(normalizedPath)
+        : undefined);
+    if (inMemoryDataUrl !== undefined) {
+      const buf = decodeImageDataUrl(inMemoryDataUrl);
+      if (buf === null) {
+        return {
+          mimeType: 'application/octet-stream',
+          base64: '',
+          bytes: 0,
+          invalidReason: 'Invalid in-memory image data URL',
+        };
+      }
+      return encodeBuffer(buf);
+    }
+
+    // 2) Real workspace image file on disk (`references/*`, `assets/*`, etc.).
+    if (designId === null || db === null) return null;
+    if (!WORKSPACE_IMAGE_EXT_RE.test(normalizedPath)) return null;
+
+    try {
+      assertWorkspacePathVisible(normalizedPath);
+    } catch {
+      return null;
+    }
+
+    try {
+      const diskResult = await withResolvedWorkspace(normalizedPath, async (_root, absPath) => {
+        const info = await lstat(absPath);
+        if (!info.isFile()) {
+          return {
+            invalidReason: 'Path is not a regular file (symlinks and directories are not allowed)',
+          } as const;
+        }
+        if (info.size > MAX_WORKSPACE_IMAGE_READ_BYTES) {
+          return {
+            invalidReason: `Image exceeds ${Math.round(MAX_WORKSPACE_IMAGE_READ_BYTES / 1_000_000)}MB inspection limit`,
+          } as const;
+        }
+        const buf = await readFile(absPath);
+        return { buf } as const;
+      });
+      if ('invalidReason' in diskResult) {
+        return {
+          mimeType: 'application/octet-stream',
+          base64: '',
+          bytes: 0,
+          invalidReason: diskResult.invalidReason,
+        };
+      }
+      return encodeBuffer(diskResult.buf);
+    } catch {
+      return null;
+    }
+  }
+
   const fs = {
     view(path: string) {
       const trimmed = path.trim();
@@ -334,6 +483,25 @@ export function createRuntimeTextEditorFs({
       const content = fsMap.get(canonicalFilePath(trimmed));
       if (content === undefined) return null;
       return { content, numLines: content.split('\n').length };
+    },
+    viewImage(path: string, opts?: { metadataOnly?: boolean }) {
+      return loadValidatedImage(path, opts);
+    },
+    listReferenceImages() {
+      const refs = new Set<string>();
+      for (const p of knownDiskImagePaths) {
+        if (p.startsWith('references/') || p.startsWith('assets/')) refs.add(p);
+      }
+      for (const p of fsMap.keys()) {
+        if (
+          (p.startsWith('assets/') || p.startsWith('references/')) &&
+          WORKSPACE_IMAGE_EXT_RE.test(p) &&
+          !isIgnoredWorkspacePath(p)
+        ) {
+          refs.add(p);
+        }
+      }
+      return [...refs].sort();
     },
     async create(filePath: string, content: string) {
       const path = canonicalFilePath(filePath);

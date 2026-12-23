@@ -450,6 +450,9 @@ function viewedFullFilePathOf(m: AgentMessage | undefined): string | null {
   const result = detailsRec['result'];
   if (result === null || typeof result !== 'object') return null;
   const resultRec = result as Record<string, unknown>;
+  // On-demand visual image views participate in `onFileViewEvicted` so the model
+  // can re-inspect a reference image after earlier copies are compacted out.
+  if (resultRec['visualAttached'] === true) return filePath;
   if (typeof resultRec['numLines'] !== 'number') return null;
   if (resultRec['viewRange'] !== undefined) return null;
   if (resultRec['summarized'] === true) return null;
@@ -557,6 +560,32 @@ function imageEvictionStubOf(m: AgentMessage): string {
           ? `[prior preview image dropped — ${targetParts.join(' ')}: `
           : '[prior preview image dropped — ';
       const full = `${prefix}${statusParts.join(', ')}]`;
+      return estimateEquivBytes(full) <= MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES
+        ? full
+        : `${sliceToEquivBytes(full, MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES - 4).trimEnd()}...]`;
+    }
+  }
+  if (
+    toolName === 'str_replace_based_edit_tool' &&
+    details !== null &&
+    typeof details === 'object'
+  ) {
+    const d = details as Record<string, unknown>;
+    const filePath = typeof d['path'] === 'string' && d['path'].length > 0 ? d['path'] : null;
+    const res =
+      d['result'] !== null && typeof d['result'] === 'object'
+        ? (d['result'] as Record<string, unknown>)
+        : null;
+    if (d['command'] === 'view' && filePath !== null && res?.['visualAttached'] === true) {
+      const width = typeof res['width'] === 'number' ? res['width'] : null;
+      const height = typeof res['height'] === 'number' ? res['height'] : null;
+      const mimeType = typeof res['mimeType'] === 'string' ? res['mimeType'] : null;
+      const metaParts = [
+        ...(width !== null && height !== null ? [`${width}x${height}`] : []),
+        ...(mimeType !== null ? [mimeType] : []),
+      ];
+      const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(', ')})` : '';
+      const full = `[prior viewed image dropped — ${filePath}${metaSuffix}; call view("${filePath}") to re-inspect]`;
       return estimateEquivBytes(full) <= MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES
         ? full
         : `${sliceToEquivBytes(full, MAX_IMAGE_EVICTION_STUB_EQUIV_BYTES - 4).trimEnd()}...]`;
@@ -1066,7 +1095,11 @@ export function buildTransformContext(
       for (let i = 0; i < messages.length; i += 1) {
         const filePath = viewedFullFilePathOf(messages[i]);
         if (filePath === null) continue;
-        if (currentView[i] === messages[i]) {
+        const hadImage = hasToolResultImage(messages[i]);
+        const isLive = hadImage
+          ? hasToolResultImage(currentView[i])
+          : currentView[i] === messages[i];
+        if (isLive) {
           liveFullViews.add(filePath);
         } else {
           compactedFullViews.add(filePath);
