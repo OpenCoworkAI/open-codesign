@@ -5,17 +5,23 @@ import type {
   CreateLibraryDesignSystemInput,
   LibraryDesignSystem,
   LibraryDesignSystemDetail,
+  LibraryDesignSystemSampleMode,
 } from '@open-codesign/shared';
 import { parseDesignMd, validateDesignMd } from '@open-codesign/shared/design-md';
 import {
   defaultDesignMd,
+  detectSampleMode,
   generateDesignSystemSample,
   syncDesignSystemSample,
 } from './design-system-sample';
 
+const VALIDATION_VERSION = 2;
+
 interface Validation {
+  validationVersion?: number;
   fingerprint: string;
   issues: string[];
+  warnings?: string[];
   thumbnail: string | null;
 }
 interface Metadata {
@@ -40,6 +46,18 @@ interface BuiltinBrandSpec {
   category?: string;
   directory: string;
   designMdFile: string;
+}
+
+function dedupeStrings(items: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -424,9 +442,9 @@ export class DesignSystemLibrary {
   async list(): Promise<LibraryDesignSystem[]> {
     const builtins = await this.resolveBuiltins();
     const builtinDetails = await Promise.all(
-      builtins.map((spec) => this.loadDetail(`builtin:${spec.slug}`, spec)),
+      builtins.map((spec) => this.readSystemState(`builtin:${spec.slug}`, spec)),
     );
-    const result: LibraryDesignSystem[] = builtinDetails.map((detail) => detail.system);
+    const result: LibraryDesignSystem[] = builtinDetails.map((state) => state.detail.system);
     await safePath(this.root);
     const entries = await readdir(this.root, { withFileTypes: true }).catch(
       (err: NodeJS.ErrnoException) => {
@@ -445,19 +463,32 @@ export class DesignSystemLibrary {
     return result;
   }
   async get(id: string): Promise<LibraryDesignSystemDetail> {
+    return (await this.inspectValidationBase(id)).detail;
+  }
+  async inspectValidationBase(id: string): Promise<{
+    detail: LibraryDesignSystemDetail;
+    fileIssues: string[];
+    schemaIssues: string[];
+    freshIssues: string[];
+  }> {
     if (id.startsWith('builtin:')) {
       const slug = id.slice('builtin:'.length);
       const builtins = await this.resolveBuiltins();
       const spec = builtins.find((entry) => entry.slug === slug);
       if (!spec) throw new Error('Unknown built-in system');
-      return this.loadDetail(id, spec);
+      return this.readSystemState(id, spec);
     }
-    return this.loadDetail(id, null);
+    return this.readSystemState(id, null);
   }
-  private async loadDetail(
+  private async readSystemState(
     id: string,
     builtinSpec: BuiltinBrandSpec | null,
-  ): Promise<LibraryDesignSystemDetail> {
+  ): Promise<{
+    detail: LibraryDesignSystemDetail;
+    fileIssues: string[];
+    schemaIssues: string[];
+    freshIssues: string[];
+  }> {
     const slug = builtinSpec?.slug;
     const directory = builtinSpec ? builtinSpec.directory : this.directory(id);
     await safePath(directory);
@@ -505,6 +536,9 @@ export class DesignSystemLibrary {
     const previewSource = slug
       ? generateDesignSystemSample(designMd, slug)
       : await readSource('App.jsx', generateDesignSystemSample(designMd));
+    const sampleMode: LibraryDesignSystemSampleMode = slug
+      ? 'generated'
+      : detectSampleMode(previewSource);
     const hash = createHash('sha256').update(designMd).update('\0').update(previewSource);
     try {
       const resources = new Set([
@@ -522,31 +556,40 @@ export class DesignSystemLibrary {
       fileIssues.push(error instanceof Error ? error.message : String(error));
     }
     const fingerprint = hash.digest('hex');
-    let issues = [
-      ...fileIssues,
-      ...validateDesignMd(designMd)
-        .filter((f) => f.severity === 'error')
-        .map((f) => `${f.path}: ${f.message}`),
-    ];
-    const current = metadata.validation?.fingerprint === fingerprint;
-    if (current) issues = [...issues, ...(metadata.validation?.issues ?? [])];
+    const schemaIssues = validateDesignMd(designMd)
+      .filter((f) => f.severity === 'error')
+      .map((f) => `${f.path}: ${f.message}`);
+    const freshIssues = dedupeStrings([...fileIssues, ...schemaIssues]);
+    const current =
+      metadata.validation?.validationVersion === VALIDATION_VERSION &&
+      metadata.validation.fingerprint === fingerprint;
+    const cachedIssues = current ? (metadata.validation?.issues ?? []) : [];
+    const issues = dedupeStrings([...freshIssues, ...cachedIssues]);
+    const warnings = current ? dedupeStrings(metadata.validation?.warnings ?? []) : [];
     return {
-      designMd,
-      previewSource,
-      fingerprint,
-      system: {
-        schemaVersion: 1,
-        id,
-        name: metadata.name,
-        description: metadata.description,
-        ...(builtinSpec?.category ? { category: builtinSpec.category } : {}),
-        builtin: Boolean(slug),
-        status: (slug || current) && issues.length === 0 ? 'ready' : 'draft',
-        source: metadata.source,
-        sessionDesignId: metadata.sessionDesignId,
-        workspacePath: directory,
-        thumbnail: current ? (metadata.validation?.thumbnail ?? null) : null,
-        issues,
+      fileIssues: dedupeStrings(fileIssues),
+      schemaIssues: dedupeStrings(schemaIssues),
+      freshIssues,
+      detail: {
+        designMd,
+        previewSource,
+        fingerprint,
+        system: {
+          schemaVersion: 1,
+          id,
+          name: metadata.name,
+          description: metadata.description,
+          ...(builtinSpec?.category ? { category: builtinSpec.category } : {}),
+          builtin: Boolean(slug),
+          status: (slug || current) && issues.length === 0 ? 'ready' : 'draft',
+          source: metadata.source,
+          sessionDesignId: metadata.sessionDesignId,
+          workspacePath: directory,
+          thumbnail: current ? (metadata.validation?.thumbnail ?? null) : null,
+          issues,
+          warnings,
+          sampleMode,
+        },
       },
     };
   }
@@ -649,28 +692,56 @@ export class DesignSystemLibrary {
       throw err;
     }
   }
+  async resetSample(id: string, expectedFingerprint: string): Promise<LibraryDesignSystemDetail> {
+    if (id.startsWith('builtin:')) {
+      throw new Error('Built-in design systems cannot be reset');
+    }
+    const detail = await this.get(id);
+    if (detail.fingerprint !== expectedFingerprint) {
+      throw new Error('System changed before resetting sample; retry');
+    }
+    const directory = this.directory(id);
+    const appFile = path.join(directory, 'App.jsx');
+    await safePath(appFile);
+    const regenerated = generateDesignSystemSample(detail.designMd);
+    await writeFile(appFile, regenerated, 'utf8');
+    const metadata = JSON.parse(
+      (await boundedRead(path.join(directory, 'system.json'))).toString('utf8'),
+    ) as Metadata;
+    delete metadata.validation;
+    await this.save(directory, metadata);
+    return this.get(id);
+  }
   async recordValidation(
     id: string,
     fingerprint: string,
     issues: string[],
     thumbnail: string | null = null,
+    warnings: string[] = [],
   ): Promise<LibraryDesignSystem> {
     const detail = await this.get(id);
     if (detail.fingerprint !== fingerprint)
       throw new Error('System changed during validation; retry');
+    const validation: Validation = {
+      validationVersion: VALIDATION_VERSION,
+      fingerprint,
+      issues: dedupeStrings(issues),
+      warnings: dedupeStrings(warnings),
+      thumbnail,
+    };
     if (detail.system.builtin) {
       await safePath(this.root);
       await mkdir(this.root, { recursive: true });
       const cache = path.join(this.root, `.builtin-${id.slice('builtin:'.length)}.json`);
       await safePath(cache);
-      await writeFile(cache, JSON.stringify({ fingerprint, issues, thumbnail }), 'utf8');
-      return { ...detail.system, status: issues.length ? 'draft' : 'ready', issues, thumbnail };
+      await writeFile(cache, JSON.stringify(validation), 'utf8');
+      return (await this.get(id)).system;
     }
     const directory = this.directory(id);
     const metadata = JSON.parse(
       (await boundedRead(path.join(directory, 'system.json'))).toString('utf8'),
     ) as Metadata;
-    metadata.validation = { fingerprint, issues, thumbnail };
+    metadata.validation = validation;
     await this.save(directory, metadata);
     return (await this.get(id)).system;
   }

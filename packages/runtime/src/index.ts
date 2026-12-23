@@ -113,6 +113,8 @@ export interface BuildPreviewDocumentOptions {
   path?: string | undefined;
   /** Optional absolute file:// base URL so relative assets resolve in srcdoc/data URLs. */
   baseHref?: string | undefined;
+  /** Skip automatic Google Fonts `<link>` injection so previews stay strictly offline. */
+  disableRemoteFonts?: boolean | undefined;
 }
 
 export interface BuildStandaloneDocumentOptions extends BuildPreviewDocumentOptions {
@@ -497,6 +499,7 @@ function wrapJsxAsSrcdoc(
     kind?: 'jsx' | 'tsx';
     baseHref?: string | undefined;
     sourceEdit?: SourceEditOverlayContext;
+    disableRemoteFonts?: boolean | undefined;
   } = {},
 ): string {
   const kind = opts.kind ?? 'jsx';
@@ -507,12 +510,13 @@ function wrapJsxAsSrcdoc(
   const videoBridgeTag = videoRuntime
     ? `\n${VIDEO_RUNTIME_MARKER}\n<script>${VIDEO_BRIDGE_SETUP}</script>`
     : '';
+  const fontLinks = opts.disableRemoteFonts ? '' : runtimeFontLinks(jsx);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
+${baseTag(opts.baseHref)}${fontLinks}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
 </head>
 <body>
 <div id="root"></div>
@@ -539,6 +543,7 @@ function wrapJsxAsStandaloneDocument(
     kind?: 'jsx' | 'tsx';
     baseHref?: string | undefined;
     videoPlayer?: boolean | undefined;
+    disableRemoteFonts?: boolean | undefined;
   } = {},
 ): string {
   const kind = opts.kind ?? 'jsx';
@@ -555,12 +560,13 @@ function wrapJsxAsStandaloneDocument(
     videoRuntime && (opts.videoPlayer ?? true)
       ? `\n${VIDEO_STANDALONE_PLAYER_MARKER}\n<script>${VIDEO_STANDALONE_PLAYER_SCRIPT}</script>`
       : '';
+  const fontLinks = opts.disableRemoteFonts ? '' : runtimeFontLinks(jsx);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
+${baseTag(opts.baseHref)}${fontLinks}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
 </head>
 <body>
 <div id="root"></div>
@@ -845,7 +851,11 @@ export function buildPreviewDocument(
     );
   }
 
-  return wrapJsxAsSrcdoc(stripped, { kind, baseHref: opts.baseHref });
+  return wrapJsxAsSrcdoc(stripped, {
+    kind,
+    baseHref: opts.baseHref,
+    disableRemoteFonts: opts.disableRemoteFonts,
+  });
 }
 
 export const INTERACTIVE_PREVIEW_SANDBOX = 'allow-scripts allow-forms';
@@ -902,6 +912,7 @@ export function buildInteractivePreviewDocument(
         kind: ext,
         baseHref: opts.baseHref,
         sourceEdit: instrumented.context,
+        disableRemoteFonts: opts.disableRemoteFonts,
       });
     }
   } else {
@@ -955,6 +966,7 @@ export function buildStandaloneDocument(
     kind,
     baseHref: opts.baseHref,
     videoPlayer: opts.videoPlayer,
+    disableRemoteFonts: opts.disableRemoteFonts,
   });
 }
 
@@ -967,6 +979,14 @@ export function buildStandaloneDocument(
  * these through `wrapJsxAsSrcdoc` produces "Unexpected token" errors because
  * Babel tries to parse the HTML as JSX. Detect and pass them through verbatim.
  */
-export function buildSrcdoc(userSource: string): string {
-  return buildPreviewDocument(userSource);
+export function buildSrcdoc(
+  userSource: string,
+  opts?: { disableRemoteFonts?: boolean | undefined },
+): string {
+  return buildPreviewDocument(
+    userSource,
+    opts?.disableRemoteFonts !== undefined
+      ? { disableRemoteFonts: opts.disableRemoteFonts }
+      : undefined,
+  );
 }

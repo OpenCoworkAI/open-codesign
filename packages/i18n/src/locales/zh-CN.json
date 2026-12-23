@@ -1968,6 +1968,15 @@
     "use": "使用此系统",
     "fork": "基于此创建",
     "edit": "编辑设计系统",
+    "refineBoard": "用 AI 精修展板",
+    "refineBoardPrompt": "通读当前工作区最新的 DESIGN.md 与 App.jsx，先加载 skill(\"design-system-board\")，按“展示而非说教（Show, don't tell）”原则精修 App.jsx：将布局、排版、层次与组件原则内化为专属展板骨架和真实交互界面切片，不要罗列 Do/Don't 说教文本或套用通用 2×2 模板。覆盖全部已声明 Token 的细粒度 data-design-system 锚点，保留外层 data-design-system-canvas，保持 100% 离线零外链，用 preview() 视觉检查后通过 done() 完成。",
+    "resetSample": "按 DESIGN.md 重置样本",
+    "resetSampleTitle": "重置样本展板",
+    "resetSampleConfirm": "按当前 DESIGN.md 重新生成 App.jsx？手写或 AI 定制的 App.jsx 内容将被替换，已缓存的检查结果也会清空。",
+    "sampleModeCustom": "自定义展板",
+    "sampleModeCustomHint": "当前展板包含自定义 JSX 布局，不会在同步 Token 时被自动覆盖。",
+    "checkWarnings": "提示信息 · {{count}} 项",
+    "warningsHint": "以下为预览检查的非阻断提示，不会妨碍设计系统标记为可用。",
     "validate": "检查并保存",
     "checking": "检查中…",
     "export": "导出 DESIGN.md",
@@ -1989,6 +1998,6 @@
     "createFailed": "创建设计失败，请重试。",
     "saveFromDesign": "保存为设计系统",
     "back": "返回设计系统",
-    "createPrompt": "根据以下需求，在当前工作区建立可复用的设计系统。同时更新 DESIGN.md 与 App.jsx，实现组件和布局规范，保留 data-design-system 对应关系，使用 preview() 检查交互后通过 done() 完成。用户还可以在对话中追加参考材料。"
+    "createPrompt": "根据以下需求，在当前工作区建立可复用的设计系统。先加载 skill(\"design-system-board\")，在 DESIGN.md 中编写规范与 Token，并按“展示而非说教（Show, don't tell）”原则制作 App.jsx 展板——将排版、留白、层次与组件原则直接内化为版式骨架与真实可交互界面切片（严禁罗列 Do/Don't 说教文本或套用通用 2×2 模板）。为全部 Token 挂载细粒度 data-design-system 锚点，保留 data-design-system-canvas，保持 100% 离线零外链，用 preview() 检查后通过 done() 完成。用户还可以在对话中追加参考材料。"
   }
 }
