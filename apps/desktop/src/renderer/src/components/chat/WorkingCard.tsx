@@ -10,6 +10,8 @@ import {
   AlertCircle,
   Brain,
   Check,
+  ChevronDown,
+  ChevronRight,
   Eye,
   FileCheck2,
   FileEdit,
@@ -25,11 +27,15 @@ import {
   Type,
   Wrench,
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { ErrorDetails } from './ErrorDetails';
 
 export interface WorkingCardProps {
   calls: ChatToolCallPayload[];
+  /** True while the owning generation turn is still in progress (including thinking gaps between tool calls). */
+  active?: boolean;
+  /** Keep unfinished todos expanded by default. Callers pass false for earlier buckets superseded by a newer `set_todos` in the same turn. */
+  pinUnfinishedTodos?: boolean;
 }
 
 type ActivityStatus = 'running' | 'done' | 'error';
@@ -62,15 +68,21 @@ export interface TodoItem {
   status: 'pending' | 'in_progress' | 'completed';
 }
 
-export function WorkingCard({ calls }: WorkingCardProps) {
+export function WorkingCard({
+  calls,
+  active = false,
+  pinUnfinishedTodos = true,
+}: WorkingCardProps) {
   const rows = useMemo(() => buildActivityRows(calls), [calls]);
   if (rows.length === 0) return null;
-  return <ActivityLedger rows={rows} />;
+  return <ActivityLedger rows={rows} active={active} pinUnfinishedTodos={pinUnfinishedTodos} />;
 }
 
 export function PreparingActivity() {
   return (
     <ActivityLedger
+      collapsible={false}
+      active
       rows={[
         {
           key: 'preparing-run',
@@ -88,19 +100,65 @@ export function PreparingActivity() {
 }
 
 export function InlineTodoList({ call }: { call: ChatToolCallPayload }) {
-  return <ActivityLedger rows={buildActivityRows([call])} />;
+  return <ActivityLedger collapsible={false} rows={buildActivityRows([call])} />;
 }
 
-function ActivityLedger({ rows }: { rows: ActivityRow[] }) {
+const COLLAPSE_ROW_THRESHOLD = 2;
+
+function hasUnfinishedLatestTodos(rows: readonly ActivityRow[]): boolean {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i];
+    if (row?.kind === 'todos' && row.status !== 'error' && !row.errorText) {
+      return Boolean(row.todos?.some((todo) => todo.status !== 'completed'));
+    }
+  }
+  return false;
+}
+
+function ActivityLedger({
+  rows,
+  collapsible = true,
+  active = false,
+  pinUnfinishedTodos = true,
+}: {
+  rows: ActivityRow[];
+  collapsible?: boolean;
+  active?: boolean;
+  pinUnfinishedTodos?: boolean;
+}) {
   const t = useT();
-  const hasError = rows.some((row) => row.status === 'error');
+  const bodyId = useId();
   const hasRunning = rows.some((row) => row.status === 'running');
-  const titleKey = hasError
+  const isLive = active || hasRunning;
+  const issueKeys = rows
+    .filter((row) => row.status === 'error' || Boolean(row.errorText))
+    .map((row) => `${row.key}:${row.status}:${row.errorText ?? ''}`);
+  const hasIssue = issueKeys.length > 0;
+  const hasUnfinishedTodos = pinUnfinishedTodos && hasUnfinishedLatestTodos(rows);
+  const defaultExpanded =
+    !collapsible ||
+    isLive ||
+    hasIssue ||
+    hasUnfinishedTodos ||
+    rows.length <= COLLAPSE_ROW_THRESHOLD;
+  const [userOverride, setUserOverride] = useState<{
+    expanded: boolean;
+    seenIssueKeys: readonly string[];
+  } | null>(null);
+  const hasNewIssue =
+    userOverride !== null &&
+    !userOverride.expanded &&
+    issueKeys.some((key) => !userOverride.seenIssueKeys.includes(key));
+  const effectiveUserExpanded =
+    userOverride !== null && !hasNewIssue ? userOverride.expanded : null;
+  const expanded = !collapsible ? true : (effectiveUserExpanded ?? defaultExpanded);
+
+  const titleKey = hasIssue
     ? 'sidebar.chat.activity.needsAttention'
-    : hasRunning
+    : isLive
       ? 'sidebar.chat.activity.working'
       : 'sidebar.chat.activity.activity';
-  const titleFallback = hasError ? 'Needs attention' : hasRunning ? 'Working' : 'Activity';
+  const titleFallback = hasIssue ? 'Needs attention' : isLive ? 'Working' : 'Activity';
   const stepLabel =
     rows.length === 1
       ? t('sidebar.chat.activity.oneStep', { defaultValue: '1 step' })
@@ -109,48 +167,79 @@ function ActivityLedger({ rows }: { rows: ActivityRow[] }) {
           defaultValue: `${rows.length} steps`,
         });
 
+  const dotClassName = hasIssue
+    ? 'h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--color-error)]'
+    : isLive
+      ? 'h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--color-accent)]'
+      : 'h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--color-text-muted)]';
+
   return (
     <div
       className="relative w-full py-[var(--space-1)] pl-[var(--space-5)] pr-[var(--space-1)] text-[12.5px]"
-      aria-live={hasRunning ? 'polite' : undefined}
+      aria-live={isLive && expanded ? 'polite' : undefined}
     >
-      <span
-        className={
-          hasError
-            ? 'absolute left-[7px] top-[17px] bottom-[9px] w-px bg-[var(--color-error)]/45'
-            : hasRunning
-              ? 'absolute left-[7px] top-[17px] bottom-[9px] w-px bg-[var(--color-accent)]/45'
-              : 'absolute left-[7px] top-[17px] bottom-[9px] w-px bg-[var(--color-border-muted)]'
-        }
-        aria-hidden
-      />
-      <div className="mb-[var(--space-1)] flex min-w-0 items-center gap-[var(--space-2)]">
+      {expanded ? (
         <span
           className={
-            hasError
-              ? 'h-[7px] w-[7px] rounded-full bg-[var(--color-error)]'
-              : hasRunning
-                ? 'h-[7px] w-[7px] rounded-full bg-[var(--color-accent)]'
-                : 'h-[7px] w-[7px] rounded-full bg-[var(--color-text-muted)]'
+            hasIssue
+              ? 'absolute left-[7px] top-[18px] bottom-[9px] w-px bg-[var(--color-error)]/45'
+              : isLive
+                ? 'absolute left-[7px] top-[18px] bottom-[9px] w-px bg-[var(--color-accent)]/45'
+                : 'absolute left-[7px] top-[18px] bottom-[9px] w-px bg-[var(--color-border-muted)]'
           }
           aria-hidden
         />
-        <span className="text-[11px] font-medium text-[var(--color-text-muted)]">
-          {t(titleKey, { defaultValue: titleFallback })}
-        </span>
-        <span className="ml-auto text-[11px] tabular-nums text-[var(--color-text-muted)]">
-          {stepLabel}
-        </span>
-      </div>
-      <div className="rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--color-surface)_42%,transparent)] py-[var(--space-0_5)]">
-        {rows.map((row) =>
-          row.kind === 'todos' ? (
-            <ActivityTodoBlock key={row.key} row={row} />
-          ) : (
-            <ActivityRowView key={row.key} row={row} />
-          ),
-        )}
-      </div>
+      ) : null}
+      {collapsible ? (
+        <button
+          type="button"
+          data-testid="activity-ledger-toggle"
+          aria-expanded={expanded}
+          aria-controls={expanded ? bodyId : undefined}
+          onClick={() => setUserOverride({ expanded: !expanded, seenIssueKeys: issueKeys })}
+          className={`${expanded ? 'mb-[var(--space-1)] ' : ''}flex w-[calc(100%+var(--space-2))] -mx-[var(--space-1)] min-w-0 items-center gap-[var(--space-2)] rounded-[var(--radius-sm)] px-[var(--space-1)] py-[var(--space-0_5)] text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-text-primary)_6%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] cursor-pointer`}
+        >
+          <span className={dotClassName} aria-hidden />
+          <span className="text-[11px] font-medium text-[var(--color-text-muted)]">
+            {t(titleKey, { defaultValue: titleFallback })}
+          </span>
+          <span className="sr-only">, </span>
+          <span className="ml-auto inline-flex items-center gap-[var(--space-1)] text-[11px] tabular-nums text-[var(--color-text-muted)]">
+            {stepLabel}
+            {expanded ? (
+              <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0" aria-hidden />
+            )}
+          </span>
+        </button>
+      ) : (
+        <div className="mb-[var(--space-1)] flex min-w-0 items-center gap-[var(--space-2)]">
+          <span className={dotClassName} aria-hidden />
+          <span className="text-[11px] font-medium text-[var(--color-text-muted)]">
+            {t(titleKey, { defaultValue: titleFallback })}
+          </span>
+          <span className="sr-only">, </span>
+          <span className="ml-auto text-[11px] tabular-nums text-[var(--color-text-muted)]">
+            {stepLabel}
+          </span>
+        </div>
+      )}
+      {expanded ? (
+        <div
+          id={bodyId}
+          data-testid="activity-ledger-body"
+          className="rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--color-surface)_42%,transparent)] py-[var(--space-0_5)]"
+        >
+          {rows.map((row) =>
+            row.kind === 'todos' ? (
+              <ActivityTodoBlock key={row.key} row={row} />
+            ) : (
+              <ActivityRowView key={row.key} row={row} />
+            ),
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -220,28 +309,43 @@ function textFromToolResult(result: unknown): string | null {
   return texts.length > 0 ? texts.join('\n') : null;
 }
 
+function nonEmptyText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function blockedReasonOf(call: ChatToolCallPayload): string | null {
   const result = call.result;
   if (!isRecord(result)) return null;
   const details = result['details'];
   if (!isRecord(details)) return null;
   if (details['status'] === 'blocked') {
-    return typeof details['reason'] === 'string' ? details['reason'] : 'blocked';
+    return nonEmptyText(details['reason']) ?? 'blocked';
   }
   const nestedResult = details['result'];
   if (!isRecord(nestedResult)) return null;
   if (nestedResult['blocked'] === true) {
-    return typeof nestedResult['reason'] === 'string' ? nestedResult['reason'] : 'blocked';
+    return nonEmptyText(nestedResult['reason']) ?? 'blocked';
   }
   if (nestedResult['requiresView'] === true) return 'view_required';
   return null;
 }
 
+export function isBlockedToolCall(call: ChatToolCallPayload): boolean {
+  return blockedReasonOf(call) !== null;
+}
+
 function toolErrorText(call: ChatToolCallPayload): string | undefined {
-  const blocked = blockedReasonOf(call) !== null || call.status === 'error';
-  return blocked
-    ? (call.error?.message ?? textFromToolResult(call.result) ?? undefined)
-    : undefined;
+  const blockedReason = blockedReasonOf(call);
+  const blocked = blockedReason !== null || call.status === 'error';
+  if (!blocked) return undefined;
+  return (
+    nonEmptyText(call.error?.message) ??
+    nonEmptyText(textFromToolResult(call.result)) ??
+    blockedReason ??
+    undefined
+  );
 }
 
 function nameOf(call: ChatToolCallPayload): string | null {
@@ -318,7 +422,15 @@ function fileActionFor(
 }
 
 function mergeFileRows(prev: ActivityRow, call: ChatToolCallPayload, detail: string): boolean {
-  if (prev.detail !== detail || prev.status === 'error' || call.status === 'error') return false;
+  if (
+    prev.detail !== detail ||
+    prev.status === 'error' ||
+    prev.errorText !== undefined ||
+    call.status === 'error' ||
+    blockedReasonOf(call) !== null
+  ) {
+    return false;
+  }
   const command = commandOf(call);
   const prevCreated =
     prev.labelKey === 'sidebar.chat.activity.createdFile' ||
@@ -344,10 +456,12 @@ function pushSkillAggregate(rows: ActivityRow[], calls: ChatToolCallPayload[], s
   const detail = names.length > 0 ? compactList(names) : null;
   const allNames = names.length > 0 ? names.join(', ') : 'skill';
   const status = aggregateStatus(calls);
-  const errorText =
-    status === 'error'
-      ? calls.map((call) => toolErrorText(call)).find((text) => text !== undefined)
-      : undefined;
+  const distinctErrors = [
+    ...new Set(
+      calls.map((call) => toolErrorText(call)).filter((text): text is string => text !== undefined),
+    ),
+  ];
+  const errorText = distinctErrors.length > 0 ? distinctErrors.join('\n') : undefined;
   const durationMs = durationOf(calls);
   rows.push({
     key: `skill-${startIndex}`,
@@ -370,6 +484,7 @@ function pushTodoRow(rows: ActivityRow[], call: ChatToolCallPayload, index: numb
   const todos = extractTodos(call);
   const done = todos.filter((todo) => todo.status === 'completed').length;
   const total = todos.length;
+  const errorText = toolErrorText(call);
   rows.push({
     key: `todos-${index}`,
     Icon: ListChecks,
@@ -380,6 +495,7 @@ function pushTodoRow(rows: ActivityRow[], call: ChatToolCallPayload, index: numb
     kind: 'todos',
     title: total > 0 ? `Plan progress: ${done}/${total}` : 'Plan progress',
     todos,
+    ...(errorText !== undefined ? { errorText } : {}),
     ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
   });
 }
@@ -456,11 +572,22 @@ export function buildActivityRows(calls: ChatToolCallPayload[]): ActivityRow[] {
 
     if (call.toolName === 'set_todos') {
       pushTodoRow(rows, call, i);
+      if (call.status === 'error' || blockedReasonOf(call) !== null) {
+        lastFileRowIdx = -1;
+      }
       continue;
     }
 
-    if (call.toolName === 'set_title' && call.status !== 'error') continue;
-    if (call.toolName === 'done' && call.status !== 'error') continue;
+    if (
+      call.toolName === 'set_title' &&
+      call.status !== 'error' &&
+      blockedReasonOf(call) === null
+    ) {
+      continue;
+    }
+    if (call.toolName === 'done' && call.status !== 'error' && blockedReasonOf(call) === null) {
+      continue;
+    }
 
     if (call.toolName === 'set_title') {
       const errorText = toolErrorText(call);
@@ -475,6 +602,7 @@ export function buildActivityRows(calls: ChatToolCallPayload[]): ActivityRow[] {
         title: 'set_title failed',
         ...(errorText !== undefined ? { errorText } : {}),
       });
+      lastFileRowIdx = -1;
       continue;
     }
 
@@ -491,6 +619,7 @@ export function buildActivityRows(calls: ChatToolCallPayload[]): ActivityRow[] {
         title: 'done failed',
         ...(errorText !== undefined ? { errorText } : {}),
       });
+      lastFileRowIdx = -1;
       continue;
     }
 
@@ -542,7 +671,7 @@ export function buildActivityRows(calls: ChatToolCallPayload[]): ActivityRow[] {
         ...(errorText !== undefined ? { errorText } : {}),
         ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
       });
-      lastFileRowIdx = rows.length - 1;
+      lastFileRowIdx = errorText === undefined && call.status !== 'error' ? rows.length - 1 : -1;
       continue;
     }
 
@@ -672,6 +801,11 @@ function ActivityTodoBlock({ row }: { row: ActivityRow }) {
           ))}
         </div>
       </div>
+      {row.errorText ? (
+        <div className="mt-[var(--space-1)] pl-[calc(20px+var(--space-2))] text-[11px] leading-[1.35] text-[var(--color-error)] break-words">
+          <ErrorDetails message={row.errorText} />
+        </div>
+      ) : null}
     </div>
   );
 }

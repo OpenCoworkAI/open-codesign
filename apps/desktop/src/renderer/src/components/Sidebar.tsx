@@ -201,6 +201,7 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
       {/* Chat scroll area */}
       <div className="codesign-scroll-area min-h-0 flex-1 overflow-y-auto px-[var(--space-4)] py-[var(--space-4)]">
         <ChatMessageList
+          key={currentDesignId ?? 'none'}
           messages={chatMessages}
           loading={!chatLoaded}
           isGenerating={isGenerating}
