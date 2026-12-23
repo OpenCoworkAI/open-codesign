@@ -1,0 +1,36 @@
+name: PR Automation Trigger
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize, labeled]
+
+permissions: {}
+
+jobs:
+  record-context:
+    # Minimal unprivileged stage-1 workflow that records the PR number and head SHA
+    # as a short-lived artifact so privileged workflow_run consumers (PR labeler and
+    # Codex PR Review) can operate without pull_request_target, including for fork PRs.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write PR trigger metadata
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: |
+          mkdir -p pr-context
+          jq -n \
+            --arg number "$PR_NUMBER" \
+            --arg head_sha "$PR_HEAD_SHA" \
+            --arg action "$EVENT_ACTION" \
+            '{number: ($number | tonumber), head_sha: $head_sha, action: $action}' \
+            > pr-context/pr.json
+
+      - name: Upload PR trigger context
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pr-automation-context
+          path: pr-context/pr.json
+          retention-days: 1
