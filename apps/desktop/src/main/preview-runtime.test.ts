@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { PreviewStep } from '@open-codesign/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { defaultDesignMd, generateDesignSystemSample } from './design-system-sample';
 import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 import { readJpegDimensions } from './image-resize';
 import {
+  isExternalRequestUrl,
   isPreviewFileUrlAllowed,
   isRuntimeConsoleNoise,
   isRuntimeOptionalFontUrl,
@@ -804,5 +806,203 @@ describeIfChrome('runPreview with real Chrome', () => {
     });
     expect(result.ok, JSON.stringify(result, null, 2)).toBe(true);
     expect(result.domOutline).toContain('main#tsx-root');
+  }, 30_000);
+
+  it('boardProbe verifies a generated design-system board with zero external requests and safe single-control click', async () => {
+    const md = defaultDesignMd('Offline Studio').replace(
+      'fontFamily: system-ui',
+      'fontFamily: JetBrains Mono, Fraunces, system-ui, sans-serif',
+    );
+    writeFileSync(join(tempDir, 'BoardSample.jsx'), generateDesignSystemSample(md), 'utf8');
+    const result = await runPreview({
+      path: 'BoardSample.jsx',
+      vision: false,
+      workspaceRoot: tempDir,
+      boardProbe: true,
+    });
+    expect(result.ok, JSON.stringify(result, null, 2)).toBe(true);
+    expect(result.externalRequestsAttempted).toBe(0);
+    expect(result.boardCheck).toMatchObject({
+      visibleRootContent: true,
+      hasCanvas: true,
+      interactiveAttempted: true,
+      interactiveOk: true,
+    });
+    expect(result.boardCheck?.rootVisibleElements).toBeGreaterThan(10);
+    expect(result.boardCheck?.rootHeight).toBeGreaterThan(200);
+    expect(result.boardCheck?.anchorCount).toBeGreaterThan(5);
+    expect(result.boardCheck?.anchorKeys).toContain('colors.accent');
+  }, 30_000);
+
+  it('boardProbe fails blank () => null React apps despite #root having 100% height', async () => {
+    writeFileSync(join(tempDir, 'BlankBoard.jsx'), 'function App() { return null; }', 'utf8');
+    const result = await runPreview({
+      path: 'BlankBoard.jsx',
+      vision: false,
+      workspaceRoot: tempDir,
+      boardProbe: true,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toMatch(/no visible content/i);
+    expect(result.boardCheck).toMatchObject({
+      visibleRootContent: false,
+      rootVisibleElements: 0,
+      rootHeight: 0,
+      hasCanvas: false,
+      anchorCount: 0,
+    });
+  }, 30_000);
+
+  it('boardProbe allows console.log/warn without failing and safely clicks one among multiple buttons', async () => {
+    writeFileSync(
+      join(tempDir, 'MultiButtonBoard.jsx'),
+      `function App() {
+        const [count, setCount] = React.useState(0);
+        React.useEffect(() => { console.log('board boot'); console.warn('soft warning'); }, []);
+        return <div data-design-system-canvas style={{ padding: 16 }}>
+          <button type="button" onClick={() => setCount(c => c + 1)}>First ({count})</button>
+          <button type="button" onClick={() => setCount(c => c + 10)}>Second</button>
+          <span data-design-system="colors.accent">Accent</span>
+        </div>;
+      }`,
+      'utf8',
+    );
+    const result = await runPreview({
+      path: 'MultiButtonBoard.jsx',
+      vision: false,
+      workspaceRoot: tempDir,
+      boardProbe: true,
+    });
+    expect(result.ok, JSON.stringify(result, null, 2)).toBe(true);
+    expect(result.consoleErrors.some((e) => e.level === 'log')).toBe(true);
+    expect(result.consoleErrors.some((e) => e.level === 'warn')).toBe(true);
+    expect(result.boardCheck).toMatchObject({
+      visibleRootContent: true,
+      hasCanvas: true,
+      interactiveAttempted: true,
+      interactiveOk: true,
+    });
+    expect(result.visibleText).toContain('First (1)');
+  }, 30_000);
+
+  it('boardProbe enforces navigation and window.open guards even when steps is empty', async () => {
+    writeFileSync(
+      join(tempDir, 'BoardPopup.jsx'),
+      `function App() {
+        return <div data-design-system-canvas>
+          <button type="button" data-design-system-role="primary-button" onClick={() => window.open('https://example.com')}>Open</button>
+        </div>;
+      }`,
+      'utf8',
+    );
+    const popupResult = await runPreview({
+      path: 'BoardPopup.jsx',
+      vision: false,
+      workspaceRoot: tempDir,
+      boardProbe: true,
+    });
+    expect(popupResult.ok).toBe(false);
+    expect(popupResult.boardCheck?.interactiveAttempted).toBe(true);
+    expect(popupResult.boardCheck?.interactiveOk).toBe(false);
+
+    writeFileSync(
+      join(tempDir, 'BoardNav.jsx'),
+      `function App() {
+        return <div data-design-system-canvas>
+          <button type="button" data-design-system-role="primary-button" onClick={() => { location.href = 'https://example.com/leave'; }}>Leave</button>
+        </div>;
+      }`,
+      'utf8',
+    );
+    const navResult = await runPreview({
+      path: 'BoardNav.jsx',
+      vision: false,
+      workspaceRoot: tempDir,
+      boardProbe: true,
+    });
+    expect(navResult.ok).toBe(false);
+    expect(navResult.reason).toMatch(/Navigation outside/i);
+    expect(navResult.externalRequestsAttempted).toBeGreaterThanOrEqual(1);
+  }, 30_000);
+
+  it('tracks and blocks attempted external network requests when disableRemoteFonts is true', async () => {
+    expect(isExternalRequestUrl('https://fonts.googleapis.com/css2')).toBe(true);
+    expect(isExternalRequestUrl('file:///tmp/preview.html')).toBe(false);
+    expect(isExternalRequestUrl('data:image/png;base64,AA==')).toBe(false);
+
+    writeFileSync(
+      join(tempDir, 'ExternalImgBoard.jsx'),
+      `function App() {
+        return <div data-design-system-canvas><img src="https://example.com/pixel.png" alt="ext" /><p>Text</p></div>;
+      }`,
+      'utf8',
+    );
+    const result = await runPreview({
+      path: 'ExternalImgBoard.jsx',
+      vision: false,
+      workspaceRoot: tempDir,
+      disableRemoteFonts: true,
+    });
+    expect(result.externalRequestsAttempted).toBeGreaterThanOrEqual(1);
+    expect(result.assetErrors.some((e) => e.url.includes('example.com/pixel.png'))).toBe(true);
+  }, 30_000);
+
+  it('captures vision screenshot before boardProbe clicks an interactive control', async () => {
+    writeFileSync(
+      join(tempDir, 'BoardInitialShot.jsx'),
+      `function App() {
+        const [clicked, setClicked] = React.useState(false);
+        return <div
+          data-design-system-canvas
+          style={{ width: '100vw', height: '100vh', background: clicked ? '#d92d20' : '#0f172a', color: '#ffffff', padding: 24 }}
+        >
+          <button
+            type="button"
+            data-design-system-role="primary-button"
+            onClick={() => setClicked(true)}
+          >
+            {clicked ? 'Saved / 已保存' : 'Apply tokens / 应用规范'}
+          </button>
+        </div>;
+      }`,
+      'utf8',
+    );
+    const viewport = { width: 480, height: 300 };
+    const initialBaseline = await runPreview({
+      path: 'BoardInitialShot.jsx',
+      vision: true,
+      workspaceRoot: tempDir,
+      viewport,
+      disableRemoteFonts: true,
+    });
+    const postClickBaseline = await runPreview({
+      path: 'BoardInitialShot.jsx',
+      vision: true,
+      workspaceRoot: tempDir,
+      viewport,
+      disableRemoteFonts: true,
+      steps: [{ action: 'click', selector: '[data-design-system-role="primary-button"]' }],
+    });
+    const probed = await runPreview({
+      path: 'BoardInitialShot.jsx',
+      vision: true,
+      workspaceRoot: tempDir,
+      viewport,
+      boardProbe: true,
+    });
+
+    expect(initialBaseline.ok, JSON.stringify(initialBaseline, null, 2)).toBe(true);
+    expect(postClickBaseline.ok, JSON.stringify(postClickBaseline, null, 2)).toBe(true);
+    expect(probed.ok, JSON.stringify(probed, null, 2)).toBe(true);
+    expect(probed.boardCheck).toMatchObject({
+      visibleRootContent: true,
+      hasCanvas: true,
+      interactiveAttempted: true,
+      interactiveOk: true,
+    });
+    expect(initialBaseline.screenshot).toBeDefined();
+    expect(postClickBaseline.screenshot).toBeDefined();
+    expect(initialBaseline.screenshot).not.toBe(postClickBaseline.screenshot);
+    expect(probed.screenshot).toBe(initialBaseline.screenshot);
   }, 30_000);
 });

@@ -14,6 +14,7 @@ import {
   readImageDimensions,
   sniffVisualImageMimeType,
 } from '../image-resize';
+import type { ReferenceOverlay } from '../reference-overlay';
 import {
   type Database,
   getDesign,
@@ -95,6 +96,8 @@ interface CreateRuntimeTextEditorFsOptions {
   initialFiles?: ReadonlyArray<{ file: string; contents: string }>;
   /** Safe workspace-relative image paths discovered on disk (e.g. `references/*.png`, `assets/*.png`). */
   workspaceImagePaths?: ReadonlyArray<string> | undefined;
+  /** Isolated per-run read-only overlay for paged extracted references (never enters `fsMap`). */
+  referenceOverlay?: ReferenceOverlay | undefined;
   attachments?: ReadonlyArray<AttachmentContext> | undefined;
   sendEvent: (event: AgentStreamEvent) => void;
   logger: Pick<CoreLogger, 'error'>;
@@ -161,6 +164,7 @@ export function createRuntimeTextEditorFs({
   previousSource,
   initialFiles = [],
   workspaceImagePaths = [],
+  referenceOverlay,
   attachments = [],
   sendEvent,
   logger,
@@ -554,6 +558,14 @@ export function createRuntimeTextEditorFs({
       }
       return [...refs].sort();
     },
+    ...(referenceOverlay
+      ? {
+          readVirtualPage: (path: string, viewRange?: [number, number]) =>
+            referenceOverlay.readVirtualPage(path, viewRange),
+          isReadOnlyPath: (path: string) => referenceOverlay.isReadOnlyPath(path),
+          listVirtualDir: (dir: string) => referenceOverlay.listEditorDir(dir),
+        }
+      : {}),
     async create(filePath: string, content: string) {
       const path = canonicalFilePath(filePath);
       return withFileMutation(path, () => saveFile(path, content));

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DesignSystemLibrary } from './design-system-library';
 import {
   getDesignSystemLibrary,
+  registerDesignSystemLibraryBusyCheck,
   registerDesignSystemLibraryIpc,
 } from './design-system-library-ipc';
 import { defaultDesignMd } from './design-system-sample';
@@ -50,6 +51,21 @@ describe('design system IPC', () => {
       screenshot: 'data:image/png;base64,eA==',
       consoleErrors: [],
       assetErrors: [],
+      externalRequestsAttempted: 0,
+      boardCheck: {
+        visibleRootContent: true,
+        rootVisibleElements: 12,
+        rootHeight: 720,
+        rootTextLength: 240,
+        rootVisualElements: 4,
+        hasCanvas: true,
+        canvasWidth: 1200,
+        canvasHeight: 700,
+        anchorCount: 8,
+        anchorKeys: ['colors.background', 'colors.accent'],
+        interactiveAttempted: true,
+        interactiveOk: true,
+      },
       metrics: { nodes: 10, width: 1280, height: 800, loadMs: 1 },
     });
     handlers.clear();
@@ -82,8 +98,9 @@ describe('design system IPC', () => {
     handlers.clear();
     expect(() => registerDesignSystemLibraryIpc(db)).not.toThrow();
     expect(resolveBundledTemplatesDir).not.toHaveBeenCalled();
-    expect(handlers.size).toBe(10);
+    expect(handlers.size).toBe(11);
     expect(handlers.has('design-systems:v1:list')).toBe(true);
+    expect(handlers.has('design-systems:v1:reset-sample')).toBe(true);
   });
   it('limits missing-template failures to library requests and can recover on the next request', async () => {
     handlers.clear();
@@ -96,7 +113,7 @@ describe('design system IPC', () => {
     expect(continuedStartup).toBe(true);
     expect(resolveBundledTemplatesDir).not.toHaveBeenCalled();
     await expect(call('list')).rejects.toMatchObject({ code: 'IPC_NOT_FOUND' });
-    expect(handlers.size).toBe(10);
+    expect(handlers.size).toBe(11);
     vi.mocked(resolveBundledTemplatesDir).mockReturnValue(path.resolve('resources/templates'));
     const manifest = JSON.parse(
       await readFile(path.resolve('resources/templates/brand-refs/manifest.json'), 'utf8'),
@@ -143,5 +160,114 @@ describe('design system IPC', () => {
   it('rejects invalid payloads before filesystem actions', async () => {
     await expect(call('get', { id: '../escape' })).rejects.toThrow();
     await expect(call('create', { name: 42 })).rejects.toThrow();
+  });
+
+  it('validates with boardProbe and disableRemoteFonts, separating fatal issues from non-blocking warnings', async () => {
+    const detail = await library.create({ name: 'Probed' });
+    preview.mockResolvedValueOnce({
+      ok: true,
+      screenshot: 'data:image/png;base64,eA==',
+      consoleErrors: [
+        { level: 'log', message: 'debug trace' },
+        { level: 'warn', message: 'minor warning' },
+      ],
+      assetErrors: [],
+      externalRequestsAttempted: 0,
+      warnings: ['layout probe note'],
+      layoutIssues: [
+        {
+          check: 'low-contrast',
+          viewportWidth: 1280,
+          selector: '.badge',
+          message: 'contrast below 4.5',
+        },
+      ],
+      boardCheck: {
+        visibleRootContent: true,
+        rootVisibleElements: 6,
+        rootHeight: 600,
+        rootTextLength: 80,
+        rootVisualElements: 2,
+        hasCanvas: false,
+        canvasWidth: 0,
+        canvasHeight: 0,
+        anchorCount: 0,
+        anchorKeys: [],
+        interactiveAttempted: false,
+        interactiveOk: true,
+      },
+      metrics: { nodes: 8, width: 1280, height: 960, loadMs: 1 },
+    });
+
+    const validated = (await call('validate', {
+      id: detail.system.id,
+    })) as LibraryDesignSystemDetail;
+    expect(preview).toHaveBeenCalledWith(
+      expect.objectContaining({ boardProbe: true, disableRemoteFonts: true }),
+    );
+    expect(validated.system.status).toBe('ready');
+    expect(validated.system.issues).toEqual([]);
+    expect(validated.system.warnings?.join('\n')).toContain('minor warning');
+    expect(validated.system.warnings?.join('\n')).toContain('data-design-system-canvas');
+    expect(validated.system.warnings?.join('\n')).toContain('data-design-system');
+    expect(validated.system.warnings?.join('\n')).toContain('low-contrast');
+
+    preview.mockResolvedValueOnce({
+      ok: false,
+      reason: 'Design system board rendered no visible content inside #root',
+      consoleErrors: [],
+      assetErrors: [],
+      externalRequestsAttempted: 2,
+      boardCheck: {
+        visibleRootContent: false,
+        rootVisibleElements: 0,
+        rootHeight: 0,
+        rootTextLength: 0,
+        rootVisualElements: 0,
+        hasCanvas: false,
+        canvasWidth: 0,
+        canvasHeight: 0,
+        anchorCount: 0,
+        anchorKeys: [],
+        interactiveAttempted: false,
+        interactiveOk: true,
+      },
+      metrics: { nodes: 4, width: 1280, height: 960, loadMs: 1 },
+    });
+    const failed = (await call('validate', { id: detail.system.id })) as LibraryDesignSystemDetail;
+    expect(failed.system.status).toBe('draft');
+    expect(failed.system.issues.join('\n')).toContain('#root');
+    expect(failed.system.issues.join('\n')).toContain('external network request');
+  });
+
+  it('resets custom samples via IPC, respects busy check, and updates editor snapshots', async () => {
+    const detail = await library.create({ name: 'Editable' });
+    const editor = (await call('edit', { id: detail.system.id })) as Design;
+    await writeFile(
+      path.join(detail.system.workspacePath, 'App.jsx'),
+      'function App() { return <div data-design-system-canvas>Custom</div>; }',
+    );
+    const customized = await library.get(detail.system.id);
+    expect(customized.system.sampleMode).toBe('custom');
+
+    const unregBusy = registerDesignSystemLibraryBusyCheck((designId) => designId === editor.id);
+    try {
+      await expect(
+        call('reset-sample', {
+          id: detail.system.id,
+          expectedFingerprint: customized.fingerprint,
+        }),
+      ).rejects.toMatchObject({ code: 'IPC_CONFLICT' });
+    } finally {
+      unregBusy();
+    }
+
+    const beforeCount = listSnapshots(db, editor.id).length;
+    const reset = (await call('reset-sample', {
+      id: detail.system.id,
+      expectedFingerprint: customized.fingerprint,
+    })) as LibraryDesignSystemDetail;
+    expect(reset.system.sampleMode).toBe('generated');
+    expect(listSnapshots(db, editor.id)).toHaveLength(beforeCount + 1);
   });
 });

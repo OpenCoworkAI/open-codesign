@@ -1,3 +1,5 @@
+export type LibraryDesignSystemSampleMode = 'generated' | 'custom';
+
 export interface LibraryDesignSystem {
   schemaVersion: 1;
   id: string;
@@ -11,6 +13,8 @@ export interface LibraryDesignSystem {
   workspacePath: string;
   thumbnail: string | null;
   issues: string[];
+  sampleMode?: LibraryDesignSystemSampleMode;
+  warnings?: string[];
 }
 
 export interface LibraryDesignSystemDetail {

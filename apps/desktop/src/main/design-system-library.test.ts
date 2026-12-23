@@ -265,4 +265,86 @@ describe('design system library', () => {
     expect(systems[0]?.category).toBe('SaaS');
     await expect(customLibrary.get('builtin:sneaky')).rejects.toThrow();
   });
+
+  it('prefers colocated built-in App.jsx with custom sampleMode and falls back on ENOENT', async () => {
+    const customApp = `function App() { return <div data-design-system-canvas>Custom IBM</div>; }
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);`;
+    await writeFile(path.join(dir, 'brands', 'ibm', 'App.jsx'), customApp);
+
+    const listed = await library.list();
+    expect(listed.find((s) => s.id === 'builtin:ibm')?.sampleMode).toBe('custom');
+    expect(listed.find((s) => s.id === 'builtin:vercel')?.sampleMode).toBe('generated');
+
+    const ibmDetail = await library.get('builtin:ibm');
+    expect(ibmDetail.previewSource).toBe(customApp);
+    expect(ibmDetail.system.sampleMode).toBe('custom');
+
+    const forked = await library.fork('builtin:ibm', 'My IBM');
+    expect(forked.previewSource).toBe(customApp);
+    expect(forked.system.sampleMode).toBe('custom');
+
+    const destination = path.join(dir, 'apply-target');
+    await mkdir(destination);
+    await library.apply('builtin:ibm', destination);
+    expect(await readFile(path.join(destination, 'DESIGN.md'), 'utf8')).toContain('Studio');
+    await expect(readFile(path.join(destination, 'App.jsx'))).rejects.toThrow();
+  });
+
+  it('requires validationVersion === 2, persists non-blocking warnings, and preserves fresh fileIssues', async () => {
+    const personal = await library.create({ name: 'Versioned' });
+    // Simulate a legacy v1 validation cache lacking validationVersion.
+    const metaPath = path.join(personal.system.workspacePath, 'system.json');
+    const legacyMeta = JSON.parse(await readFile(metaPath, 'utf8')) as Record<string, unknown>;
+    legacyMeta['validation'] = {
+      fingerprint: personal.fingerprint,
+      issues: [],
+      thumbnail: 'data:image/png;base64,old',
+    };
+    await writeFile(metaPath, JSON.stringify(legacyMeta, null, 2));
+
+    const fromLegacy = await library.get(personal.system.id);
+    expect(fromLegacy.system.status).toBe('draft');
+    expect(fromLegacy.system.thumbnail).toBeNull();
+
+    const validated = await library.recordValidation(
+      personal.system.id,
+      personal.fingerprint,
+      [],
+      'data:image/png;base64,v2',
+      ['Console warning: deprecated prop'],
+    );
+    expect(validated.status).toBe('ready');
+    expect(validated.thumbnail).toBe('data:image/png;base64,v2');
+    expect(validated.warnings).toEqual(['Console warning: deprecated prop']);
+
+    const reloaded = await library.get(personal.system.id);
+    expect(reloaded.system.status).toBe('ready');
+    expect(reloaded.system.warnings).toEqual(['Console warning: deprecated prop']);
+  });
+
+  it('resets custom sample boards back to generated mode with fingerprint verification', async () => {
+    const personal = await library.create({ name: 'Resettable' });
+    expect(personal.system.sampleMode).toBe('generated');
+
+    const customJsx =
+      'function App() { return <main data-design-system-canvas>Handwritten</main>; }';
+    await writeFile(path.join(personal.system.workspacePath, 'App.jsx'), customJsx);
+    const customized = await library.get(personal.system.id);
+    expect(customized.system.sampleMode).toBe('custom');
+    await library.recordValidation(
+      customized.system.id,
+      customized.fingerprint,
+      [],
+      'data:image/png;base64,eA==',
+    );
+
+    await expect(library.resetSample('builtin:ibm', 'any')).rejects.toThrow();
+    await expect(library.resetSample(personal.system.id, 'wrong-fingerprint')).rejects.toThrow();
+
+    const reset = await library.resetSample(personal.system.id, customized.fingerprint);
+    expect(reset.system.sampleMode).toBe('generated');
+    expect(reset.system.status).toBe('draft');
+    expect(reset.system.thumbnail).toBeNull();
+    expect(reset.previewSource).toContain('DESIGN-SYSTEM-DATA-BEGIN');
+  });
 });

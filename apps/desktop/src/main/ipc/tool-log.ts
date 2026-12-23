@@ -186,10 +186,34 @@ function compactDetailsForHistory(toolName: string, details: unknown): unknown {
   };
 }
 
+function virtualReferenceRedactionText(toolName: string, details: unknown): string | null {
+  if (toolName !== 'str_replace_based_edit_tool' || !isRecord(details)) return null;
+  const nested = details['result'];
+  if (!isRecord(nested) || nested['virtualReference'] !== true) return null;
+  const path = typeof details['path'] === 'string' ? details['path'] : 'reference';
+  const range = Array.isArray(nested['viewRange']) ? nested['viewRange'] : null;
+  const numLines = typeof nested['numLines'] === 'number' ? nested['numLines'] : null;
+  const sourceLabel = typeof nested['sourceLabel'] === 'string' ? nested['sourceLabel'] : null;
+  const rangePart =
+    range && typeof range[0] === 'number' && typeof range[1] === 'number'
+      ? ` lines ${range[0]}-${range[1]}${numLines !== null ? ` of ${numLines}` : ''}`
+      : '';
+  const sourcePart = sourceLabel ? ` (${truncateText(sourceLabel, 120)})` : '';
+  return `Viewed read-only extracted reference ${path}${rangePart}${sourcePart}; body omitted from chat history.`;
+}
+
 export function compactToolResultForHistory(toolName: string, result: unknown): unknown {
   if (!isRecord(result)) return result;
   const content = Array.isArray(result['content']) ? result['content'] : undefined;
   const details = result['details'];
+  const virtualRedacted = virtualReferenceRedactionText(toolName, details);
+  if (virtualRedacted !== null) {
+    return {
+      ...result,
+      content: [{ type: 'text', text: virtualRedacted }],
+      ...(details !== undefined ? { details: compactDetailsForHistory(toolName, details) } : {}),
+    };
+  }
   const nextContent =
     content === undefined
       ? undefined

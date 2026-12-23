@@ -1,7 +1,7 @@
 import { useT, useTranslation } from '@open-codesign/i18n';
 import { buildPreviewDocument } from '@open-codesign/runtime';
 import type { LibraryDesignSystem, LibraryDesignSystemDetail } from '@open-codesign/shared';
-import { Copy, Download, Plus, Upload, X } from 'lucide-react';
+import { Copy, Download, Plus, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCodesignStore } from '../../store';
 import { DesignSystemDetail } from './DesignSystemDetail';
@@ -73,7 +73,9 @@ export function DesignSystemsTab() {
   const openNewDesign = useCodesignStore((s) => s.openNewDesignDialog);
   const [systems, setSystems] = useState<LibraryDesignSystem[]>([]);
   const [detail, setDetail] = useState<LibraryDesignSystemDetail | null>(null);
-  const [form, setForm] = useState<'create' | 'import' | 'rename' | 'delete' | null>(null);
+  const [form, setForm] = useState<
+    'create' | 'import' | 'rename' | 'delete' | 'reset-sample' | null
+  >(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [sourceId, setSourceId] = useState('');
@@ -129,6 +131,7 @@ export function DesignSystemsTab() {
     try {
       return buildPreviewDocument(detail.previewSource, {
         path: 'App.jsx',
+        disableRemoteFonts: true,
         ...(detail.system.sessionDesignId
           ? { baseHref: `workspace://${detail.system.sessionDesignId}/` }
           : {}),
@@ -198,6 +201,12 @@ export function DesignSystemsTab() {
   function close() {
     if (!busy) {
       setDetail(null);
+      setForm(null);
+      setError('');
+    }
+  }
+  function closeDialog() {
+    if (!busy) {
       setForm(null);
       setError('');
     }
@@ -330,20 +339,51 @@ export function DesignSystemsTab() {
             {t('library.fork')}
           </button>
           {!detail.system.builtin && (
-            <button
-              type="button"
-              className="system-action"
-              disabled={busy || running}
-              onClick={() =>
-                void work(async () => {
-                  const id = detail.system.id;
-                  setDetail(null);
-                  await editLibrarySystem(id);
-                })
-              }
-            >
-              {t('library.edit')}
-            </button>
+            <>
+              <button
+                type="button"
+                className="system-action"
+                disabled={busy || running}
+                onClick={() =>
+                  void work(async () => {
+                    const id = detail.system.id;
+                    setDetail(null);
+                    await editLibrarySystem(id);
+                  })
+                }
+              >
+                {t('library.edit')}
+              </button>
+              <button
+                type="button"
+                className="system-action"
+                disabled={busy || running}
+                onClick={() =>
+                  void work(async () => {
+                    const id = detail.system.id;
+                    setDetail(null);
+                    await editLibrarySystem(id, t('library.refineBoardPrompt'));
+                  })
+                }
+              >
+                <Sparkles size={16} />
+                {t('library.refineBoard')}
+              </button>
+              {detail.system.sampleMode === 'custom' && (
+                <button
+                  type="button"
+                  className="system-action"
+                  disabled={busy || running}
+                  onClick={() => {
+                    setError('');
+                    setForm('reset-sample');
+                  }}
+                >
+                  <RotateCcw size={16} />
+                  {t('library.resetSample')}
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -401,9 +441,15 @@ export function DesignSystemsTab() {
       {form && (
         <SystemDialog
           title={t(
-            `library.${form === 'create' ? 'new' : form === 'import' ? 'fromDesign' : form}`,
+            form === 'create'
+              ? 'library.new'
+              : form === 'import'
+                ? 'library.fromDesign'
+                : form === 'reset-sample'
+                  ? 'library.resetSampleTitle'
+                  : `library.${form}`,
           )}
-          onClose={close}
+          onClose={closeDialog}
         >
           <form
             onSubmit={(event) => {
@@ -431,6 +477,10 @@ export function DesignSystemsTab() {
                 } else if (form === 'delete' && detail) {
                   await api.remove(detail.system.id);
                   setDetail(null);
+                  setForm(null);
+                } else if (form === 'reset-sample' && detail && api.resetSample) {
+                  const refreshed = await api.resetSample(detail.system.id, detail.fingerprint);
+                  setDetail(refreshed);
                   setForm(null);
                 }
               });
@@ -483,13 +533,14 @@ export function DesignSystemsTab() {
               </label>
             )}
             {form === 'delete' && <p>{t('library.deleteHint')}</p>}
+            {form === 'reset-sample' && <p>{t('library.resetSampleConfirm')}</p>}
             {error && (
               <p role="alert" className="system-error">
                 {error}
               </p>
             )}
             <div className="system-library-actions">
-              <button type="button" className="system-action" disabled={busy} onClick={close}>
+              <button type="button" className="system-action" disabled={busy} onClick={closeDialog}>
                 {t('library.cancel')}
               </button>
               <button type="submit" className="system-action primary" disabled={busy}>

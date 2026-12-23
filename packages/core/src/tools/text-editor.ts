@@ -25,6 +25,14 @@ export interface TextEditorImageViewResult {
   invalidReason?: string | undefined;
 }
 
+export interface TextEditorVirtualPageResult {
+  text: string;
+  numLines: number;
+  shownRange: [number, number];
+  truncated: boolean;
+  sourceLabel: string;
+}
+
 export interface TextEditorFsCallbacks {
   view(path: string): { content: string; numLines: number } | null;
   /** Optional: load a validated, bounded workspace image for vision-capable models (Slice 5.4). */
@@ -36,6 +44,14 @@ export interface TextEditorFsCallbacks {
     | undefined;
   /** Optional: list workspace image paths available for on-demand visual reference viewing. */
   listReferenceImages?: (() => string[]) | undefined;
+  /** Optional: read a bounded page from the per-run read-only extracted reference overlay (Slice 5.3). */
+  readVirtualPage?:
+    | ((path: string, viewRange?: [number, number]) => TextEditorVirtualPageResult | null)
+    | undefined;
+  /** Optional: returns true for reserved read-only overlay paths that must reject all writes. */
+  isReadOnlyPath?: ((path: string) => boolean) | undefined;
+  /** Optional: list relative descendants from the read-only overlay for editor directory views only. */
+  listVirtualDir?: ((dir: string) => string[]) | undefined;
   create(path: string, content: string): Promise<{ path: string }> | { path: string };
   strReplace(
     path: string,
@@ -143,6 +159,20 @@ function ok(text: string, details: TextEditorDetails): AgentToolResult<TextEdito
     content: [{ type: 'text', text }],
     details,
   };
+}
+
+function readOnlyReferenceBlocked(
+  path: string,
+  command: 'create' | 'str_replace' | 'insert',
+): AgentToolResult<TextEditorDetails> {
+  return ok(
+    `Cannot ${command} "${path}": extracted reference files are read-only. Read them with view("${path}", view_range: [start, end]) and write your design files in the workspace root.`,
+    {
+      command,
+      path,
+      result: { blocked: true, reason: 'read_only_reference' },
+    },
+  );
 }
 
 function recoverableViewRequired(
@@ -262,6 +292,36 @@ export function makeTextEditorTool(
       const path = normalizeToolPath(params.path);
       switch (params.command) {
         case 'view': {
+          // Check per-run read-only extracted reference overlay first (always bounded/paged).
+          if (fs.readVirtualPage) {
+            let parsedRange: [number, number] | undefined;
+            if (params.view_range) {
+              const [rawStart, rawEnd] = params.view_range;
+              if (
+                typeof rawStart !== 'number' ||
+                typeof rawEnd !== 'number' ||
+                !Number.isFinite(rawStart) ||
+                !Number.isFinite(rawEnd)
+              ) {
+                throw new Error('view_range must be [startLine, endLine] as two finite numbers');
+              }
+              parsedRange = [rawStart, rawEnd];
+            }
+            const virtualPage = fs.readVirtualPage(path, parsedRange);
+            if (virtualPage !== null) {
+              return ok(virtualPage.text, {
+                command: 'view',
+                path,
+                result: {
+                  virtualReference: true,
+                  numLines: virtualPage.numLines,
+                  viewRange: virtualPage.shownRange,
+                  truncated: virtualPage.truncated,
+                  sourceLabel: virtualPage.sourceLabel,
+                },
+              });
+            }
+          }
           const file = fs.view(path);
           const inlineBinaryImage = file !== null ? imageDataUrlMetadata(file.content) : null;
 
@@ -471,8 +531,14 @@ export function makeTextEditorTool(
               result: { numLines: file.numLines, summarized: true },
             });
           }
-          // Treat as directory if no file matches
-          const entries = fs.listDir(path);
+          // Treat as directory if no file matches (merge virtual reference descendants
+          // ONLY in editor directory views — never inside fsMap/workspaceFiles/done).
+          const realEntries = fs.listDir(path);
+          const virtualEntries = fs.listVirtualDir?.(path) ?? [];
+          const entries =
+            virtualEntries.length > 0
+              ? [...new Set([...realEntries, ...virtualEntries])].sort()
+              : realEntries;
           if (entries.length === 0) {
             throw new Error(`Path not found: ${path}`);
           }
@@ -480,6 +546,7 @@ export function makeTextEditorTool(
         }
         case 'create': {
           const text = requireString(params.file_text, 'file_text', 'create');
+          if (fs.isReadOnlyPath?.(path)) return readOnlyReferenceBlocked(path, 'create');
           const result = await fs.create(path, text);
           failedExactEditCountByPath.delete(path);
           changedThisRunPaths.add(path);
@@ -489,6 +556,7 @@ export function makeTextEditorTool(
           const oldStr = requireString(params.old_str, 'old_str', 'str_replace');
           const newStr = requireString(params.new_str, 'new_str', 'str_replace');
           if (oldStr.length === 0) throw new Error('str_replace requires non-empty old_str');
+          if (fs.isReadOnlyPath?.(path)) return readOnlyReferenceBlocked(path, 'str_replace');
           if (mutationRequiresView(path)) return recoverableViewRequired(path, 'str_replace');
           const failedCount = failedExactEditCountByPath.get(path) ?? 0;
           if (failedCount >= FAILED_EXACT_EDIT_LIMIT) {
@@ -526,6 +594,7 @@ export function makeTextEditorTool(
         case 'insert': {
           const line = requireNumber(params.insert_line, 'insert_line', 'insert');
           const text = requireString(params.new_str, 'new_str', 'insert');
+          if (fs.isReadOnlyPath?.(path)) return readOnlyReferenceBlocked(path, 'insert');
           if (mutationRequiresView(path)) return recoverableViewRequired(path, 'insert');
           const failedCount = failedExactEditCountByPath.get(path) ?? 0;
           if (failedCount >= FAILED_EXACT_EDIT_LIMIT) {

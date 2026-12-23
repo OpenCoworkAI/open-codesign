@@ -317,4 +317,29 @@ describe('summarizeToolResultForStream', () => {
     expect(JSON.stringify(compacted)).not.toContain('AAAA');
     expect(JSON.stringify(compacted)).not.toContain('BBBB');
   });
+
+  it('redacts read-only virtual reference page bodies before durable history persistence', () => {
+    const compacted = compactToolResultForHistory('str_replace_based_edit_tool', {
+      content: [{ type: 'text', text: 'CONFIDENTIAL PRD BODY '.repeat(200) }],
+      details: {
+        command: 'view',
+        path: 'references/_extracted/prd.txt',
+        result: {
+          virtualReference: true,
+          numLines: 120,
+          viewRange: [1, 25],
+          truncated: true,
+          sourceLabel: 'prd.docx',
+        },
+      },
+    }) as { content?: Array<{ type?: string; text?: string }> };
+
+    expect(compacted.content).toEqual([
+      {
+        type: 'text',
+        text: 'Viewed read-only extracted reference references/_extracted/prd.txt lines 1-25 of 120 (prd.docx); body omitted from chat history.',
+      },
+    ]);
+    expect(JSON.stringify(compacted)).not.toContain('CONFIDENTIAL PRD BODY');
+  });
 });

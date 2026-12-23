@@ -13,6 +13,7 @@ import {
   type Database,
   deleteDesignForRollback,
   getDesign,
+  listSnapshots,
   markDesignSystemEditor,
   renameDesign,
   softDeleteDesign,
@@ -55,57 +56,94 @@ export async function validateLibrarySystem(
   runner: PreviewRunner = runPreview,
 ): Promise<LibraryDesignSystemDetail> {
   assertEditorIdle(await library.get(id));
-  const detail = await library.syncPreview(id);
+  await library.syncPreview(id);
+  const { detail, freshIssues } = await library.inspectValidationBase(id);
   let workspaceRoot = detail.system.workspacePath;
   let temp: string | null = null;
-  let issues = [...detail.system.issues];
+  const runtimeIssues: string[] = [];
+  const warnings: string[] = [];
   let screenshot: string | null = null;
   try {
-    if (detail.system.builtin) {
-      temp = await mkdtemp(path.join(tmpdir(), 'codesign-system-preview-'));
-      workspaceRoot = temp;
-      await writeFile(path.join(temp, 'App.jsx'), detail.previewSource);
-    }
-    // Old runtime failures are retried; only current schema errors block rendering.
-    const { validateDesignMd } = await import('@open-codesign/shared/design-md');
-    issues = validateDesignMd(detail.designMd)
-      .filter((f) => f.severity === 'error')
-      .map((f) => `${f.path}: ${f.message}`);
-    if (issues.length === 0) {
+    if (freshIssues.length === 0) {
+      if (detail.system.builtin) {
+        temp = await mkdtemp(path.join(tmpdir(), 'codesign-system-preview-'));
+        workspaceRoot = temp;
+        await writeFile(path.join(temp, 'App.jsx'), detail.previewSource);
+      }
       const report = await runner({
         workspaceRoot,
         path: 'App.jsx',
         vision: true,
         viewport: { width: 1280, height: 960 },
-        steps: [
-          {
-            action: 'click',
-            selector: '[data-design-system-role="primary-button"]:not([disabled])',
-          },
-          {
-            action: 'assert',
-            selector: '[data-design-system-role="primary-button"]:not([disabled])',
-            visible: true,
-          },
-          {
-            action: 'click',
-            selector: '[data-design-system="components.navigation"] button:first-child',
-          },
-        ],
+        boardProbe: true,
+        disableRemoteFonts: true,
       });
-      if (!report.ok) issues.push(report.reason ?? 'Preview verification failed');
-      issues.push(
-        ...report.consoleErrors.filter((e) => e.level === 'error').map((e) => e.message),
-        ...report.assetErrors.map((e) => `Asset: ${e.url}`),
-      );
-      if (issues.length === 0) screenshot = report.screenshot ?? null;
+
+      const fatalConsole = report.consoleErrors
+        .filter((e) => e.level === 'error')
+        .map((e) => e.message);
+      const warnConsole = report.consoleErrors
+        .filter((e) => e.level === 'warn')
+        .map((e) => `Console warning: ${e.message}`);
+      const assetIssues = report.assetErrors.map((e) => `Asset: ${e.url}`);
+
+      if (report.reason) {
+        runtimeIssues.push(report.reason);
+      }
+      if (report.boardCheck?.visibleRootContent === false) {
+        const msg = 'Design system board rendered no visible content inside #root';
+        if (!runtimeIssues.includes(msg)) runtimeIssues.push(msg);
+      }
+      if (report.boardCheck?.interactiveAttempted && !report.boardCheck.interactiveOk) {
+        const msg = report.boardCheck.interactiveReason ?? 'Board interaction failed';
+        if (!runtimeIssues.includes(msg)) runtimeIssues.push(msg);
+      }
+      if ((report.externalRequestsAttempted ?? 0) > 0) {
+        runtimeIssues.push(
+          `Blocked ${report.externalRequestsAttempted} external network request(s); design system boards must be offline-ready.`,
+        );
+      }
+      runtimeIssues.push(...fatalConsole, ...assetIssues);
+      if (!report.ok && runtimeIssues.length === 0 && report.consoleErrors.length === 0) {
+        runtimeIssues.push('Preview verification failed');
+      }
+
+      warnings.push(...warnConsole);
+      if (report.boardCheck) {
+        if (!report.boardCheck.hasCanvas) {
+          warnings.push(
+            'Missing [data-design-system-canvas] wrapper; fit-to-canvas sizing may be inaccurate.',
+          );
+        }
+        if (report.boardCheck.anchorCount === 0) {
+          warnings.push(
+            'No [data-design-system] anchors detected; point-and-comment edits will not map to DESIGN.md keys.',
+          );
+        }
+      }
+      if (report.layoutIssues?.length) {
+        for (const layoutIssue of report.layoutIssues) {
+          warnings.push(`Layout (${layoutIssue.check}): ${layoutIssue.message}`);
+        }
+      }
+      if (report.warnings?.length) {
+        warnings.push(...report.warnings);
+      }
+
+      if (runtimeIssues.length === 0) screenshot = report.screenshot ?? null;
     }
   } catch (error) {
-    issues.push(error instanceof Error ? error.message : String(error));
+    runtimeIssues.push(error instanceof Error ? error.message : String(error));
   } finally {
     if (temp) await rm(temp, { recursive: true, force: true });
   }
-  const system = await library.recordValidation(id, detail.fingerprint, issues, screenshot);
+  const system = await library.recordValidation(
+    id,
+    detail.fingerprint,
+    runtimeIssues,
+    screenshot,
+    warnings,
+  );
   return { ...detail, system };
 }
 
@@ -246,6 +284,29 @@ export function registerDesignSystemLibraryIpc(
     });
     if (selected.canceled || !selected.filePaths[0]) return null;
     return library.importFile(selected.filePaths[0]);
+  });
+  handle('reset-sample', async (p, library): Promise<LibraryDesignSystemDetail> => {
+    const id = text(p, 'id');
+    const expectedFingerprint = text(p, 'expectedFingerprint');
+    const current = await library.get(id);
+    assertEditorIdle(current);
+    const refreshed = await library.resetSample(id, expectedFingerprint);
+    if (refreshed.system.sessionDesignId) {
+      const existing = getDesign(db, refreshed.system.sessionDesignId);
+      if (existing && !existing.deletedAt) {
+        const snapshots = listSnapshots(db, existing.id);
+        const latest = snapshots[snapshots.length - 1];
+        createSnapshot(db, {
+          designId: existing.id,
+          parentId: latest?.id ?? null,
+          type: 'edit',
+          prompt: null,
+          artifactType: 'react',
+          artifactSource: refreshed.previewSource,
+        });
+      }
+    }
+    return refreshed;
   });
   handle('delete', async (p, library) => {
     const detail = await library.get(text(p, 'id'));

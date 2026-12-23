@@ -1972,6 +1972,15 @@
     "use": "Use this system",
     "fork": "Create my own copy",
     "edit": "Edit system",
+    "refineBoard": "Refine board with AI",
+    "refineBoardPrompt": "Read the complete latest DESIGN.md and App.jsx, load skill(\"design-system-board\"), and refine App.jsx into a bespoke Show-don't-tell specimen board that internalizes every layout, typography, surface, and component principle from DESIGN.md without Do/Don't text lists. Cover all declared tokens with fine-grained data-design-system anchors, keep data-design-system-canvas on the intrinsic wrapper, keep the board 100% offline with zero external URLs or remote fonts, inspect with preview(), and finish with done().",
+    "resetSample": "Reset sample from DESIGN.md",
+    "resetSampleTitle": "Reset sample board",
+    "resetSampleConfirm": "Regenerate App.jsx from the current DESIGN.md? Custom edits in App.jsx will be replaced and cached validation will be cleared.",
+    "sampleModeCustom": "Custom board",
+    "sampleModeCustomHint": "This board has custom JSX outside the generated token payload and will not be overwritten automatically.",
+    "checkWarnings": "Warnings · {{count}}",
+    "warningsHint": "Non-blocking notes from preview checks. This system can still be marked ready.",
     "validate": "Check and save",
     "checking": "Checking…",
     "export": "Export DESIGN.md",
@@ -1993,6 +2002,6 @@
     "createFailed": "Could not create the design. Please try again.",
     "saveFromDesign": "Save as design system",
     "back": "Back to systems",
-    "createPrompt": "Create a reusable design system in this workspace for the following requirements. Update DESIGN.md and App.jsx together, implement the component and layout rules, retain data-design-system mappings, exercise interactions with preview(), and finish with done(). Reference materials can be attached in the conversation."
+    "createPrompt": "Create a reusable design system in this workspace for the following requirements. Load skill(\"design-system-board\"), author canonical tokens and principles in DESIGN.md, and build a Show-don't-tell App.jsx specimen board that internalizes those principles directly into its layout, hierarchy, and an iconic interactive UI slice (never Do/Don't text lists or generic 2x2 templates). Cover all declared tokens with data-design-system anchors, keep data-design-system-canvas on the intrinsic wrapper, stay 100% offline with zero external URLs or remote fonts, inspect with preview(), and finish with done(). Reference materials can be attached in the conversation."
   }
 }
