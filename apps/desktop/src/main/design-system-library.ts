@@ -1,22 +1,33 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { mapTokensToDesignFields, type TokenImport } from '@open-codesign/core';
 import type {
   CreateLibraryDesignSystemInput,
+  DesignSystemImportExample,
+  DesignSystemImportSummary,
+  ImportDirectoryResult,
   LibraryDesignSystem,
   LibraryDesignSystemDetail,
   LibraryDesignSystemSampleMode,
 } from '@open-codesign/shared';
-import { parseDesignMd, validateDesignMd } from '@open-codesign/shared/design-md';
+import {
+  parseDesignMd,
+  serializeDesignMd,
+  validateDesignMd,
+} from '@open-codesign/shared/design-md';
 import {
   defaultDesignMd,
   detectSampleMode,
   generateDesignSystemSample,
   syncDesignSystemSample,
 } from './design-system-sample';
+import { scanTokenSources, type TokenScan } from './design-system-tokens';
 
 const VALIDATION_VERSION = 2;
 const MAX_BUILTIN_CACHE_ENTRIES = 64;
+const MAX_IMPORT_EXAMPLES = 20;
+const MAX_IMPORT_EXAMPLE_CHARS = 160;
 
 interface Validation {
   validationVersion?: number;
@@ -33,6 +44,7 @@ interface Metadata {
   source: LibraryDesignSystem['source'];
   sessionDesignId: string | null;
   validation?: Validation;
+  importSummary?: DesignSystemImportSummary;
 }
 interface BuiltinBrandMetadata {
   name: string;
@@ -78,6 +90,109 @@ function dedupeStrings(items: readonly string[]): string[] {
     }
   }
   return out;
+}
+
+function truncateText(value: string, maxChars = MAX_IMPORT_EXAMPLE_CHARS): string {
+  const normalized = value
+    .replaceAll('\u0000', ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+function sanitizeSystemName(raw: string, fallback = 'Codebase system'): string {
+  const cleaned = raw
+    .replaceAll('\u0000', ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  const candidate = cleaned.length > 0 ? cleaned.slice(0, 160).trim() : fallback;
+  return title(candidate.length > 0 ? candidate : fallback);
+}
+
+function buildImportSummary(scan: TokenScan, mapped: TokenImport): DesignSystemImportSummary {
+  const colorsCount = Object.keys(mapped.fields.colors ?? {}).length;
+  const typographyCount = Object.keys(mapped.fields.typography ?? {}).length;
+  const roundedCount = Object.keys(mapped.fields.rounded ?? {}).length;
+  const spacingCount = Object.keys(mapped.fields.spacing ?? {}).length;
+  const bodySectionsCount = mapped.sections.length;
+  const totalExtracted =
+    colorsCount + typographyCount + roundedCount + spacingCount + bodySectionsCount;
+
+  const completenessWarnings: string[] = [];
+  if (totalExtracted > 0) {
+    if (colorsCount === 0) {
+      completenessWarnings.push('No color tokens were extracted from this codebase.');
+    }
+    if (typographyCount === 0) {
+      completenessWarnings.push('No typography tokens were extracted from this codebase.');
+    }
+  }
+
+  const examples: DesignSystemImportExample[] = [];
+  const pushExample = (
+    kind: DesignSystemImportExample['kind'],
+    label: string,
+    detail: string,
+  ): void => {
+    if (examples.length >= MAX_IMPORT_EXAMPLES) return;
+    examples.push({
+      kind,
+      label: truncateText(label),
+      detail: truncateText(detail),
+    });
+  };
+
+  for (const entry of mapped.report.clamped) {
+    pushExample('clamped', `${entry.source}: ${entry.token}`, `${entry.original} -> ${entry.hex}`);
+  }
+  for (const entry of mapped.report.unsupported) {
+    pushExample(
+      'unsupported',
+      `${entry.source}: ${entry.token}`,
+      `${entry.reason}: ${entry.value}`,
+    );
+  }
+  for (const entry of mapped.report.unresolved) {
+    pushExample('unresolved', `${entry.source}: ${entry.token}`, `${entry.reason}: ${entry.value}`);
+  }
+  for (const entry of mapped.report.otherThemes) {
+    pushExample('other-theme', `${entry.source}: ${entry.token}`, `${entry.block}: ${entry.value}`);
+  }
+  for (const entry of mapped.report.shadowed) {
+    pushExample(
+      'shadowed',
+      `${entry.source}: ${entry.token}`,
+      `Shadowed ${entry.path}; kept ${entry.kept.source}:${entry.kept.token}`,
+    );
+  }
+  for (const skipped of scan.skipped) {
+    pushExample('skipped', skipped.path, skipped.reason);
+  }
+
+  return {
+    sourceKind: 'codebase',
+    visitedFiles: scan.visitedFiles,
+    matchedFiles: scan.sources.length,
+    truncated: scan.truncated,
+    extractedCounts: {
+      colors: colorsCount,
+      typography: typographyCount,
+      rounded: roundedCount,
+      spacing: spacingCount,
+      bodySections: bodySectionsCount,
+    },
+    reportCounts: {
+      clamped: mapped.report.clamped.length,
+      unsupported: mapped.report.unsupported.length,
+      unresolved: mapped.report.unresolved.length,
+      otherThemes: mapped.report.otherThemes.length,
+      shadowed: mapped.report.shadowed.length,
+      skippedFiles: scan.skipped.length,
+    },
+    completenessWarnings,
+    examples,
+  };
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -787,6 +902,7 @@ export class DesignSystemLibrary {
           issues,
           warnings,
           sampleMode,
+          ...(metadata.importSummary ? { importSummary: metadata.importSummary } : {}),
         },
       },
     };
@@ -887,6 +1003,77 @@ export class DesignSystemLibrary {
       return await this.get(created.system.id);
     } catch (err) {
       await this.remove(created.system.id);
+      throw err;
+    }
+  }
+  async importDirectory(rootPath: string, name?: string): Promise<ImportDirectoryResult> {
+    const resolvedRoot = path.resolve(rootPath);
+    await safePath(resolvedRoot);
+    const rootStat = await lstat(resolvedRoot);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw new Error('Select a valid codebase directory');
+    }
+    const directoryName = path.basename(resolvedRoot) || 'codebase';
+    const scan = await scanTokenSources(resolvedRoot);
+    const mapped = mapTokensToDesignFields(scan.sources);
+    const summary = buildImportSummary(scan, mapped);
+    const totalExtracted =
+      summary.extractedCounts.colors +
+      summary.extractedCounts.typography +
+      summary.extractedCounts.rounded +
+      summary.extractedCounts.spacing +
+      summary.extractedCounts.bodySections;
+    if (totalExtracted === 0) {
+      return {
+        status: 'empty',
+        directoryName,
+        analysisToken: '',
+        summary,
+      };
+    }
+
+    const systemName = sanitizeSystemName(name ?? directoryName, 'Codebase system');
+    const description = `Imported from ${directoryName} codebase`;
+    const designMd = serializeDesignMd({
+      frontmatter: {
+        version: 'alpha',
+        name: systemName,
+        description,
+        ...mapped.fields,
+      },
+      sections: mapped.sections,
+    });
+    const sample = generateDesignSystemSample(designMd);
+    const id = randomUUID();
+    const metadata: Metadata = {
+      schemaVersion: 1,
+      id,
+      name: systemName,
+      description,
+      source: { name: `Codebase: ${directoryName}` },
+      sessionDesignId: null,
+      importSummary: summary,
+    };
+
+    if (
+      Buffer.byteLength(designMd, 'utf8') > MAX_BYTES ||
+      Buffer.byteLength(sample, 'utf8') > MAX_BYTES ||
+      Buffer.byteLength(JSON.stringify(metadata), 'utf8') > MAX_BYTES
+    ) {
+      throw new Error('Imported codebase design system exceeds size limit');
+    }
+
+    const directory = this.directory(id);
+    await safePath(this.root);
+    await mkdir(directory, { recursive: true });
+    try {
+      await writeFile(path.join(directory, 'DESIGN.md'), designMd, { flag: 'wx' });
+      await writeFile(path.join(directory, 'App.jsx'), sample, { flag: 'wx' });
+      await this.save(directory, metadata);
+      const detail = await this.get(id);
+      return { status: 'imported', detail, summary };
+    } catch (err) {
+      await rm(directory, { recursive: true, force: true }).catch(() => {});
       throw err;
     }
   }

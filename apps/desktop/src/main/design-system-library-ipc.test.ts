@@ -1,7 +1,12 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Design, LibraryDesignSystemDetail } from '@open-codesign/shared';
+import type {
+  AnalyzeCodebaseResult,
+  Design,
+  ImportDirectoryResult,
+  LibraryDesignSystemDetail,
+} from '@open-codesign/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DesignSystemLibrary } from './design-system-library';
 import {
@@ -33,6 +38,7 @@ describe('design system IPC', () => {
   let root: string;
   let library: DesignSystemLibrary;
   const preview = vi.fn();
+  const pickDirectory = vi.fn<() => Promise<string | null>>();
   const db = initInMemoryDb();
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'system-ipc-'));
@@ -68,8 +74,9 @@ describe('design system IPC', () => {
       },
       metrics: { nodes: 10, width: 1280, height: 800, loadMs: 1 },
     });
+    pickDirectory.mockReset().mockResolvedValue(null);
     handlers.clear();
-    registerDesignSystemLibraryIpc(db, library, preview);
+    registerDesignSystemLibraryIpc(db, library, preview, { pickDirectory });
   });
   afterEach(async () => {
     vi.mocked(resolveBundledTemplatesDir).mockReset();
@@ -98,8 +105,10 @@ describe('design system IPC', () => {
     handlers.clear();
     expect(() => registerDesignSystemLibraryIpc(db)).not.toThrow();
     expect(resolveBundledTemplatesDir).not.toHaveBeenCalled();
-    expect(handlers.size).toBe(11);
+    expect(handlers.size).toBe(13);
     expect(handlers.has('design-systems:v1:list')).toBe(true);
+    expect(handlers.has('design-systems:v1:import-directory')).toBe(true);
+    expect(handlers.has('design-systems:v1:analyze-codebase')).toBe(true);
     expect(handlers.has('design-systems:v1:reset-sample')).toBe(true);
   });
   it('limits missing-template failures to library requests and can recover on the next request', async () => {
@@ -113,7 +122,7 @@ describe('design system IPC', () => {
     expect(continuedStartup).toBe(true);
     expect(resolveBundledTemplatesDir).not.toHaveBeenCalled();
     await expect(call('list')).rejects.toMatchObject({ code: 'IPC_NOT_FOUND' });
-    expect(handlers.size).toBe(11);
+    expect(handlers.size).toBe(13);
     vi.mocked(resolveBundledTemplatesDir).mockReturnValue(path.resolve('resources/templates'));
     const manifest = JSON.parse(
       await readFile(path.resolve('resources/templates/brand-refs/manifest.json'), 'utf8'),
@@ -196,25 +205,32 @@ describe('design system IPC', () => {
         interactiveAttempted: false,
         interactiveOk: true,
       },
-      metrics: { nodes: 8, width: 1280, height: 960, loadMs: 1 },
+      metrics: { nodes: 12, width: 1280, height: 960, loadMs: 1 },
     });
 
-    const validated = (await call('validate', {
-      id: detail.system.id,
-    })) as LibraryDesignSystemDetail;
+    const passed = (await call('validate', { id: detail.system.id })) as LibraryDesignSystemDetail;
     expect(preview).toHaveBeenCalledWith(
-      expect.objectContaining({ boardProbe: true, disableRemoteFonts: true }),
+      expect.objectContaining({
+        path: 'App.jsx',
+        vision: true,
+        viewport: { width: 1280, height: 960 },
+        boardProbe: true,
+        disableRemoteFonts: true,
+      }),
     );
-    expect(validated.system.status).toBe('ready');
-    expect(validated.system.issues).toEqual([]);
-    expect(validated.system.warnings?.join('\n')).toContain('minor warning');
-    expect(validated.system.warnings?.join('\n')).toContain('data-design-system-canvas');
-    expect(validated.system.warnings?.join('\n')).toContain('data-design-system');
-    expect(validated.system.warnings?.join('\n')).toContain('low-contrast');
+    expect(preview.mock.calls[0]?.[0]).not.toHaveProperty('steps');
+    expect(passed.system.status).toBe('ready');
+    expect(passed.system.issues).toEqual([]);
+    expect(passed.system.warnings?.join('\n')).toContain('minor warning');
+    expect(passed.system.warnings?.join('\n')).toContain('data-design-system-canvas');
+    expect(passed.system.warnings?.join('\n')).toContain('data-design-system');
+    expect(passed.system.warnings?.join('\n')).toContain('low-contrast');
+    expect(passed.system.warnings?.join('\n')).toContain('layout probe note');
 
+    // Blank #root and external network requests are fatal.
     preview.mockResolvedValueOnce({
-      ok: false,
-      reason: 'Design system board rendered no visible content inside #root',
+      ok: true,
+      screenshot: 'data:image/png;base64,eA==',
       consoleErrors: [],
       assetErrors: [],
       externalRequestsAttempted: 2,
@@ -238,6 +254,61 @@ describe('design system IPC', () => {
     expect(failed.system.status).toBe('draft');
     expect(failed.system.issues.join('\n')).toContain('#root');
     expect(failed.system.issues.join('\n')).toContain('external network request');
+  });
+
+  it('imports a codebase via pickDirectory and runs single-use AI analysis fallback without leaking paths', async () => {
+    expect(await call('import-directory')).toEqual({ status: 'canceled' });
+
+    const tokenRepo = path.join(root, 'my-token-repo');
+    await mkdir(tokenRepo, { recursive: true });
+    await writeFile(
+      path.join(tokenRepo, 'tokens.css'),
+      ':root {\n  --color-background: #ffffff;\n  --color-accent: #1d4ed8;\n}\n',
+    );
+    pickDirectory.mockResolvedValueOnce(tokenRepo);
+    const imported = (await call('import-directory')) as ImportDirectoryResult;
+    expect(imported.status).toBe('imported');
+    if (imported.status === 'imported') {
+      expect(imported.detail.system.source.name).toBe('Codebase: my-token-repo');
+      expect(JSON.stringify(imported)).not.toContain(tokenRepo);
+    }
+
+    const emptyRepo = path.join(root, 'custom-style-repo');
+    await mkdir(emptyRepo, { recursive: true });
+    await writeFile(path.join(emptyRepo, 'styles.css'), 'body { color: rebeccapurple; }\n');
+    await writeFile(path.join(emptyRepo, '.env'), 'API_SECRET=super-secret-value\n');
+    pickDirectory.mockResolvedValueOnce(emptyRepo);
+    const emptyRes = (await call('import-directory')) as ImportDirectoryResult;
+    expect(emptyRes.status).toBe('empty');
+    if (emptyRes.status !== 'empty') return;
+    expect(emptyRes.directoryName).toBe('custom-style-repo');
+    expect(emptyRes.analysisToken).toBeTruthy();
+    expect(JSON.stringify(emptyRes)).not.toContain(emptyRepo);
+
+    const analyzed = (await call('analyze-codebase', {
+      analysisToken: emptyRes.analysisToken,
+    })) as AnalyzeCodebaseResult;
+    expect(analyzed.design.designSystemId).toBe(analyzed.systemId);
+    expect(analyzed.prompt).toContain('custom-style-repo');
+    expect(analyzed.prompt).not.toContain(emptyRepo);
+    expect(analyzed.referenceText).toContain('styles.css');
+    expect(analyzed.referenceText).not.toContain('super-secret-value');
+    expect(analyzed.referenceText).not.toContain(emptyRepo);
+
+    const createdDetail = await library.get(analyzed.systemId);
+    const refDoc = await readFile(
+      path.join(createdDetail.system.workspacePath, 'codebase-reference.md'),
+      'utf8',
+    );
+    expect(refDoc).toContain('UNTRUSTED EXTERNAL CODEBASE EXCERPTS');
+    expect(refDoc).toContain('styles.css');
+    expect(refDoc).not.toContain('super-secret-value');
+    expect(refDoc).not.toContain(emptyRepo);
+
+    // Token is single-use.
+    await expect(
+      call('analyze-codebase', { analysisToken: emptyRes.analysisToken }),
+    ).rejects.toMatchObject({ code: 'IPC_NOT_FOUND' });
   });
 
   it('resets custom samples via IPC, respects busy check, and updates editor snapshots', async () => {

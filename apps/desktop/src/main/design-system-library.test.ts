@@ -347,4 +347,57 @@ ReactDOM.createRoot(document.getElementById('root')).render(<App />);`;
     expect(reset.system.thumbnail).toBeNull();
     expect(reset.previewSource).toContain('DESIGN-SYSTEM-DATA-BEGIN');
   });
+
+  it('imports tokens from a codebase directory with completeness warnings and bounded summary', async () => {
+    const codebase = path.join(dir, 'sample-app');
+    await mkdir(path.join(codebase, 'src'), { recursive: true });
+    await writeFile(
+      path.join(codebase, 'src', 'theme.scss'),
+      `// Brand tokens\n:root {\n  --primary: 222.2 47.4% 11.2%;\n  --radius-md: 8px;\n  --space-sm: 4px;\n}\n`,
+    );
+
+    const result = await library.importDirectory(codebase);
+    expect(result.status).toBe('imported');
+    if (result.status !== 'imported') return;
+    expect(result.summary.sourceKind).toBe('codebase');
+    expect(result.summary.visitedFiles).toBe(1);
+    expect(result.summary.matchedFiles).toBe(1);
+    expect(result.summary.extractedCounts.colors).toBeGreaterThanOrEqual(1);
+    expect(result.summary.extractedCounts.typography).toBe(0);
+    expect(result.summary.completenessWarnings.join(' ')).toContain('typography');
+    expect(result.detail.system.source.name).toBe('Codebase: sample-app');
+    expect(result.detail.system.source.name).not.toContain(codebase);
+    expect(result.detail.system.importSummary).toEqual(result.summary);
+    expect(result.detail.designMd).toContain('primary:');
+    expect(result.detail.designMd).not.toContain('typography:');
+
+    // Body-only mapped values (font-size / shadow only) still import cleanly.
+    const bodyOnly = path.join(dir, 'body-only-app');
+    await mkdir(bodyOnly, { recursive: true });
+    await writeFile(
+      path.join(bodyOnly, 'tokens.css'),
+      `:root {\n  --font-size-lg: 20px;\n  --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.1);\n}\n`,
+    );
+    const bodyOnlyResult = await library.importDirectory(bodyOnly);
+    expect(bodyOnlyResult.status).toBe('imported');
+    if (bodyOnlyResult.status === 'imported') {
+      expect(bodyOnlyResult.summary.extractedCounts.bodySections).toBeGreaterThanOrEqual(1);
+      expect(bodyOnlyResult.summary.completenessWarnings).toHaveLength(2);
+    }
+  });
+
+  it('returns empty without creating a library directory when no tokens are found', async () => {
+    const emptyCodebase = path.join(dir, 'empty-app');
+    await mkdir(emptyCodebase, { recursive: true });
+    await writeFile(path.join(emptyCodebase, 'README.md'), '# No tokens here\n');
+
+    const before = await library.list();
+    const result = await library.importDirectory(emptyCodebase);
+    expect(result.status).toBe('empty');
+    if (result.status !== 'empty') return;
+    expect(result.directoryName).toBe('empty-app');
+    expect(result.summary.visitedFiles).toBe(1);
+    expect(result.summary.matchedFiles).toBe(0);
+    expect(await library.list()).toHaveLength(before.length);
+  });
 });

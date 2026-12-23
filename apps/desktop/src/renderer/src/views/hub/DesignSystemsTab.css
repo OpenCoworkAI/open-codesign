@@ -340,7 +340,8 @@
 }
 .system-detail-origin summary,
 .system-detail-issues summary,
-.system-detail-warnings summary {
+.system-detail-warnings summary,
+.system-detail-import-report summary {
   cursor: pointer;
   margin-top: var(--space-2);
 }
@@ -357,7 +358,8 @@
   margin-top: 0;
 }
 .system-detail-issues li,
-.system-detail-warnings li {
+.system-detail-warnings li,
+.system-detail-import-report li {
   margin-top: var(--space-2);
   overflow-wrap: anywhere;
 }
@@ -391,6 +393,37 @@
 .system-detail-sample-mode strong {
   color: var(--color-text-primary);
   font-weight: 600;
+}
+.system-detail-import-report {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  padding: var(--space-3);
+}
+.system-detail-import-report summary {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  margin-top: 0;
+}
+.system-detail-import-report p {
+  margin: var(--space-2) 0 0;
+}
+.system-import-report-meta {
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+}
+.system-import-examples {
+  margin-top: var(--space-2);
+  padding-left: var(--space-4);
+  list-style: disc;
+}
+.system-import-example-kind {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+  margin-right: var(--space-1);
 }
 .system-status-warning {
   border-color: var(--color-warning, var(--color-border));
