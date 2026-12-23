@@ -17,6 +17,7 @@ import {
 } from './context-prune.js';
 import type { CoreLogger } from './logger.js';
 import { makeSkillTool } from './tools/skill.js';
+import { makeTextEditorTool, type TextEditorFsCallbacks } from './tools/text-editor.js';
 
 function mockLogger(): CoreLogger {
   return {
@@ -761,5 +762,91 @@ describe('buildTransformContext — cache-friendly segmented compaction', () => 
     expect(dedup.has('slide-research')).toBe(true);
     const repeatCall = await skillTool.execute('call-skill-3', { name: 'slide-research' });
     expect(repeatCall.details.status).toBe('already-loaded');
+  });
+
+  it('evicts full-file view budget via onFileViewEvicted when prior view() is compacted and preserves budget while a fresh copy is live', async () => {
+    const appSource = Array.from(
+      { length: 220 },
+      (_, i) => `export const section_${i} = "${'x'.repeat(50)}";`,
+    ).join('\n');
+    const fs: TextEditorFsCallbacks = {
+      view: (filePath) =>
+        filePath === 'App.jsx'
+          ? { content: appSource, numLines: appSource.split('\n').length }
+          : null,
+      create: (filePath) => ({ path: filePath }),
+      strReplace: (filePath) => ({ path: filePath }),
+      insert: (filePath) => ({ path: filePath }),
+      listDir: () => ['App.jsx'],
+    };
+    const viewCountByPath = new Map<string, number>();
+    const editor = makeTextEditorTool(fs, { viewCountByPath });
+    const evicted: string[] = [];
+    const transform = buildTransformContext(mockLogger(), undefined, {
+      softHighWaterBytes: 12_000,
+      reclaimableTriggerBytes: 8_000,
+      hardCapBytes: 30_000,
+      recentWindow: 2,
+      onFileViewEvicted: (filePath) => {
+        evicted.push(filePath);
+        viewCountByPath.delete(filePath);
+      },
+    });
+
+    const firstView = await editor.execute('v1', { command: 'view', path: 'App.jsx' });
+    expect(viewCountByPath.get('App.jsx')).toBe(1);
+
+    // While v1 is still inside recentWindow and uncompacted, repeat view is summarized.
+    const repeatBeforeEvict = await editor.execute('v2', { command: 'view', path: 'App.jsx' });
+    expect(repeatBeforeEvict.details).toMatchObject({
+      command: 'view',
+      path: 'App.jsx',
+      result: { summarized: true },
+    });
+
+    const messages: AgentMessage[] = [
+      userMsg('update App.jsx'),
+      assistantWithArgs('v1', 'view'),
+      {
+        role: 'toolResult',
+        toolCallId: 'v1',
+        toolName: 'str_replace_based_edit_tool',
+        content: firstView.content,
+        details: firstView.details,
+        isError: false,
+      } as unknown as AgentMessage,
+      assistantWithArgs('e1', 'edit'),
+      toolResult('e1', 'Edited App.jsx'),
+      assistantWithArgs('e2', 'edit'),
+      toolResult('e2', 'Edited App.jsx'),
+    ];
+
+    const pruned = await transform(messages);
+    const stubTextValue =
+      (pruned[2] as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+    expect(stubTextValue).toContain('file "App.jsx" view dropped');
+    expect(stubTextValue).toContain('view("App.jsx")');
+    expect(evicted).toContain('App.jsx');
+    expect(viewCountByPath.has('App.jsx')).toBe(false);
+
+    // After eviction, calling full view("App.jsx") returns the full source again instead of deadlocking.
+    const reloaded = await editor.execute('v3', { command: 'view', path: 'App.jsx' });
+    expect(reloaded.content[0]?.type === 'text' ? reloaded.content[0].text : '').toBe(appSource);
+    expect(viewCountByPath.get('App.jsx')).toBe(1);
+
+    // Once the fresh full view is live in context, transform must NOT evict it again.
+    evicted.length = 0;
+    messages.push(assistantWithArgs('v3', 'view'));
+    messages.push({
+      role: 'toolResult',
+      toolCallId: 'v3',
+      toolName: 'str_replace_based_edit_tool',
+      content: reloaded.content,
+      details: reloaded.details,
+      isError: false,
+    } as unknown as AgentMessage);
+    await transform(messages);
+    expect(evicted).toEqual([]);
+    expect(viewCountByPath.get('App.jsx')).toBe(1);
   });
 });

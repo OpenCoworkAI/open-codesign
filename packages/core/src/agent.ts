@@ -1048,6 +1048,7 @@ async function generateViaAgentInternal(
     wrapTodosState(makeSetTodosTool() as unknown as AgentTool<TSchema, unknown>, runProtocolState),
   );
   const loadedSkills = new Set<string>();
+  const viewedFullFileCounts = new Map<string, number>();
   defaultToolsByName.set(
     'skill',
     wrapSkillState(
@@ -1078,7 +1079,9 @@ async function generateViaAgentInternal(
     defaultToolsByName.set(
       'str_replace_based_edit_tool',
       wrapPlanningGate(
-        makeTextEditorTool(trackedFs) as unknown as AgentTool<TSchema, unknown>,
+        makeTextEditorTool(trackedFs, {
+          viewCountByPath: viewedFullFileCounts,
+        }) as unknown as AgentTool<TSchema, unknown>,
         runProtocolState,
         { allowBeforeTodos: isTextEditorView },
       ),
@@ -1390,6 +1393,9 @@ async function generateViaAgentInternal(
     availableBudgetBytes: availableConversationTokens * 4,
     onSkillEvicted: (skillName) => {
       loadedSkills.delete(skillName);
+    },
+    onFileViewEvicted: (filePath) => {
+      viewedFullFileCounts.delete(filePath);
     },
   });
   const createRetryAgent = (

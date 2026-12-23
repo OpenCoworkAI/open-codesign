@@ -181,6 +181,7 @@ import {
 import { requestAsk } from '../ask-ipc';
 import { makeRuntimeVerifier } from '../done-verify';
 import {
+  loadMemoryContext,
   triggerUserMemoryCandidateCapture,
   triggerUserMemoryConsolidation,
   triggerWorkspaceMemoryUpdate,
@@ -1629,5 +1630,207 @@ describe('generate IPC workspace rename coordination', () => {
       (event) => (event as { toolName?: string }).toolName === 'workspace_memory',
     );
     expect(memoryEvents).toHaveLength(0);
+  });
+
+  it('passes memoryContext, bounded history, and shared static prompt prefix into codesign:apply-comment', async () => {
+    const db = initTestDb();
+    const workspace = path.join(defaultWorkspaceRoot, 'apply-comment-context');
+    await mkdir(workspace);
+    const design = createDesign(db, 'Editorial Pricing');
+    updateDesignWorkspace(db, design.id, workspace);
+
+    appendSessionChatMessage(
+      { db, sessionDir: db.sessionDir },
+      {
+        designId: design.id,
+        kind: 'user',
+        payload: { text: 'Use a strict Swiss editorial grid and never use purple gradients.' },
+      },
+    );
+    appendSessionChatMessage(
+      { db, sessionDir: db.sessionDir },
+      {
+        designId: design.id,
+        kind: 'assistant_text',
+        payload: { text: 'Created a high-contrast Swiss pricing table with monochrome tokens.' },
+      },
+    );
+
+    vi.mocked(readPreferences).mockResolvedValueOnce({
+      updateChannel: 'stable',
+      generationTimeoutSec: 0,
+      checkForUpdatesOnStartup: false,
+      dismissedUpdateVersion: '',
+      diagnosticsLastReadTs: 0,
+      memoryEnabled: true,
+      workspaceMemoryAutoUpdate: true,
+      userMemoryAutoUpdate: false,
+      proxyUrl: '',
+      systemNotifications: true,
+    });
+    vi.mocked(loadMemoryContext).mockResolvedValueOnce({
+      sections: [
+        '<untrusted_scanned_content type="workspace_memory">No gradients</untrusted_scanned_content>',
+      ],
+      userMemory: null,
+      workspaceMemory: {
+        content: '# Project Memory\n- No gradients',
+        path: path.join(workspace, 'MEMORY.md'),
+        hash: 'hash-1',
+        mtimeMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+        source: 'primary',
+      },
+    });
+    vi.mocked(generateViaAgent).mockResolvedValueOnce({
+      message: 'Updated card emphasis.',
+      artifacts: [],
+      inputTokens: 10,
+      outputTokens: 10,
+      costUsd: 0,
+    });
+
+    const dispose = registerGenerateIpc({ db, getMainWindow: () => null });
+    try {
+      await getHandler('codesign:apply-comment')(null, {
+        designId: design.id,
+        generationId: 'gen-comment-ctx-1',
+        artifactSource: '<main><section class="card">Pro Plan</section></main>',
+        comment: 'Make this card stand out more',
+        selection: {
+          selector: 'section.card',
+          tag: 'section',
+          outerHTML: '<section class="card">Pro Plan</section>',
+          rect: { top: 10, left: 10, width: 240, height: 120 },
+        },
+      });
+
+      const callInput = vi.mocked(generateViaAgent).mock.calls.at(-1)?.[0];
+      expect(callInput?.systemPrompt).toBeUndefined();
+      expect(callInput?.currentDesignName).toBe('Editorial Pricing');
+      expect(callInput?.memoryContext).toEqual([
+        '<untrusted_scanned_content type="workspace_memory">No gradients</untrusted_scanned_content>',
+      ]);
+      expect(callInput?.history).toEqual([
+        {
+          role: 'user',
+          content: 'Use a strict Swiss editorial grid and never use purple gradients.',
+        },
+        {
+          role: 'assistant',
+          content: 'Created a high-contrast Swiss pricing table with monochrome tokens.',
+        },
+      ]);
+      expect(
+        callInput?.sessionContext?.some((section) => section.includes('design_context_pack')),
+      ).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('throttles routine workspace MEMORY.md updates once MEMORY.md exists and bypasses throttling when DESIGN.md changes', async () => {
+    const db = initTestDb();
+    const workspace = path.join(defaultWorkspaceRoot, 'memory-throttle');
+    await mkdir(workspace);
+    const design = createDesign(db, 'Throttle Test');
+    updateDesignWorkspace(db, design.id, workspace);
+    const existingMemory = {
+      content: '# Project Memory\n- Initial state',
+      path: path.join(workspace, 'MEMORY.md'),
+      hash: 'mem-hash-existing',
+      mtimeMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+      source: 'primary' as const,
+    };
+    const enabledPrefs = {
+      updateChannel: 'stable' as const,
+      generationTimeoutSec: 0,
+      checkForUpdatesOnStartup: false,
+      dismissedUpdateVersion: '',
+      diagnosticsLastReadTs: 0,
+      memoryEnabled: true,
+      workspaceMemoryAutoUpdate: true,
+      userMemoryAutoUpdate: false,
+      proxyUrl: '',
+      systemNotifications: true,
+    };
+
+    const dispose = registerGenerateIpc({ db, getMainWindow: () => null });
+    try {
+      const runTurn = async (
+        generationId: string,
+        prompt: string,
+        hasExistingMemory: boolean,
+        extraMessages: unknown[] = [],
+      ) => {
+        vi.mocked(readPreferences).mockResolvedValueOnce(enabledPrefs);
+        vi.mocked(loadMemoryContext).mockResolvedValueOnce(
+          hasExistingMemory
+            ? {
+                sections: [
+                  '<untrusted_scanned_content type="workspace_memory">init</untrusted_scanned_content>',
+                ],
+                userMemory: null,
+                workspaceMemory: existingMemory,
+              }
+            : undefined,
+        );
+        vi.mocked(triggerWorkspaceMemoryUpdate).mockResolvedValueOnce({
+          status: hasExistingMemory ? 'updated' : 'created',
+          memory: existingMemory,
+        });
+        vi.mocked(generateViaAgent).mockImplementationOnce(async (_input, deps) => {
+          deps?.onComplete?.([
+            { role: 'user', content: [{ type: 'text', text: prompt }] } as never,
+            ...(extraMessages as never[]),
+          ]);
+          return { message: 'done', artifacts: [], inputTokens: 1, outputTokens: 1, costUsd: 0 };
+        });
+        await getHandler('codesign:v1:generate')(null, {
+          schemaVersion: 1,
+          prompt,
+          history: [],
+          model: { provider: 'mock-provider', modelId: 'mock-model' },
+          attachments: [],
+          generationId,
+          designId: design.id,
+        });
+      };
+
+      // Turn 1: MEMORY.md does not exist yet -> triggers immediately (initial_create).
+      await runTurn('gen-throttle-1', 'Build hero section', false);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(1);
+
+      // Turn 2 & 3: routine minor tweaks with existing MEMORY.md -> throttled.
+      await runTurn('gen-throttle-2', 'Nudge button padding by 2px', true);
+      await runTurn('gen-throttle-3', 'Slightly darker border', true);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(1);
+
+      // Turn 4: 3rd turn since last update -> triggers on turn_interval and resets counter.
+      await runTurn('gen-throttle-4', 'Refine footer alignment', true);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(2);
+
+      // Turn 5: routine tweak right after reset -> throttled again.
+      await runTurn('gen-throttle-5', 'Make caption 1px smaller', true);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(2);
+
+      // Turn 6: DESIGN.md edited -> bypasses throttle immediately.
+      await runTurn('gen-throttle-6', 'Switch brand palette to warm stone', true, [
+        {
+          role: 'toolResult',
+          toolName: 'str_replace_based_edit_tool',
+          content: [{ type: 'text', text: 'Edited DESIGN.md' }],
+          details: {
+            command: 'str_replace',
+            path: 'DESIGN.md',
+            result: { path: 'DESIGN.md' },
+          },
+        },
+      ]);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(3);
+    } finally {
+      dispose();
+    }
   });
 });

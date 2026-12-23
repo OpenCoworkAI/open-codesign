@@ -53,6 +53,37 @@ export interface TextEditorDetails {
   result?: unknown;
 }
 
+export interface MakeTextEditorToolOptions {
+  /**
+   * Optional shared per-run full-file view counter map. Deleting a path entry
+   * (e.g. from `context-prune`'s `onFileViewEvicted` callback) re-enables one
+   * fresh full-file `view` after earlier copies are compacted out of context.
+   */
+  viewCountByPath?: Map<string, number> | undefined;
+}
+
+function imageDataUrlMetadata(dataUrl: string): { mimeType: string; bytes: number } | null {
+  const match = /^data:(image\/[^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  const mimeType = match[1] ?? 'image/unknown';
+  const base64 = (match[2] ?? '').replace(/\s+/g, '');
+  let len = base64.length;
+  if (len >= 2 && base64[len - 1] === '=' && base64[len - 2] === '=') len -= 2;
+  else if (len >= 1 && base64[len - 1] === '=') len -= 1;
+  return { mimeType, bytes: Math.floor((len * 3) / 4) };
+}
+
+function formatBinaryImageViewNotice(
+  path: string,
+  meta: { mimeType: string; bytes: number },
+): string {
+  return [
+    `${path} is a binary image (${meta.mimeType}, ~${meta.bytes} bytes).`,
+    'Raw base64 data URLs are omitted from text view to protect the context budget.',
+    `Reference "${path}" directly in source or inspect rendered visuals with preview().`,
+  ].join('\n');
+}
+
 function ok(text: string, details: TextEditorDetails): AgentToolResult<TextEditorDetails> {
   return {
     content: [{ type: 'text', text }],
@@ -138,6 +169,7 @@ function normalizeToolPath(rawPath: string): string {
 
 export function makeTextEditorTool(
   fs: TextEditorFsCallbacks,
+  opts: MakeTextEditorToolOptions = {},
 ): AgentTool<typeof TextEditorParams, TextEditorDetails> {
   // Per-run view budget: the full content of a file is returned on the FIRST
   // view of each path; subsequent views collapse to a short summary (line
@@ -145,7 +177,9 @@ export function makeTextEditorTool(
   // the agent's context window — re-viewing a 2000-line App.jsx four times
   // has blown the 1M-token limit in production. AGENTIC_TOOL_GUIDANCE already
   // asks the agent to "view once, then work from memory"; this enforces it.
-  const viewCountByPath = new Map<string, number>();
+  // When `context-prune` evicts all uncompacted copies of a full-file view,
+  // it removes the path from `viewCountByPath` so the agent can reload once.
+  const viewCountByPath = opts.viewCountByPath ?? new Map<string, number>();
   const viewedFilePaths = new Set<string>();
   const changedThisRunPaths = new Set<string>();
   const failedExactEditCountByPath = new Map<string, number>();
@@ -175,6 +209,14 @@ export function makeTextEditorTool(
         case 'view': {
           const file = fs.view(path);
           if (file !== null) {
+            const binaryImage = imageDataUrlMetadata(file.content);
+            if (binaryImage !== null) {
+              return ok(formatBinaryImageViewNotice(path, binaryImage), {
+                command: 'view',
+                path,
+                result: { binaryImage: true, ...binaryImage },
+              });
+            }
             // Range view — narrow, always fresh, never capped. Agent should
             // prefer this after the first orientation read.
             if (params.view_range) {

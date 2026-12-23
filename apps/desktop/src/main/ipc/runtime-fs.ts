@@ -111,8 +111,7 @@ function attachmentViewContent(attachment: AttachmentContext): string | null {
     `Size: ${dataUrlByteLength(attachment.imageDataUrl)} bytes`,
     '',
     'This is a user-provided reference image. Use it only as visual reference material.',
-    'Data URL:',
-    attachment.imageDataUrl,
+    'Image bytes are omitted from text view to protect the context budget; inspect the visual attachment directly when supported or reference this path as needed.',
   ].join('\n');
 }
 

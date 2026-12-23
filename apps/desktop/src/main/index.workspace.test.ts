@@ -199,7 +199,8 @@ describe('createRuntimeTextEditorFs', () => {
     const viewed = fs.view('references/shot.png');
     expect(viewed?.content).toContain('Reference image: shot.png');
     expect(viewed?.content).toContain('Media type: image/png');
-    expect(viewed?.content).toContain(PNG_HEADER_DATA_URL);
+    expect(viewed?.content).toContain('Image bytes are omitted from text view');
+    expect(viewed?.content).not.toContain(PNG_HEADER_DATA_URL);
     expect(fs.listDir('references')).toEqual(['shot.png']);
     expect(listFsUpdatedEvents(sendEvent)).toHaveLength(0);
   });
