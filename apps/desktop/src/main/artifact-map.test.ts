@@ -47,6 +47,44 @@ describe('AST-backed Design Artifact Map', () => {
     ]);
   });
 
+  it('indexes VIDEO_CONFIG detail and <MotionStage> line spans without displacing App or TWEAK_DEFAULTS', async () => {
+    const source = [
+      'const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{ "accent": "#d94e2a" }/*EDITMODE-END*/;',
+      'const VIDEO_CONFIG = {',
+      '  width: 1280,',
+      '  height: 720,',
+      '  fps: 30,',
+      '  durationInFrames: 180,',
+      '};',
+      'function StageVisual() { return <div />; }',
+      'export default function App() {',
+      '  return (',
+      '    <main>',
+      '      <MotionStage id="poster-visual" name="Hero Visual" durationInFrames={180} posterFrame={90}>',
+      '        <StageVisual />',
+      '      </MotionStage>',
+      '    </main>',
+      '  );',
+      '}',
+    ].join('\n');
+
+    const outline = await indexJsxSource('App.jsx', source);
+    expect(outline.symbols.find((s) => s.name === 'VIDEO_CONFIG')).toMatchObject({
+      kind: 'data',
+      detail: 'video config',
+      startLine: 2,
+      endLine: 7,
+    });
+    expect(outline.symbols.find((s) => s.name === '<MotionStage>')).toMatchObject({
+      kind: 'element',
+      startLine: 12,
+      endLine: 14,
+      detail: 'id="poster-visual" name="Hero Visual" 180f poster=90',
+    });
+    expect(outline.symbols.some((s) => s.name === 'App')).toBe(true);
+    expect(outline.symbols.some((s) => s.name === 'TWEAK_DEFAULTS')).toBe(true);
+  });
+
   it('indexes HTML landmarks via parse5 and resolves local <script src> pointers safely', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'codesign-artifact-map-'));
     try {
