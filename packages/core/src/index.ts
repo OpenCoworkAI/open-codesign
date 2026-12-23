@@ -83,6 +83,10 @@ export {
   rewriteUpstreamMessage,
 } from './errors.js';
 export { FRAME_FILES, type FrameName, loadFrameTemplates } from './frames/index.js';
+export {
+  formatUntrustedContext,
+  sliceRawToXmlEscapedEquivBytes,
+} from './lib/context-format.js';
 export type { CoreLogger } from './logger.js';
 export {
   type FormatMemoryContextOptions,
@@ -128,6 +132,7 @@ export {
   IMAGE_EQUIV_BYTES,
   IMAGE_TOKENS,
   type OmittedMarkdownHeading,
+  scanMarkdownHeadings,
   sliceCodePointsSafe,
   sliceToEquivBytes,
   type TruncatedByLinesResult,
@@ -162,8 +167,13 @@ export {
   type InspectWorkspaceFileInput,
   type InspectWorkspaceFn,
   inspectWorkspaceFiles,
+  MAX_ARTIFACT_MAP_SUMMARY_EQUIV_BYTES,
   makeInspectWorkspaceTool,
+  summarizeWorkspaceInspection,
+  type WorkspaceArtifactMap,
+  type WorkspaceFileOutline,
   type WorkspaceInspection,
+  type WorkspaceSymbolEntry,
 } from './tools/inspect-workspace.js';
 export {
   type LayoutIssue,
@@ -288,6 +298,8 @@ export interface GenerateInput {
   memoryContext?: string[] | undefined;
   /** Host-computed design-session context sections for this turn. */
   sessionContext?: string[] | undefined;
+  /** Optional host-computed workspace file/tweak delta since last completed run (budget-degradable). */
+  workspaceChangesContext?: string | undefined;
   /** Optional host-injected workspace inspector for bounded design-oriented inventory. */
   inspectWorkspace?: import('./tools/inspect-workspace.js').InspectWorkspaceFn | undefined;
   /** Absolute path to the current design's workspace on disk. When set, tools

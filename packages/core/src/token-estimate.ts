@@ -282,6 +282,21 @@ function scanOmittedMarkdownHeadings(
 }
 
 /**
+ * Scans Markdown `#`–`###` headings with 1-indexed line numbers while ignoring
+ * headings inside fenced code blocks (backticks or tildes). Shared between
+ * truncation footers and `DESIGN.md` artifact maps.
+ */
+export function scanMarkdownHeadings(
+  source: string,
+  opts: { startLine?: number | undefined; maxHeadings?: number | undefined } = {},
+): OmittedMarkdownHeading[] {
+  const lines = source.split('\n');
+  const startLine = Math.max(1, Math.floor(opts.startLine ?? 1));
+  const maxHeadings = Math.max(1, Math.floor(opts.maxHeadings ?? 16));
+  return scanOmittedMarkdownHeadings(lines, startLine - 1, 0, maxHeadings);
+}
+
+/**
  * Formats a concise truncation footer with bounded omitted Markdown headings and
  * (when readable inside the workspace) either an exact `view_range` hint (only
  * when disk line alignment is verified) or a conservative `view(path)` hint.

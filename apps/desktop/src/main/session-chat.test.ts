@@ -11,11 +11,13 @@ import {
   appendSessionNativeSearchMessage,
   appendSessionToolStatus,
   CHAT_TOOL_STATUS_CUSTOM_TYPE,
+  getLatestAgentBaseline,
   listSessionActiveMessages,
   listSessionChatMessages,
   listSessionComments,
   markSessionCommentsApplied,
   readSessionNativeSearchMessages,
+  recordAgentBaselineIfChanged,
   removeSessionComment,
   seedSessionChatFromSnapshots,
   updateSessionComment,
@@ -658,6 +660,56 @@ describe('session chat JSONL storage', () => {
           },
         },
       ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('persists latest agent workspace baseline incrementally and skips unchanged entries', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'codesign-session-baseline-'));
+    try {
+      const dbPath = path.join(root, 'design-store.json');
+      const db = initSnapshotsDb(dbPath);
+      const design = createDesign(db, 'Baseline test');
+      updateDesignWorkspace(db, design.id, root);
+      const opts = { db, sessionDir: db.sessionDir };
+
+      expect(getLatestAgentBaseline(opts, design.id)).toBeNull();
+
+      const first = {
+        schemaVersion: 1 as const,
+        generationId: 'run-1',
+        capturedAt: '2026-01-01T00:00:00.000Z',
+        entryPath: 'App.jsx',
+        entrySha256: 'abc123',
+        tweakTokens: { accent: '#2563eb' },
+        designMdSha256: 'def456',
+        trackedFileHashes: { 'styles.css': 'ghi789' },
+      };
+      expect(recordAgentBaselineIfChanged(opts, design.id, first)).toBe(true);
+      expect(getLatestAgentBaseline(opts, design.id)).toEqual(first);
+
+      // Identical content under a new generationId is skipped to avoid JSONL bloat.
+      expect(
+        recordAgentBaselineIfChanged(opts, design.id, {
+          ...first,
+          generationId: 'run-2',
+          capturedAt: '2026-01-01T00:01:00.000Z',
+        }),
+      ).toBe(false);
+
+      // Changed token persists and survives cold reopen.
+      const updated = {
+        ...first,
+        generationId: 'run-3',
+        tweakTokens: { accent: '#0d9488' },
+      };
+      expect(recordAgentBaselineIfChanged(opts, design.id, updated)).toBe(true);
+
+      const coldDb = initSnapshotsDb(dbPath);
+      expect(
+        getLatestAgentBaseline({ db: coldDb, sessionDir: coldDb.sessionDir }, design.id),
+      ).toEqual(updated);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
