@@ -518,7 +518,18 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             if (!boundDesign?.workspacePath) return;
             const currentRoot = requireWorkspaceRootForDesign(designId).workspaceRoot;
             const baseline = await captureRawWorkspaceBaseline(currentRoot, id);
-            recordAgentBaselineIfChanged(requireChatStore(), designId, baseline);
+            const recordStatus = recordAgentBaselineIfChanged(
+              requireChatStore(),
+              designId,
+              baseline,
+            );
+            if (recordStatus === 'oversize' || recordStatus === 'invalid') {
+              logIpc.warn('workspace.baseline.record.skip', {
+                generationId: id,
+                designId,
+                reason: recordStatus,
+              });
+            }
           });
         } catch (err) {
           logIpc.warn('workspace.baseline.record.fail', {

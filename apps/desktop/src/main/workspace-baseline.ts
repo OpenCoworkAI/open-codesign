@@ -209,33 +209,40 @@ export function computeWorkspaceChangesSummary(
   current: AgentWorkspaceBaselineV1,
 ): string | null {
   const lines: string[] = [];
+  const prevSkipped = new Set((baseline.skippedFiles ?? []).map((p) => p.toLowerCase()));
   const currentSkipped = new Set((current.skippedFiles ?? []).map((p) => p.toLowerCase()));
 
-  // 1. TWEAK_DEFAULTS changes
-  const prevTokens = baseline.tweakTokens ?? {};
-  const nextTokens = current.tweakTokens ?? {};
-  const allTokenKeys = [
-    ...new Set([...Object.keys(prevTokens), ...Object.keys(nextTokens)]),
-  ].sort();
-  const tweakDiffs: string[] = [];
-  for (const key of allTokenKeys) {
-    const hasPrev = Object.hasOwn(prevTokens, key);
-    const hasNext = Object.hasOwn(nextTokens, key);
-    if (hasPrev && hasNext && prevTokens[key] !== nextTokens[key]) {
-      tweakDiffs.push(
-        `${key}: ${JSON.stringify(prevTokens[key])} -> ${JSON.stringify(nextTokens[key])}`,
-      );
-    } else if (!hasPrev && hasNext) {
-      tweakDiffs.push(`${key}: added ${JSON.stringify(nextTokens[key])}`);
-    } else if (hasPrev && !hasNext) {
-      tweakDiffs.push(`${key}: removed (was ${JSON.stringify(prevTokens[key])})`);
+  // 1. TWEAK_DEFAULTS changes (only when both baseline and current entries were readable)
+  const baselineEntryReadable =
+    baseline.entryPath === null || !prevSkipped.has(baseline.entryPath.toLowerCase());
+  const currentEntryReadable =
+    current.entryPath === null || !currentSkipped.has(current.entryPath.toLowerCase());
+  if (baselineEntryReadable && currentEntryReadable) {
+    const prevTokens = baseline.tweakTokens ?? {};
+    const nextTokens = current.tweakTokens ?? {};
+    const allTokenKeys = [
+      ...new Set([...Object.keys(prevTokens), ...Object.keys(nextTokens)]),
+    ].sort();
+    const tweakDiffs: string[] = [];
+    for (const key of allTokenKeys) {
+      const hasPrev = Object.hasOwn(prevTokens, key);
+      const hasNext = Object.hasOwn(nextTokens, key);
+      if (hasPrev && hasNext && prevTokens[key] !== nextTokens[key]) {
+        tweakDiffs.push(
+          `${key}: ${JSON.stringify(prevTokens[key])} -> ${JSON.stringify(nextTokens[key])}`,
+        );
+      } else if (!hasPrev && hasNext) {
+        tweakDiffs.push(`${key}: added ${JSON.stringify(nextTokens[key])}`);
+      } else if (hasPrev && !hasNext) {
+        tweakDiffs.push(`${key}: removed (was ${JSON.stringify(prevTokens[key])})`);
+      }
     }
-  }
-  if (tweakDiffs.length > 0) {
-    const shown = tweakDiffs.slice(0, MAX_REPORTED_TWEAK_DIFFS);
-    const extra =
-      tweakDiffs.length > shown.length ? ` (+${tweakDiffs.length - shown.length} more)` : '';
-    lines.push(`TWEAK_DEFAULTS changes: ${shown.join('; ')}${extra}`);
+    if (tweakDiffs.length > 0) {
+      const shown = tweakDiffs.slice(0, MAX_REPORTED_TWEAK_DIFFS);
+      const extra =
+        tweakDiffs.length > shown.length ? ` (+${tweakDiffs.length - shown.length} more)` : '';
+      lines.push(`TWEAK_DEFAULTS changes: ${shown.join('; ')}${extra}`);
+    }
   }
 
   // 2. Primary entry changes / entry switch
@@ -281,6 +288,7 @@ export function computeWorkspaceChangesSummary(
   }
   for (const filePath of Object.keys(nextFiles)) {
     if (baseline.entryPath && filePath.toLowerCase() === baseline.entryPath.toLowerCase()) continue;
+    if (prevSkipped.has(filePath.toLowerCase())) continue;
     if (!Object.hasOwn(prevFiles, filePath)) {
       added.push(filePath);
     }

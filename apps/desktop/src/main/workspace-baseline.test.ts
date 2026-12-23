@@ -95,4 +95,32 @@ describe('workspace-baseline capture and edit delta', () => {
       MAX_WORKSPACE_CHANGES_EQUIV_BYTES,
     );
   });
+
+  it('does not emit false tweak removals when current entry is skipped or false additions for previously skipped files', () => {
+    const baseline = {
+      schemaVersion: 1 as const,
+      generationId: 'g1',
+      capturedAt: '2026-01-01T00:00:00.000Z',
+      entryPath: 'App.jsx',
+      entrySha256: 'hash-a',
+      tweakTokens: { accent: '#2563eb', radius: 12 },
+      designMdSha256: null,
+      trackedFileHashes: {},
+      skippedFiles: ['large-helper.js'],
+    };
+    const current = {
+      schemaVersion: 1 as const,
+      generationId: 'g2',
+      capturedAt: '2026-01-01T00:05:00.000Z',
+      entryPath: 'App.jsx',
+      entrySha256: null,
+      tweakTokens: null,
+      designMdSha256: null,
+      trackedFileHashes: { 'large-helper.js': 'hash-now-small' },
+      skippedFiles: ['App.jsx'],
+    };
+
+    const summary = computeWorkspaceChangesSummary(baseline, current);
+    expect(summary).toBeNull();
+  });
 });

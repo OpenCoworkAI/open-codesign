@@ -686,7 +686,7 @@ describe('session chat JSONL storage', () => {
         designMdSha256: 'def456',
         trackedFileHashes: { 'styles.css': 'ghi789' },
       };
-      expect(recordAgentBaselineIfChanged(opts, design.id, first)).toBe(true);
+      expect(recordAgentBaselineIfChanged(opts, design.id, first)).toBe('recorded');
       expect(getLatestAgentBaseline(opts, design.id)).toEqual(first);
 
       // Identical content under a new generationId is skipped to avoid JSONL bloat.
@@ -696,7 +696,7 @@ describe('session chat JSONL storage', () => {
           generationId: 'run-2',
           capturedAt: '2026-01-01T00:01:00.000Z',
         }),
-      ).toBe(false);
+      ).toBe('unchanged');
 
       // Changed token persists and survives cold reopen.
       const updated = {
@@ -704,12 +704,24 @@ describe('session chat JSONL storage', () => {
         generationId: 'run-3',
         tweakTokens: { accent: '#0d9488' },
       };
-      expect(recordAgentBaselineIfChanged(opts, design.id, updated)).toBe(true);
+      expect(recordAgentBaselineIfChanged(opts, design.id, updated)).toBe('recorded');
+
+      // Oversized tweak string values are trimmed cleanly to fit within 8 KB instead of dropping silently.
+      const oversized = {
+        ...updated,
+        generationId: 'run-4',
+        tweakTokens: Object.fromEntries(
+          Array.from({ length: 20 }, (_, i) => [`longKey${i}`, 'v'.repeat(600)]),
+        ),
+      };
+      expect(recordAgentBaselineIfChanged(opts, design.id, oversized)).toBe('recorded');
+      expect(getLatestAgentBaseline(opts, design.id)?.generationId).toBe('run-4');
 
       const coldDb = initSnapshotsDb(dbPath);
       expect(
-        getLatestAgentBaseline({ db: coldDb, sessionDir: coldDb.sessionDir }, design.id),
-      ).toEqual(updated);
+        getLatestAgentBaseline({ db: coldDb, sessionDir: coldDb.sessionDir }, design.id)
+          ?.generationId,
+      ).toBe('run-4');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

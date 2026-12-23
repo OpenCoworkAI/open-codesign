@@ -618,20 +618,61 @@ export function getLatestAgentBaseline(
   return baseline ? structuredClone(baseline) : null;
 }
 
+export type AgentBaselineRecordStatus = 'recorded' | 'unchanged' | 'oversize' | 'invalid';
+
+function baselineByteSize(baseline: AgentWorkspaceBaselineV1): number {
+  return Buffer.byteLength(JSON.stringify(baseline), 'utf8');
+}
+
+function trimBaselineToFit(baseline: AgentWorkspaceBaselineV1): AgentWorkspaceBaselineV1 {
+  if (baselineByteSize(baseline) <= MAX_BASELINE_RECORD_BYTES) return baseline;
+  // Step 1: cap long string tweak values to 160 chars.
+  let candidate: AgentWorkspaceBaselineV1 = baseline;
+  if (candidate.tweakTokens !== null) {
+    const cappedTokens: Record<string, string | number | boolean> = {};
+    for (const [k, v] of Object.entries(candidate.tweakTokens)) {
+      cappedTokens[k] = typeof v === 'string' && v.length > 160 ? v.slice(0, 160) : v;
+    }
+    candidate = { ...candidate, tweakTokens: cappedTokens };
+    if (baselineByteSize(candidate) <= MAX_BASELINE_RECORD_BYTES) return candidate;
+  }
+  // Step 2: drop tweakTokens if still over 8 KB.
+  if (candidate.tweakTokens !== null) {
+    candidate = { ...candidate, tweakTokens: null };
+    if (baselineByteSize(candidate) <= MAX_BASELINE_RECORD_BYTES) return candidate;
+  }
+  // Step 3: trim trackedFileHashes while keeping entry/DESIGN.md hashes.
+  if (candidate.trackedFileHashes !== undefined) {
+    const entries = Object.entries(candidate.trackedFileHashes);
+    const { trackedFileHashes: _droppedHashes, ...withoutTracked } = candidate;
+    while (entries.length > 0) {
+      entries.pop();
+      const next: AgentWorkspaceBaselineV1 =
+        entries.length > 0
+          ? { ...withoutTracked, trackedFileHashes: Object.fromEntries(entries) }
+          : withoutTracked;
+      if (baselineByteSize(next) <= MAX_BASELINE_RECORD_BYTES) return next;
+    }
+    return withoutTracked;
+  }
+  return candidate;
+}
+
 export function recordAgentBaselineIfChanged(
   opts: SessionChatStoreOptions,
   designId: string,
   baseline: AgentWorkspaceBaselineV1,
-): boolean {
+): AgentBaselineRecordStatus {
   const validated = parseAgentBaseline(baseline);
-  if (validated === null) return false;
-  if (Buffer.byteLength(JSON.stringify(validated), 'utf8') > MAX_BASELINE_RECORD_BYTES) {
-    return false;
+  if (validated === null) return 'invalid';
+  const fitted = trimBaselineToFit(validated);
+  if (baselineByteSize(fitted) > MAX_BASELINE_RECORD_BYTES) {
+    return 'oversize';
   }
   const existing = openSession(opts, designId)?.state.latestBaseline ?? null;
-  if (baselinesEqual(existing, validated)) return false;
-  appendCustomEntry(opts, designId, AGENT_BASELINE_CUSTOM_TYPE, validated);
-  return true;
+  if (baselinesEqual(existing, fitted)) return 'unchanged';
+  appendCustomEntry(opts, designId, AGENT_BASELINE_CUSTOM_TYPE, fitted);
+  return 'recorded';
 }
 
 export function sessionChatProjection(opts: SessionChatStoreOptions, designId: string) {
