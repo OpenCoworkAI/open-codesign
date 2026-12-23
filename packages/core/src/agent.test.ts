@@ -316,23 +316,27 @@ vi.mock('./skills/loader.js', async () => {
 
 const streamSimpleMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@earendil-works/pi-ai', () => ({
-  streamSimple: streamSimpleMock,
-  getModel: (provider: string, modelId: string) => ({
-    id: modelId,
-    name: modelId,
-    api: provider === 'anthropic' ? 'anthropic-messages' : 'openai-completions',
-    provider,
-    baseUrl: provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1',
-    reasoning: true,
-    input: provider === 'anthropic' ? (['text', 'image'] as const) : (['text'] as const),
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 200000,
-    maxTokens: 64000,
-  }),
-  getModels: () => [],
-  getProviders: () => [],
-}));
+vi.mock('@earendil-works/pi-ai', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@earendil-works/pi-ai')>();
+  return {
+    ...actual,
+    streamSimple: streamSimpleMock,
+    getModel: (provider: string, modelId: string) => ({
+      id: modelId,
+      name: modelId,
+      api: provider === 'anthropic' ? 'anthropic-messages' : 'openai-completions',
+      provider,
+      baseUrl: provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1',
+      reasoning: true,
+      input: provider === 'anthropic' ? (['text', 'image'] as const) : (['text'] as const),
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 200000,
+      maxTokens: 64000,
+    }),
+    getModels: () => [],
+    getProviders: () => [],
+  };
+});
 
 import {
   aggregateAssistantUsage,
@@ -858,7 +862,7 @@ describe('generateViaAgent()', () => {
     expect(output.warnings?.some((w) => w.includes('Context was trimmed to fit'))).toBe(true);
   });
 
-  it("keeps pi-agent-core's default stream when no request timeout is configured", async () => {
+  it('wraps cloud streams with the idle watchdog without forcing timeoutMs when no request timeout is configured', async () => {
     scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
     await generateViaAgent({
       prompt: 'design a dashboard',
@@ -867,7 +871,163 @@ describe('generateViaAgent()', () => {
       apiKey: 'sk-test',
     });
 
-    expect(agentCalls[0]?.options.streamFn).toBeUndefined();
+    const streamFn = agentCalls[0]?.options.streamFn;
+    expect(streamFn).toBeDefined();
+    const model = agentCalls[0]?.options.initialState?.model;
+    if (streamFn === undefined || model === undefined) throw new Error('expected streamFn');
+    streamSimpleMock.mockResolvedValueOnce((async function* () {})());
+    const context = { messages: [] };
+    const controller = new AbortController();
+    const stream = await streamFn(model, context, {
+      apiKey: 'sk-test',
+      signal: controller.signal,
+    });
+    await stream.result();
+    expect(streamSimpleMock).toHaveBeenCalledWith(
+      model,
+      context,
+      expect.objectContaining({
+        apiKey: 'sk-test',
+        signal: expect.any(AbortSignal),
+        onResponse: expect.any(Function),
+        onNativeEvent: expect.any(Function),
+      }),
+    );
+    expect(streamSimpleMock.mock.calls.at(-1)?.[2]).not.toHaveProperty('timeoutMs');
+  });
+
+  it('disables the idle watchdog when generation timeout is explicitly disabled (0 or int32 max)', async () => {
+    scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+    await generateViaAgent({
+      prompt: 'design a dashboard',
+      history: [],
+      model: { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      apiKey: 'sk-test',
+      requestTimeoutMs: 2_147_483_647,
+    });
+
+    const streamFn = agentCalls[0]?.options.streamFn;
+    expect(streamFn).toBeDefined();
+    const model = agentCalls[0]?.options.initialState?.model;
+    if (streamFn === undefined || model === undefined) throw new Error('expected streamFn');
+    const signal = new AbortController().signal;
+    streamFn(model, { messages: [] }, { apiKey: 'sk-test', signal });
+    // Watchdog is bypassed, so exact signal and timeoutMs are forwarded directly to streamSimple.
+    expect(streamSimpleMock).toHaveBeenCalledWith(
+      model,
+      { messages: [] },
+      { apiKey: 'sk-test', signal, timeoutMs: 2_147_483_647 },
+    );
+  });
+
+  it('recovers from a watchdog Stream read timeout abort via transport_retry', async () => {
+    scriptedAgent = {
+      assistantText: RESPONSE_WITH_ARTIFACT,
+      stopReason: 'aborted',
+      errorMessage: 'Stream read timeout: no events received for 90s',
+      overrideScriptForCallIndex: 1,
+      overrideScript: {
+        assistantText: RESPONSE_WITH_ARTIFACT,
+        stopReason: 'stop',
+      },
+    };
+    const onRetry = vi.fn();
+    const result = await generateViaAgent(
+      {
+        prompt: 'design a dashboard',
+        history: [],
+        model: MODEL,
+        apiKey: 'sk-test',
+      },
+      { onRetry, fs: makeStubFs({ 'App.jsx': SAMPLE_HTML }) },
+    );
+
+    expect(result.artifacts).toHaveLength(1);
+    expect(agentCalls).toHaveLength(2);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry.mock.calls[0]?.[0].reason).toContain('Stream read timeout');
+  });
+
+  it('forwards requestTimeoutMs inside nativeSearch and preserves openai-responses onPayload sanitization through the watchdog', async () => {
+    scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
+    const authorize = vi.fn(async () => {});
+    await generateViaAgent(
+      {
+        prompt: 'research and design a dashboard',
+        history: [],
+        model: { provider: 'openai', modelId: 'gpt-5' },
+        apiKey: 'sk-test',
+        wire: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        requestTimeoutMs: 600_000,
+      },
+      {
+        nativeSearch: {
+          provider: 'openai',
+          maxRequests: 2,
+          authorize,
+          saveSources: vi.fn(async () => {}),
+        },
+      },
+    );
+
+    const streamFn = agentCalls[0]?.options.streamFn;
+    const onPayload = agentCalls[0]?.options.onPayload;
+    const model = agentCalls[0]?.options.initialState?.model;
+    if (!streamFn || !onPayload || !model) throw new Error('expected streamFn, onPayload, model');
+
+    let transformedPayload: unknown;
+    streamSimpleMock.mockImplementationOnce((m, _ctx, opts) => {
+      const inner = (async function* () {
+        transformedPayload = await opts?.onPayload?.(
+          {
+            store: false,
+            input: [
+              { type: 'reasoning', id: 'rs_1' },
+              { role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+            ],
+            tools: [],
+          },
+          m,
+        );
+        yield {
+          type: 'done' as const,
+          reason: 'stop' as const,
+          message: {
+            role: 'assistant' as const,
+            content: [{ type: 'text' as const, text: 'ok' }],
+            api: m.api,
+            provider: m.provider,
+            model: m.id,
+            usage: {
+              input: 1,
+              output: 1,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 2,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: 'stop' as const,
+            timestamp: Date.now(),
+          },
+        };
+      })();
+      return inner;
+    });
+
+    const stream = await streamFn(model, { messages: [] }, { apiKey: 'sk-test', onPayload });
+    const res = await stream.result();
+    expect(res.stopReason).toBe('stop');
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(streamSimpleMock.mock.calls.at(-1)?.[2]).toMatchObject({
+      timeoutMs: 600_000,
+      onResponse: expect.any(Function),
+      onNativeEvent: expect.any(Function),
+    });
+    expect(transformedPayload).toMatchObject({
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
+      tools: [{ type: 'web_search' }],
+    });
   });
 
   it('uses conservative OpenAI-chat compat for DeepInfra agent models', async () => {

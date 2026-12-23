@@ -439,4 +439,43 @@ describe('diagnoseGenerateFailure', () => {
       expect(result[0]?.cause).toBe('diagnostics.cause.relayStreamingBug');
     });
   });
+
+  describe('stream read timeout', () => {
+    it('diagnoses stream read timeout without HTTP status as network-timeout (including on custom openai-responses relays)', () => {
+      const chatResult = diagnoseGenerateFailure({
+        provider: 'custom-opencode',
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        wire: 'openai-chat',
+        message: 'Stream read timeout: no events received for 90s',
+      });
+      expect(chatResult[0]?.category).toBe('network-timeout');
+      expect(chatResult[0]?.cause).toBe('diagnostics.cause.timedOut');
+
+      const responsesResult = diagnoseGenerateFailure({
+        provider: 'openai',
+        baseUrl: 'https://relay.example.com/v1',
+        wire: 'openai-responses',
+        message: 'Stream read timeout: no events received for 90s',
+      });
+      expect(responsesResult[0]?.category).toBe('network-timeout');
+      expect(responsesResult[0]?.cause).toBe('diagnostics.cause.timedOut');
+    });
+
+    it('does not misclassify HTTP 4xx read-timeout validation errors as network-timeout', () => {
+      const withStatus = diagnoseGenerateFailure({
+        provider: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        status: 400,
+        message: 'invalid read timeout parameter',
+      });
+      expect(withStatus[0]?.category).not.toBe('network-timeout');
+
+      const withPrefixOnly = diagnoseGenerateFailure({
+        provider: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        message: '400 invalid read timeout parameter',
+      });
+      expect(withPrefixOnly[0]?.category).not.toBe('network-timeout');
+    });
+  });
 });

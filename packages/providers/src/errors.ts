@@ -285,6 +285,10 @@ export function classifyRecoveryCategory(
     }
   }
 
+  if (status === undefined && /\bread[ _-]?timeout\b/.test(msg)) {
+    return 'network_timeout';
+  }
+
   if (
     msg.includes('model') &&
     (msg.includes('not found') || msg.includes('not exist') || msg.includes('does not exist'))
