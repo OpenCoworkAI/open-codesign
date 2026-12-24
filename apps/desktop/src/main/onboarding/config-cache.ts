@@ -1,8 +1,11 @@
 import {
   CodesignError,
   type Config,
+  type ConfigV3,
   ERROR_CODES,
+  hydrateConfig,
   type OnboardingState,
+  toPersistedV3,
 } from '@open-codesign/shared';
 import { readConfig, writeConfig } from '../config';
 import { decryptSecret, migrateSecrets } from '../keychain';
@@ -55,6 +58,30 @@ export function getCachedConfig(): Config | null {
     );
   }
   return cachedConfig;
+}
+
+/**
+ * Patch the current persisted v3 config while preserving unrelated top-level
+ * blocks such as `webSearch` and `imageGeneration`.
+ */
+export function buildPatchedConfig(
+  base: Config | null,
+  patch: Partial<Omit<ConfigV3, 'version'>>,
+): Config {
+  const current: ConfigV3 = base
+    ? toPersistedV3(base)
+    : {
+        version: 3,
+        activeProvider: '',
+        activeModel: '',
+        secrets: {},
+        providers: {},
+      };
+  return hydrateConfig({
+    ...current,
+    ...patch,
+    version: 3,
+  });
 }
 
 export function getApiKeyForProvider(provider: string): string {

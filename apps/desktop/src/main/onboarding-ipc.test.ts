@@ -1969,6 +1969,17 @@ describe('web search settings survive unrelated config saves', () => {
         anthropic: { ciphertext: 'enc:anthropic-fixture' },
         tavily: { ciphertext: 'enc:tavily-fixture' },
       },
+      imageGeneration: {
+        schemaVersion: 1,
+        enabled: true,
+        provider: 'openai',
+        credentialMode: 'custom',
+        model: 'gpt-image-1',
+        quality: 'auto',
+        size: 'auto',
+        outputFormat: 'png',
+        apiKey: { ciphertext: 'enc:image-custom-fixture' },
+      },
       ...(webSearch ? { webSearch } : {}),
     });
     const imported = { ...BUILTIN_PROVIDERS.openai, id: 'imported-fixture', builtin: false };
@@ -2043,16 +2054,35 @@ describe('web search settings survive unrelated config saves', () => {
       if (!saved) throw new Error(`Missing config for ${operation}`);
       expect({ operation, webSearch: saved.webSearch }).toEqual({ operation, webSearch });
       expect(cache.getCachedConfig()?.webSearch, operation).toEqual(webSearch);
+      expect({ operation, imageGeneration: saved.imageGeneration }).toEqual({
+        operation,
+        imageGeneration: cfg.imageGeneration,
+      });
+      expect(cache.getCachedConfig()?.imageGeneration, operation).toEqual(cfg.imageGeneration);
       expect(saved.secrets['tavily'], operation).toEqual(cfg.secrets['tavily']);
       expect(parseConfigFlexible(toPersistedV3(saved)).webSearch, operation).toEqual(webSearch);
+      expect(parseConfigFlexible(toPersistedV3(saved)).imageGeneration, operation).toEqual(
+        cfg.imageGeneration,
+      );
     }
   });
 
-  it('retains Tavily credentials and web settings when the last model provider is deleted', async () => {
+  it('retains Tavily credentials, web settings, and imageGeneration when the last model provider is deleted', async () => {
     const { BUILTIN_PROVIDERS, hydrateConfig } = await import('@open-codesign/shared');
     const { getCachedConfig, setCachedConfig } = await import('./onboarding/config-cache');
     const { runDeleteProvider } = await import('./onboarding/providers-crud');
     const webSearch = { enabled: true, maxCalls: 12, timeoutMs: 15000, maxChars: 10000 };
+    const imageGeneration = {
+      schemaVersion: 1 as const,
+      enabled: true,
+      provider: 'openai' as const,
+      credentialMode: 'custom' as const,
+      model: 'gpt-image-1',
+      quality: 'auto' as const,
+      size: 'auto' as const,
+      outputFormat: 'png' as const,
+      apiKey: { ciphertext: 'enc:image-fixture' },
+    };
     setCachedConfig(
       hydrateConfig({
         version: 3,
@@ -2064,6 +2094,7 @@ describe('web search settings survive unrelated config saves', () => {
           tavily: { ciphertext: 'enc:tavily-fixture' },
         },
         webSearch,
+        imageGeneration,
       }),
     );
     await runDeleteProvider('openai');
@@ -2073,7 +2104,87 @@ describe('web search settings survive unrelated config saves', () => {
       providers: {},
       secrets: { tavily: { ciphertext: 'enc:tavily-fixture' } },
       webSearch,
+      imageGeneration,
     });
     expect(getCachedConfig()?.secrets['openai']).toBeUndefined();
+  });
+
+  it('strips custom imageGeneration apiKey on reset-onboarding while keeping non-secret settings', async () => {
+    const { BUILTIN_PROVIDERS, hydrateConfig } = await import('@open-codesign/shared');
+    const { getCachedConfig, setCachedConfig } = await import('./onboarding/config-cache');
+    const { runResetOnboarding } = await import('./onboarding/storage');
+    const { writeConfig } = await import('./config');
+    setCachedConfig(
+      hydrateConfig({
+        version: 3,
+        activeProvider: 'openai',
+        activeModel: 'gpt-test',
+        providers: { openai: BUILTIN_PROVIDERS.openai },
+        secrets: { openai: { ciphertext: 'enc:fixture-key' } },
+        imageGeneration: {
+          schemaVersion: 1,
+          enabled: true,
+          provider: 'openai',
+          credentialMode: 'custom',
+          model: 'gpt-image-1',
+          quality: 'auto',
+          size: 'auto',
+          outputFormat: 'png',
+          apiKey: { ciphertext: 'enc:image-secret' },
+        },
+      }),
+    );
+    vi.mocked(writeConfig).mockClear();
+
+    await runResetOnboarding();
+
+    const saved = vi.mocked(writeConfig).mock.calls.at(-1)?.[0];
+    expect(saved?.secrets).toEqual({});
+    expect(saved?.imageGeneration).toEqual({
+      schemaVersion: 1,
+      enabled: true,
+      provider: 'openai',
+      credentialMode: 'custom',
+      model: 'gpt-image-1',
+      quality: 'auto',
+      size: 'auto',
+      outputFormat: 'png',
+    });
+    expect(getCachedConfig()?.imageGeneration?.apiKey).toBeUndefined();
+  });
+
+  it('gates settings:v1:open-folder to approved directories and rejects files or outside paths', async () => {
+    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { runOpenFolder } = await import('./onboarding/storage');
+    const { buildAppPathsForLocations } = await import('./storage-settings');
+    const { shell } = await import('./electron-runtime');
+
+    const root = await mkdtemp(join(tmpdir(), 'open-codesign-open-folder-'));
+    try {
+      vi.mocked(buildAppPathsForLocations).mockReturnValue({
+        config: join(root, 'config.toml'),
+        configFolder: root,
+        logs: join(root, 'main.log'),
+        logsFolder: root,
+        data: root,
+      });
+      const fileInRoot = join(root, 'script.sh');
+      await writeFile(fileInRoot, 'echo hi', 'utf8');
+
+      await expect(runOpenFolder('/etc')).rejects.toThrow(/outside allowlist/i);
+      await expect(runOpenFolder(join(root, '..', 'outside'))).rejects.toThrow(
+        /outside allowlist/i,
+      );
+      await expect(runOpenFolder(fileInRoot)).rejects.toThrow(/only opens directories/i);
+
+      vi.mocked(shell.openPath).mockResolvedValueOnce('');
+      await expect(runOpenFolder(root)).resolves.toBeUndefined();
+      expect(shell.openPath).toHaveBeenCalled();
+    } finally {
+      vi.mocked(buildAppPathsForLocations).mockReturnValue({} as never);
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

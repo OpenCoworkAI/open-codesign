@@ -76,7 +76,9 @@ vi.mock('./electron-runtime', () => ({
 
 vi.mock('./storage-settings', () => ({
   getActiveStorageLocations: vi.fn(() => ({})),
+  getStorageRecoveryWarnings: vi.fn(() => []),
   initStorageSettings: vi.fn(() => ({})),
+  initStorageSettingsForBoot: vi.fn(() => ({})),
 }));
 
 import { createRuntimeTextEditorFs } from './index';

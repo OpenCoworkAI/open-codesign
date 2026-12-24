@@ -871,4 +871,15 @@ describe('diagnostics:v1:showItemInFolder allowlist', () => {
       /path outside allowlist/,
     );
   });
+
+  it('rejects parent-segment traversal that starts with an allowed prefix', () => {
+    const db = initInMemoryDb();
+    registerDiagnosticsIpc(db);
+    expect(() => invoke('diagnostics:v1:showItemInFolder', '/tmp/../etc/passwd')).toThrow(
+      /path outside allowlist/,
+    );
+    expect(() => invoke('diagnostics:v1:showItemInFolder', '/tmp/sub/../../etc/passwd')).toThrow(
+      /path outside allowlist/,
+    );
+  });
 });

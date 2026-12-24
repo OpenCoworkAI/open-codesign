@@ -81,6 +81,19 @@ describe('buildHtmlDocument', () => {
     expect(out).not.toContain('<svg>\n<path');
   });
 
+  it('preserves adjacent and minified raw blocks without leaking placeholders during prettify', () => {
+    const compact =
+      '<!doctype html><html><head><style>.a{color:red}</style><script>const x="$& $$";</script></head><body><pre>a<b>c</b></pre><textarea>__CODESIGN_RAW_BLOCK_0__</textarea><script>console.log(1)</script></body></html>';
+    const out = buildHtmlDocument(compact, { prettify: true, sourcePath: 'index.html' });
+
+    expect(out).not.toContain('__CODESIGN_RAW_BLOCK_1__');
+    expect(out).toContain('<style>.a{color:red}</style>');
+    expect(out).toContain('<script>const x="$& $$";</script>');
+    expect(out).toContain('<pre>a<b>c</b></pre>');
+    expect(out).toContain('<textarea>__CODESIGN_RAW_BLOCK_0__</textarea>');
+    expect(out).toContain('<script>console.log(1)</script>');
+  });
+
   it('writes a self-contained HTML file with local assets inlined', async () => {
     const dest = join(tempDir, 'out.html');
     await exportHtml('<img src="assets/logo.svg">', dest, {

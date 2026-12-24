@@ -250,18 +250,92 @@ export async function renderNativeSlides(
               parent = parent.parentElement;
             }
           }
-          const state = window as unknown as { __pptxRestorePage?: () => void };
+          const state = window as unknown as {
+            __pptxRestorePage?: () => void;
+            __pptxSlideActivation?: {
+              display: string;
+              activeClasses: string[];
+              otherClasses: string[];
+              marks: Array<{ name: string; shown: string | null; other: string | null }>;
+            } | null;
+          };
           const original = [...ancestors, ...slides].map((el) => ({
             el,
-            style: el.getAttribute('style'),
-            className: el.getAttribute('class'),
+            attrs: el
+              .getAttributeNames()
+              .map((name) => [name, el.getAttribute(name)] as [string, string | null]),
           }));
+          const visibleSlides = slides.filter((el) => getComputedStyle(el).display !== 'none');
+          let activation: {
+            display: string;
+            activeClasses: string[];
+            otherClasses: string[];
+            marks: Array<{ name: string; shown: string | null; other: string | null }>;
+          } | null = null;
+          if (slides.length >= 2 && visibleSlides.length === 1) {
+            const active = visibleSlides[0] as HTMLElement;
+            const others = slides.filter((el) => el !== active);
+            const hidesActive = (change: () => void): boolean => {
+              const saved = active
+                .getAttributeNames()
+                .map((name) => [name, active.getAttribute(name)] as [string, string | null]);
+              active.style.transition = 'none';
+              change();
+              const style = getComputedStyle(active);
+              const hidden =
+                style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0';
+              for (const name of active.getAttributeNames()) active.removeAttribute(name);
+              for (const [name, value] of saved) {
+                if (value !== null) active.setAttribute(name, value);
+              }
+              return hidden;
+            };
+            const setMark = (el: Element, name: string, value: string | null): void => {
+              if (value === null) el.removeAttribute(name);
+              else el.setAttribute(name, value);
+            };
+            const firstOther = others[0] as HTMLElement;
+            const activeClasses = Array.from(active.classList).filter(
+              (name) =>
+                others.every((el) => !el.classList.contains(name)) &&
+                hidesActive(() => active.classList.remove(name)),
+            );
+            const otherClasses = Array.from(firstOther.classList).filter(
+              (name) =>
+                !active.classList.contains(name) &&
+                others.every((el) => el.classList.contains(name)) &&
+                hidesActive(() => active.classList.add(name)),
+            );
+            const marks = Array.from(new Set(slides.flatMap((el) => el.getAttributeNames())))
+              .filter(
+                (name) =>
+                  name !== 'class' && name !== 'style' && !name.startsWith('data-codesign-pptx-'),
+              )
+              .map((name) => ({
+                name,
+                shown: active.getAttribute(name),
+                other: firstOther.getAttribute(name),
+              }))
+              .filter(
+                (mark) =>
+                  mark.shown !== mark.other &&
+                  others.every((el) => el.getAttribute(mark.name) === mark.other) &&
+                  hidesActive(() => setMark(active, mark.name, mark.other)),
+              );
+            activation = {
+              display: getComputedStyle(active).display,
+              activeClasses,
+              otherClasses,
+              marks,
+            };
+          }
+          state.__pptxSlideActivation = activation;
           state.__pptxRestorePage = () => {
-            for (const { el, style, className } of original) {
-              if (style === null) el.removeAttribute('style');
-              else el.setAttribute('style', style);
-              if (className === null) el.removeAttribute('class');
-              else el.setAttribute('class', className);
+            for (const { el, attrs } of original) {
+              for (const name of el.getAttributeNames()) el.removeAttribute(name);
+              for (const [name, value] of attrs) {
+                if (value !== null) el.setAttribute(name, value);
+              }
             }
           };
           return { count: slides.length, fallback, poster };
@@ -333,15 +407,34 @@ export async function renderNativeSlides(
       const pageIndex = navigation.length ? 0 : index;
       await page.evaluate(
         (input) => {
-          const state = window as unknown as { __pptxRestorePage?: () => void };
+          const state = window as unknown as {
+            __pptxRestorePage?: () => void;
+            __pptxSlideActivation?: {
+              display: string;
+              activeClasses: string[];
+              otherClasses: string[];
+              marks: Array<{ name: string; shown: string | null; other: string | null }>;
+            } | null;
+          };
           state.__pptxRestorePage?.();
           const el = document.querySelector<HTMLElement>(
             `[data-codesign-pptx-page="${input.index}"]`,
           );
           if (!(el instanceof HTMLElement))
             throw new Error('PPTX slide container changed or is not an HTML element.');
-          for (const other of document.querySelectorAll<HTMLElement>('[data-codesign-pptx-page]'))
-            if (other !== el) other.style.setProperty('display', 'none', 'important');
+          const activation = state.__pptxSlideActivation ?? null;
+          for (const other of document.querySelectorAll<HTMLElement>('[data-codesign-pptx-page]')) {
+            if (other === el) continue;
+            if (activation !== null) {
+              other.classList.remove(...activation.activeClasses);
+              other.classList.add(...activation.otherClasses);
+              for (const mark of activation.marks) {
+                if (mark.other === null) other.removeAttribute(mark.name);
+                else other.setAttribute(mark.name, mark.other);
+              }
+            }
+            other.style.setProperty('display', 'none', 'important');
+          }
           // The export document is private. Remove preview-only ancestor transforms, not design transforms inside a slide.
           for (let parent = el.parentElement; parent; parent = parent.parentElement) {
             for (const property of [
@@ -364,9 +457,21 @@ export async function renderNativeSlides(
             if (getComputedStyle(parent).display === 'none')
               parent.style.setProperty('display', 'block', 'important');
           }
+          if (activation !== null) {
+            el.classList.remove(...activation.otherClasses);
+            el.classList.add(...activation.activeClasses);
+            for (const mark of activation.marks) {
+              if (mark.shown === null) el.removeAttribute(mark.name);
+              else el.setAttribute(mark.name, mark.shown);
+            }
+          }
           if (getComputedStyle(el).display === 'none') el.classList.add('active');
           if (getComputedStyle(el).display === 'none')
-            el.style.setProperty('display', 'block', 'important');
+            el.style.setProperty(
+              'display',
+              activation?.display && activation.display !== 'none' ? activation.display : 'block',
+              'important',
+            );
           const s = getComputedStyle(el);
           const px = (value: string) => Number.parseFloat(value) || 0;
           const contentBox = s.boxSizing !== 'border-box';
