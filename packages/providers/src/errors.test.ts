@@ -239,4 +239,20 @@ describe('normalizeProviderError', () => {
       expect(result.upstream_message).not.toContain('AKIA0000');
     }
   });
+
+  it('classifies stream read timeout without HTTP status as network_timeout without matching HTTP 400 validation errors', () => {
+    const stalled = normalizeProviderError(
+      new Error('Stream read timeout: no events received for 90s'),
+      'custom-opencode',
+      2,
+    );
+    expect(stalled.recovery_category).toBe('network_timeout');
+
+    const badParam = normalizeProviderError(
+      { status: 400, message: '400 invalid read timeout parameter' },
+      'openai',
+      0,
+    );
+    expect(badParam.recovery_category).not.toBe('network_timeout');
+  });
 });

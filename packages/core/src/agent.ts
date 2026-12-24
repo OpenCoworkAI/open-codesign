@@ -93,6 +93,10 @@ import {
   recordScaffold,
 } from './resource-state.js';
 import { buildRunProtocolPreflight, type RunProtocolState } from './run-protocol.js';
+import {
+  resolveStreamWatchdogTimeouts,
+  wrapStreamWithIdleWatchdog,
+} from './stream-idle-watchdog.js';
 import { createToolLoopGuard } from './tool-loop-guard.js';
 import { availableToolNames } from './tool-manifest.js';
 import { makeAskTool } from './tools/ask.js';
@@ -1458,10 +1462,50 @@ async function generateViaAgentInternal(
     deps.onEvent?.(event);
   };
   const requestTimeoutMs = input.requestTimeoutMs;
+  const validRequestTimeoutMs =
+    typeof requestTimeoutMs === 'number' &&
+    Number.isFinite(requestTimeoutMs) &&
+    requestTimeoutMs > 0
+      ? requestTimeoutMs
+      : undefined;
+  const watchdogTimeouts = resolveStreamWatchdogTimeouts(requestTimeoutMs, piModel.baseUrl);
+  const rawBaseStream =
+    validRequestTimeoutMs !== undefined
+      ? (
+          model: Parameters<typeof streamSimple>[0],
+          context: Parameters<typeof streamSimple>[1],
+          options?: Parameters<typeof streamSimple>[2],
+        ) => streamSimple(model, context, { ...options, timeoutMs: validRequestTimeoutMs })
+      : streamSimple;
+  const guardedBaseStream =
+    watchdogTimeouts !== undefined
+      ? wrapStreamWithIdleWatchdog(rawBaseStream, {
+          idleTimeoutMs: watchdogTimeouts.idleTimeoutMs,
+          firstEventTimeoutMs: watchdogTimeouts.firstEventTimeoutMs,
+          onStall: ({ idleTimeoutMs, eventCount, phase }) => {
+            log.warn('[generate] step=stream_idle_timeout', {
+              ...ctx,
+              idleTimeoutMs,
+              eventCount,
+              phase,
+            });
+          },
+        })
+      : rawBaseStream;
 
   // Factory for creating agents with a given message history. Used for both
   // the initial agent and retry agents that continue the interrupted transcript.
-  const nativeStream = deps.nativeSearch ? createNativeSearchStream(deps.nativeSearch) : undefined;
+  // Wrap the underlying HTTP stream INSIDE nativeSearch so user permission
+  // prompts (`authorize`), server-side web search events, and `pause_turn`
+  // continuations are never falsely killed or discarded by the idle watchdog.
+  const nativeStream = deps.nativeSearch
+    ? createNativeSearchStream(deps.nativeSearch, guardedBaseStream)
+    : undefined;
+  const agentStreamFn =
+    nativeStream ??
+    (validRequestTimeoutMs !== undefined || watchdogTimeouts !== undefined
+      ? guardedBaseStream
+      : undefined);
   const availableConversationTokens = Math.max(
     0,
     piModel.contextWindow - budget.outputReserve - budget.systemTokens - budget.toolTokens,
@@ -1544,15 +1588,7 @@ async function generateViaAgentInternal(
             return initialApiKey || 'open-codesign-keyless';
           },
       ...(onPayload !== undefined ? { onPayload } : {}),
-      ...(requestTimeoutMs !== undefined || nativeStream !== undefined
-        ? {
-            streamFn: (model, context, options) =>
-              (nativeStream ?? streamSimple)(model, context, {
-                ...options,
-                ...(requestTimeoutMs !== undefined ? { timeoutMs: requestTimeoutMs } : {}),
-              }),
-          }
-        : {}),
+      ...(agentStreamFn !== undefined ? { streamFn: agentStreamFn } : {}),
     });
     retryAgent.subscribe((event) => {
       if (event.type === 'agent_end') agentsWithEndEvent.add(retryAgent);

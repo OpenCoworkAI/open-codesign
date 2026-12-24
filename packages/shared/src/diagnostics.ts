@@ -546,6 +546,20 @@ export function diagnoseGenerateFailure(ctx: GenerateFailureContext): Diagnostic
     ];
   }
 
+  if (status === undefined && /\bread[ _-]?timeout\b/i.test(message)) {
+    const bounded = message.trimStart().slice(0, 32_768);
+    const hasHttpErrorStatus =
+      /^(?:http[ \t]+)?[45]\d\d\b/i.test(bounded) ||
+      /\bhttp(?:[ \t]+status)?[ \t]*[:=][ \t]*[45]\d\d\b/i.test(bounded) ||
+      /\bhttp(?:[ \t]+status)?[ \t]+[45]\d\d\b/i.test(bounded);
+    if (!hasHttpErrorStatus) {
+      return diagnose('ETIMEDOUT', {
+        provider: ctx.provider,
+        baseUrl: ctx.baseUrl ?? '',
+      });
+    }
+  }
+
   if (
     status === undefined &&
     (looksLikeTruncatedStream(message) || message.includes('connection error'))
