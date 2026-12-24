@@ -49,9 +49,9 @@ describe('resource finalization gate', () => {
     ).toEqual([]);
   });
 
-  it('surfaces optional skill quality misses as warnings instead of blocking artifacts', () => {
+  it('does not emit brittle keyword-regex warnings when craft-polish or chart-rendering are loaded', () => {
     const state = cloneResourceState(undefined);
-    state.loadedSkills.push('craft-polish');
+    state.loadedSkills.push('craft-polish', 'chart-rendering');
     recordMutation(state);
     recordDone(state, { status: 'ok', path: 'App.jsx', errorCount: 0 });
 
@@ -59,13 +59,11 @@ describe('resource finalization gate', () => {
       assertFinalizationGate({
         state,
         fs: makeFs({
-          'App.jsx': 'export default function App() { return <button>Save</button>; }',
+          'App.jsx': 'export default function App() { return <button>保存</button>; }',
         }),
         enforce: true,
       }),
-    ).toEqual([
-      'Loaded skill craft-polish, but App.jsx is missing basic focus, hover, or non-happy-path state signals.',
-    ]);
+    ).toEqual([]);
   });
 
   it('keeps a generated artifact available when done was skipped', () => {

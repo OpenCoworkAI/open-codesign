@@ -27,7 +27,8 @@ describe('run protocol preflight', () => {
 
     expect(result.requiresClarification).toBe(false);
     expect(result.clarificationQuestions).toEqual([]);
-    expect(result.requiresTodosBeforeMutation).toBe(true);
+    expect(result.requiresTodosBeforeMutation).toBe(false);
+    expect(result.preflightNotes).toEqual(['fresh-empty-workspace']);
   });
 
   it('does not ask generic local questions for non-creation operational prompts', () => {
@@ -39,7 +40,8 @@ describe('run protocol preflight', () => {
 
     expect(result.requiresClarification).toBe(false);
     expect(result.clarificationQuestions).toEqual([]);
-    expect(result.requiresTodosBeforeMutation).toBe(true);
+    expect(result.requiresTodosBeforeMutation).toBe(false);
+    expect(result.preflightNotes).toEqual(['fresh-empty-workspace']);
   });
 
   it('does not ask for a specific Apple Watch run coach brief', () => {
@@ -52,7 +54,8 @@ describe('run protocol preflight', () => {
 
     expect(result.requiresClarification).toBe(false);
     expect(result.clarificationQuestions).toEqual([]);
-    expect(result.requiresTodosBeforeMutation).toBe(true);
+    expect(result.requiresTodosBeforeMutation).toBe(false);
+    expect(result.preflightNotes).toEqual(['fresh-empty-workspace']);
   });
 
   it('uses router-authored questions and dedupes them by id', () => {
@@ -105,7 +108,8 @@ describe('run protocol preflight', () => {
 
     expect(result.requiresClarification).toBe(false);
     expect(result.clarificationQuestions).toEqual([]);
-    expect(result.requiresTodosBeforeMutation).toBe(true);
+    expect(result.requiresTodosBeforeMutation).toBe(false);
+    expect(result.preflightNotes).toEqual(['fresh-empty-workspace']);
   });
 
   it('keeps non-source clarification questions even with attached references', () => {
