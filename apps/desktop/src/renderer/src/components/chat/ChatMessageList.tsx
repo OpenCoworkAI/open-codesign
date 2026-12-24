@@ -133,10 +133,13 @@ export function ChatMessageList({
   const storeDesignId = useCodesignStore((s) => s.currentDesignId);
   const bottomRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const scrollContainerRef = useRef<HTMLElement | null>(null);
   const [scrollContainer, setScrollContainer] = useState<HTMLElement | null>(null);
 
   const setScrollContentRef = useCallback((node: HTMLDivElement | null) => {
-    setScrollContainer(node?.parentElement ?? null);
+    const parent = node?.parentElement ?? null;
+    scrollContainerRef.current = parent;
+    setScrollContainer(parent);
   }, []);
 
   const explicitDesignId = designId !== undefined ? designId : storeDesignId;
@@ -167,7 +170,12 @@ export function ChatMessageList({
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally re-scrolls on new messages, streaming text, or design switch
   useEffect(() => {
     if (!stickToBottomRef.current) return;
-    bottomRef.current?.scrollIntoView({ block: 'end' });
+    // AskModal renders below ChatMessageList in the same scroll container; scrolling
+    // bottomRef above it would push an active permission/clarification card below the fold.
+    const askPanel = scrollContainerRef.current?.querySelector<HTMLElement>(
+      '[data-codesign-ask-panel]',
+    );
+    (askPanel ?? bottomRef.current)?.scrollIntoView({ block: 'end' });
   }, [messages.length, streamingText, effectiveDesignId, pendingToolCalls?.length]);
 
   if (loading && messages.length === 0 && !streamingText) {
@@ -190,22 +198,36 @@ export function ChatMessageList({
     usage?: UsageTotals;
   } | null = null;
 
-  const flush = () => {
+  const flush = (nextMessageIndex: number) => {
     if (!bucket || bucket.calls.length === 0) {
       bucket = null;
       return;
     }
     const cur = bucket;
+    let sawDeliveryOrReply = false;
+    let sawTurnError = false;
+    for (let j = nextMessageIndex; j < messages.length; j += 1) {
+      const upcoming = messages[j];
+      if (!upcoming) continue;
+      if (upcoming.kind === 'user') break;
+      if (upcoming.kind === 'error') sawTurnError = true;
+      if (upcoming.kind === 'assistant_text' || upcoming.kind === 'artifact_delivered') {
+        sawDeliveryOrReply = true;
+      }
+    }
+    const turnRecovered = sawDeliveryOrReply && !sawTurnError;
     items.push({
       key: `tc-${cur.firstSeq}-${items.length}`,
-      node: <WorkingCard calls={cur.calls} />,
+      node: <WorkingCard calls={cur.calls} recovered={turnRecovered} />,
       ...(cur.runId !== undefined ? { runId: cur.runId } : {}),
       ...(cur.usage !== undefined ? { usage: cur.usage } : {}),
     });
     bucket = null;
   };
 
-  for (const msg of messages) {
+  for (let msgIndex = 0; msgIndex < messages.length; msgIndex += 1) {
+    const msg = messages[msgIndex];
+    if (!msg) continue;
     if (msg.kind === 'tool_call') {
       const call = (msg.payload as ChatToolCallPayload) ?? null;
       if (!call) continue;
@@ -217,7 +239,7 @@ export function ChatMessageList({
       continue;
     }
 
-    flush();
+    flush(msgIndex);
 
     if (msg.kind === 'user') {
       const p = msg.payload as Partial<ChatUserPayload> | undefined;
@@ -276,7 +298,7 @@ export function ChatMessageList({
     }
   }
 
-  flush();
+  flush(messages.length);
 
   const lastIndexByRun = new Map<string, number>();
   const usageByRun = new Map<string, UsageTotals>();

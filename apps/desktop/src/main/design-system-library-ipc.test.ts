@@ -15,7 +15,7 @@ import {
   registerDesignSystemLibraryIpc,
 } from './design-system-library-ipc';
 import { defaultDesignMd } from './design-system-sample';
-import { app } from './electron-runtime';
+import { app, BrowserWindow, dialog } from './electron-runtime';
 import { resolveBundledTemplatesDir } from './ensure-user-templates';
 import { getDesign, initInMemoryDb, listSnapshots } from './snapshots-db';
 
@@ -23,6 +23,11 @@ type Handler = (event: unknown, raw: unknown) => Promise<unknown>;
 const handlers = vi.hoisted(() => new Map<string, Handler>());
 vi.mock('./electron-runtime', () => ({
   app: { getPath: vi.fn() },
+  BrowserWindow: {
+    fromWebContents: vi.fn(() => null),
+    getFocusedWindow: vi.fn(() => null),
+    getAllWindows: vi.fn(() => []),
+  },
   dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
   ipcMain: { handle: (channel: string, handler: Handler) => handlers.set(channel, handler) },
 }));
@@ -340,5 +345,47 @@ describe('design system IPC', () => {
     })) as LibraryDesignSystemDetail;
     expect(reset.system.sampleMode).toBe('generated');
     expect(listSnapshots(db, editor.id)).toHaveLength(beforeCount + 1);
+  });
+
+  it('binds the sender BrowserWindow as parent for import-directory, import, and export dialogs', async () => {
+    handlers.clear();
+    registerDesignSystemLibraryIpc(db, library, preview);
+
+    const ownerWindow = { isDestroyed: () => false } as unknown as Electron.BrowserWindow;
+    const sender = { id: 99 };
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(ownerWindow);
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] });
+
+    const importDirHandler = handlers.get('design-systems:v1:import-directory');
+    if (!importDirHandler) throw new Error('Missing import-directory');
+    await expect(importDirHandler({ sender }, { schemaVersion: 1 })).resolves.toEqual({
+      status: 'canceled',
+    });
+    expect(dialog.showOpenDialog).toHaveBeenLastCalledWith(ownerWindow, {
+      properties: ['openDirectory'],
+    });
+
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(ownerWindow);
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    const importHandler = handlers.get('design-systems:v1:import');
+    if (!importHandler) throw new Error('Missing import');
+    await expect(importHandler({ sender }, { schemaVersion: 1 })).resolves.toBeNull();
+    expect(dialog.showOpenDialog).toHaveBeenLastCalledWith(ownerWindow, {
+      properties: ['openFile'],
+      filters: [{ name: 'DESIGN.md', extensions: ['md'] }],
+    });
+
+    const created = await library.create({ name: 'Owned Export' });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(ownerWindow);
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: true, filePath: '' });
+    const exportHandler = handlers.get('design-systems:v1:export');
+    if (!exportHandler) throw new Error('Missing export');
+    await expect(
+      exportHandler({ sender }, { schemaVersion: 1, id: created.system.id }),
+    ).resolves.toBeNull();
+    expect(dialog.showSaveDialog).toHaveBeenLastCalledWith(ownerWindow, {
+      defaultPath: 'DESIGN.md',
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
   });
 });
