@@ -2153,6 +2153,7 @@ describe('generateViaAgent()', () => {
       'skill',
       'scaffold',
       'inspect_workspace',
+      'explore_context',
       'str_replace_based_edit_tool',
       'decompose_to_ui_kit',
       'verify_ui_kit_parity',

@@ -93,6 +93,7 @@ import { collectResourceManifest } from './resource-manifest.js';
 import { assertFinalizationGate, cloneResourceState } from './resource-state.js';
 import { createToolLoopGuard } from './tool-loop-guard.js';
 import type { DoneDetails, DoneRuntimeVerifier } from './tools/done.js';
+import type { ExploreContextUsage } from './tools/explore-context.js';
 import type { GenerateImageAssetFn } from './tools/generate-image-asset.js';
 import type { TextEditorFsCallbacks } from './tools/text-editor.js';
 import type { JudgeVisualParityFn, RenderUiKitFn } from './tools/verify-ui-kit-visual-parity.js';
@@ -164,6 +165,8 @@ export interface GenerateViaAgentDeps {
   onAggressivePrune?: (() => void) | undefined;
   /** Called after the agent finishes with the full conversation messages. */
   onComplete?: ((messages: AgentMessage[]) => void) | undefined;
+  /** Opt-out toggle for the read-only `explore_context` sub-context tool (useful for A/B evals). */
+  disableExploreContext?: boolean | undefined;
 }
 
 /**
@@ -264,6 +267,41 @@ async function generateViaAgentInternal(
 
   const loadedSkills = new Set<string>();
   const viewedFullFileCounts = new Map<string, number>();
+  const subagentUsage: ExploreContextUsage = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+  };
+  let capturedGetApiKeyError: unknown = null;
+  const resolveRuntimeApiKey = input.getApiKey
+    ? async () => {
+        try {
+          assertNotCancelled();
+          const key = await input.getApiKey?.();
+          assertNotCancelled();
+          const trimmedKey = key?.trim() ?? '';
+          if (trimmedKey.length > 0) return trimmedKey;
+          if (input.allowKeyless === true) return initialApiKey || 'open-codesign-keyless';
+          throw new CodesignError(
+            `No API key returned for provider "${input.model.provider}".`,
+            ERROR_CODES.PROVIDER_AUTH_MISSING,
+          );
+        } catch (err) {
+          capturedGetApiKeyError = err;
+          throw err;
+        }
+      }
+    : () => {
+        assertNotCancelled();
+        return initialApiKey || 'open-codesign-keyless';
+      };
+  const canExploreContext =
+    deps.disableExploreContext !== true &&
+    (trackedFs !== undefined ||
+      input.inspectWorkspace !== undefined ||
+      deps.research !== undefined);
   const { tools, researchTools } = assembleAgentTools({
     input,
     piModel,
@@ -282,6 +320,28 @@ async function generateViaAgentInternal(
     judgeVisualParity: deps.judgeVisualParity,
     research: deps.research,
     nativeSearch: deps.nativeSearch,
+    ...(canExploreContext
+      ? {
+          exploreContext: {
+            piModel,
+            getApiKey: resolveRuntimeApiKey,
+            fs: trackedFs,
+            inspectWorkspace: input.inspectWorkspace,
+            research: deps.research,
+            confirmedVision,
+            thinkingLevelMap: input.thinkingLevelMap,
+            requestTimeoutMs: input.requestTimeoutMs,
+            log,
+            onUsage: (delta) => {
+              subagentUsage.inputTokens += delta.inputTokens;
+              subagentUsage.outputTokens += delta.outputTokens;
+              subagentUsage.cacheReadTokens += delta.cacheReadTokens;
+              subagentUsage.cacheWriteTokens += delta.cacheWriteTokens;
+              subagentUsage.costUsd += delta.costUsd;
+            },
+          },
+        }
+      : {}),
     overrideTools: deps.tools,
     log,
     assertNotCancelled,
@@ -297,6 +357,7 @@ async function generateViaAgentInternal(
     researchGuidance +
     agenticToolGuidance({
       inspectWorkspace: input.inspectWorkspace !== undefined,
+      exploreContext: tools.some((tool) => tool.name === 'explore_context'),
     });
   const promptImages = attachmentImagesForModel(input, piModel);
   const baseSystemPrompt = [
@@ -415,7 +476,6 @@ async function generateViaAgentInternal(
   // otherwise cause us to re-wrap as `PROVIDER_ERROR` below. Stashing the
   // original lets the post-agent branch rethrow it as-is, so the renderer
   // sees the same code the initial IPC-level resolution would emit.
-  let capturedGetApiKeyError: unknown = null;
   let turnBoundaryHalt: CodesignError | null = null;
   const agentsWithEndEvent = new WeakSet<Agent>();
   const forwardAgentEvent = (event: AgentEvent): void => {
@@ -491,28 +551,7 @@ async function generateViaAgentInternal(
         toolLoop.halt = loop;
         return { block: true, reason: formatToolLoopHalt(loop) };
       },
-      getApiKey: input.getApiKey
-        ? async () => {
-            try {
-              assertNotCancelled();
-              const key = await input.getApiKey?.();
-              assertNotCancelled();
-              const trimmedKey = key?.trim() ?? '';
-              if (trimmedKey.length > 0) return trimmedKey;
-              if (input.allowKeyless === true) return initialApiKey || 'open-codesign-keyless';
-              throw new CodesignError(
-                `No API key returned for provider "${input.model.provider}".`,
-                ERROR_CODES.PROVIDER_AUTH_MISSING,
-              );
-            } catch (err) {
-              capturedGetApiKeyError = err;
-              throw err;
-            }
-          }
-        : () => {
-            assertNotCancelled();
-            return initialApiKey || 'open-codesign-keyless';
-          },
+      getApiKey: resolveRuntimeApiKey,
       ...(onPayload !== undefined ? { onPayload } : {}),
       ...(requestTimeoutMs !== undefined || nativeStream !== undefined
         ? {
@@ -729,7 +768,14 @@ async function generateViaAgentInternal(
     doneStatus: resourceState.lastDone?.status ?? 'none',
   });
 
-  const usage = aggregateAssistantUsage(agent.state.messages, budgetedHistory.length);
+  const mainUsage = aggregateAssistantUsage(agent.state.messages, budgetedHistory.length);
+  const usage = {
+    inputTokens: mainUsage.inputTokens + subagentUsage.inputTokens,
+    outputTokens: mainUsage.outputTokens + subagentUsage.outputTokens,
+    cacheReadTokens: mainUsage.cacheReadTokens + subagentUsage.cacheReadTokens,
+    cacheWriteTokens: mainUsage.cacheWriteTokens + subagentUsage.cacheWriteTokens,
+    costUsd: mainUsage.costUsd + subagentUsage.costUsd,
+  };
   const output: GenerateOutput = {
     message: stripEmptyFences(collected.text),
     artifacts: collected.artifacts,

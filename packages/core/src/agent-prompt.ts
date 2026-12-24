@@ -71,7 +71,10 @@ export function attachmentImagesForModel(input: GenerateInput, model: PiModel): 
   });
 }
 
-export function agenticToolGuidance(input: { inspectWorkspace: boolean }): string {
+export function agenticToolGuidance(input: {
+  inspectWorkspace: boolean;
+  exploreContext?: boolean;
+}): string {
   return [
     '## Host tool contract',
     '- Call `set_title` once as the first tool call when the current design title is an auto-generated placeholder; do not rename an existing titled design unless requested.',
@@ -79,6 +82,11 @@ export function agenticToolGuidance(input: { inspectWorkspace: boolean }): strin
     ...(input.inspectWorkspace
       ? [
           '- When the brief includes workspace files or references, call `inspect_workspace` before editing, then read the relevant files.',
+        ]
+      : []),
+    ...(input.exploreContext
+      ? [
+          '- For high-noise read-only exploration (multiple webpages, large reference archives, or scanning many workspace files), prefer `explore_context(goal, scope)` so raw noise stays out of this conversation; use `str_replace_based_edit_tool` (`command="view"`) directly for a single known file.',
         ]
       : []),
     `- Write the primary visual design source to \`${DEFAULT_SOURCE_ENTRY}\` using \`str_replace_based_edit_tool\`; document-only outputs need no visual shell.`,
