@@ -1,6 +1,6 @@
 {
   "name": "@open-codesign/templates",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
