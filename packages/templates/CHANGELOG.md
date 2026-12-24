@@ -1,5 +1,28 @@
 # @open-codesign/templates
 
+## 0.1.10
+
+### Patch Changes
+
+- Updated dependencies [5ff6f5c]
+- Updated dependencies [8895609]
+- Updated dependencies [8c9d5f4]
+- Updated dependencies [7a7d7b2]
+- Updated dependencies [799778e]
+- Updated dependencies [a8c61d9]
+- Updated dependencies [c4b80d9]
+- Updated dependencies [dcc1799]
+- Updated dependencies [dcc1799]
+- Updated dependencies [a777cdc]
+- Updated dependencies [0f22df7]
+- Updated dependencies [98ec9c9]
+- Updated dependencies [654bcf8]
+- Updated dependencies [053e6bc]
+- Updated dependencies [cdfb242]
+- Updated dependencies [37dfdd4]
+  - @open-codesign/i18n@0.4.0
+  - @open-codesign/shared@0.5.0
+
 ## 0.1.9
 
 ### Patch Changes

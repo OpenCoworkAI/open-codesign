@@ -1,5 +1,56 @@
 # @open-codesign/core
 
+## 0.5.0
+
+### Minor Changes
+
+- 8895609: Add frame-anchored inline comments with video timeline prompt enrichment, dynamic frame/scene pin filtering, one-click jump-to-frame from comments and timeline markers, frame-step transport controls, keyboard shortcuts, single-scene looping, and workspace file-tab transport integration.
+- ad5bf61: Replace per-turn sliding-window pruning in `context-prune` with cache-friendly segmented watermark compaction (`compactedPrefixEnd` / `aggressivePrefixEnd` / `extremePrefixEnd`), token-equivalent image accounting with a separate 4 MB raw image wire cap, budget-derived thresholds for small context windows, and shared retry-safe compaction state across `agent.ts` retries.
+- a1d546d: Add unified CJK-aware token estimation, code-level memory injection caps with `view_range` continuation hints, window-scaled compaction thresholds, and 4-tier context budget degradation before `GENERATION_CONTEXT_EXCEEDED`.
+- 7a7d7b2: Upgrade the design-system specimen board generator to a 4-archetype Show-don't-tell full-token engine, add offline `disableRemoteFonts` + `boardProbe` validation with non-blocking warnings, add `design-system-board.md` skill guidance, and support custom `sampleMode` detection with fingerprint-verified `resetSample` and AI board refinement.
+- 799778e: Add end-to-end codebase design-token import (CSS/SCSS custom properties, bare HSL triplets, Tailwind v3/v4, DTCG JSON) with bounded import reports and a secret-filtered AI analysis fallback when no static tokens are extracted.
+- c4b80d9: Resolve model pricing from the pi-ai catalog (excluding non-metered subscription and local providers), propagate prompt-cache read/write tokens across core, shared, RunJournal, session chat, and UI (chat thread cache hit rate + keyboard-accessible sidebar breakdown tooltip), and log per-turn/per-tool timing and cache metrics.
+- dcc1799: Complete autonomous dynamic design support across phases 2–5:
+  - Per-stage frame-anchored comments with stage/frame HUD badges coexisting with DESIGN.md badges, single-shot comment navigation, bridge parent trust checks, and frame preservation across Source-Edit hot-swaps and reloads.
+  - Autonomous motion decision skill (`motion-design.md`), static decline guidance, curated motion poster & landing hero scaffolds, copyable `motion-primitives.jsx`, and AST Artifact Map indexing for `VIDEO_CONFIG` and `<MotionStage>`.
+  - Automatic `posterFrame` settling in headless `preview` and PNG/PDF/PPTX exporters (without hiding standalone artwork wrappers), plus opt-in vision-gated 4-frame horizontal JPEG filmstrip sampling (`motionSample: true`).
+  - Deep deterministic editing with EDITMODE JSON integrity verification, literal-only `<MotionStage>` and `<Sequence>` timing operations in Source-Edit & ElementInspector, and an opt-in zero-dependency MIT GIF89a encoder for localized `<MotionStage>` embedding in native PPTX exports (`embedMotionAsGif: true`).
+- 0f22df7: Retire per-turn `routeRunPreferences` and `DesignSessionBriefV1` auxiliary LLM calls, converge session memory on workspace `MEMORY.md` + global `user.md` + host-computed `Design Context Pack`, preserve static tool schemas across explicit refusal turns, and route remaining auxiliary calls (`MEMORY.md`, `user.md`, `generateTitle`) through provider- and transport-aware lightweight reasoning with bounded title retry and usage observability.
+- 98ec9c9: Add an AST-backed Design Artifact Map to `inspect_workspace` (lazily reusing `@babel/parser`, `parse5`, `inspectEditmodeSpan`, and fenced-code-aware Markdown heading scanning) and a compact neutral workspace-change delta (`open-codesign.agent-baseline.v1`, file hashes + `TWEAK_DEFAULTS` only) promoted on durable completion with a dedicated Tier 2 degradable budget slot.
+- 63516d2: Offload large Office documents, external text attachments, and fetched reference URLs to an isolated, per-run read-only paged overlay (`references/_extracted/*` with disk-level collision avoidance). Chunk long single-line HTML and CJK content into bounded numbered virtual lines (≤ 320 equiv-bytes/line), enforce a strict 6,000 equiv-byte per-read cap across all `view` forms, reject writes and `scaffold` targets inside the read-only root, keep verified virtual-path pointers outside untrusted XML tags across Tier 3 budget trimming, and redact raw reference bodies from durable tool logs and memory updates.
+- 977bf5a: Improve multimodal visual context management: capture bounded JPEG preview screenshots with aspect-preserving downscaling, explicit CSS viewport metadata, and priority-bounded dual-channel DOM outlines; tighten confirmed vision capability gating across preview and text-editor; replace evicted preview and viewed-reference images with structured summaries; enable on-demand visual reference viewing via `view(path)` for confirmed vision models; strip inline image blocks from durable tool logs; and surface deduplicated run warnings in the renderer.
+- 654bcf8: Keep the system prompt static for cross-turn LLM KV prefix caching, move volatile `DESIGN.md` and routed feature preferences to deduplicated user-turn context, and move low-frequency protocols (`editmode-protocol`, `slide-research`, `editable-pptx-charts`) and the 36-entry scaffold catalog behind progressive disclosure (`skill()` / `scaffold({ action: "list" })`).
+- 37dfdd4: Retire the legacy global `StoredDesignSystem` config field, Sidebar repo-link IPC/UI, and `design-system.ts` scanner in favor of workspace-scoped `DESIGN.md` and the Design Systems library while keeping existing `config.json` files with top-level `designSystem` backward-compatible on load.
+
+### Patch Changes
+
+- 053e6bc: Fix 26 independently audited bugs (1 High + 25 Medium) across core, providers, shared, exporters, runtime, and desktop:
+
+  - **Core & Providers**: Preserve pi-ai catalog `compat.forceAdaptiveThinking`, `supportsTemperature`, and sparse `thinkingLevelMap` for Claude 4.6/4.7/4.8 (#2); handle blank `input_json_delta` and continuation retry `start` events in Anthropic native search (#12, #33); align `openai-chat` reasoning inference with explicit direct-host exceptions (#13); replace naive JSX scanning in `done` with a JSX-aware lexer (#14); stop agent loops cleanly via `shouldStopAfterTurn` + `clearAllQueues` without synthetic blank errors or duplicate `turn_end` (#35).
+  - **Shared & Exporters**: Fix standards-aware HTML entity decoding and protect code/link/table blocks in Markdown export (#8, #28); reserve `index.html`/`README.md`/`manifest.json` case-insensitively and disambiguate colliding ZIP assets (#11); guard Chrome cleanup and temp profile removal across exporters (#27); snapshot `<canvas>` charts before slide-deck DOM cloning even without motion stages (#29); clamp `< 1pt` scaled native PPTX font sizes with warnings and normalize base64 whitespace (#30).
+  - **Runtime & Inspector**: Authorize direct editable child chip selection end-to-end (#15); retain connected elements hidden by an active `display: none` preview draft (#20); key sidebar text preview drafts with `sourceEditFieldKey` (#21); support signed negative numeric pixel JSX styles (#45); keep unnamed `<MotionStage>` IDs deterministic across hot swaps (#48); preserve paused `<MotionStage>` state across Tweak compatibility replays (#51).
+  - **Desktop UI & Main Process**: Key `ModelSwitcher` discovery/cache by provider+endpoint and discard late responses (#17); attach `ChatMessageList` scroll listeners reliably across empty-to-streaming transitions (#18); scope `inputFiles` and `referenceUrl` per design while preserving same-design URL continuity (#19); guard cold/warm snapshot hydration with source and tab revisions (#39); exclude hidden design-system editors on delete and evict deleted caches (#41); read attachments from opened file handles to EOF+1 instead of trusting stale sizes (#23); skip external/data schemes before safe URI decoding in design-system asset collection (#24); route user-clicked public Markdown links in assistant replies through validated `openExternal` (#38).
+
+- 984a508: Compact oversized tool calls using pi-ai's canonical `toolCall.arguments` field and exclude `toolResult.details` from context byte estimates because providers never receive this local metadata.
+- 2f7e6dd: Harden context management across long design iterations: reset full-file view budgets after context-prune eviction, omit raw base64 image data URLs from text-editor views, carry memory and bounded session context into inline comment revisions while sharing the static system prompt prefix, and throttle routine workspace MEMORY.md background updates.
+- 713cbee: Retry transient connection failures with bounded backoff that resets after progress. Skip permanent provider errors and stop immediately if generation is cancelled during backoff.
+- Updated dependencies [8895609]
+- Updated dependencies [8c9d5f4]
+- Updated dependencies [7a7d7b2]
+- Updated dependencies [799778e]
+- Updated dependencies [a8c61d9]
+- Updated dependencies [c4b80d9]
+- Updated dependencies [dcc1799]
+- Updated dependencies [0f22df7]
+- Updated dependencies [98ec9c9]
+- Updated dependencies [654bcf8]
+- Updated dependencies [053e6bc]
+- Updated dependencies [cdfb242]
+- Updated dependencies [713cbee]
+- Updated dependencies [37dfdd4]
+  - @open-codesign/shared@0.5.0
+  - @open-codesign/providers@0.5.0
+
 ## 0.4.0
 
 ### Minor Changes

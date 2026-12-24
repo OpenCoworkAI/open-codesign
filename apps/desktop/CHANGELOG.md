@@ -1,5 +1,70 @@
 # @open-codesign/desktop
 
+## 0.5.0
+
+### Minor Changes
+
+- 5ff6f5c: Add deterministic frame-driven Code-to-Video runtime primitives, preview transport bar with automatic video aspect-ratio fitting, built-in motion-video skill and JSX video scaffolds, and self-contained playable HTML export.
+- 8895609: Add frame-anchored inline comments with video timeline prompt enrichment, dynamic frame/scene pin filtering, one-click jump-to-frame from comments and timeline markers, frame-step transport controls, keyboard shortcuts, single-scene looping, and workspace file-tab transport integration.
+- 8c9d5f4: Expose all 25 bundled brand DESIGN.md references in the design system library via `brand-refs/manifest.json` instead of limiting built-ins to IBM, Vercel, and Stripe. Add verified preview thumbnails, localized descriptions across all four locales, and category filtering in the Hub design systems view.
+- a1d546d: Add unified CJK-aware token estimation, code-level memory injection caps with `view_range` continuation hints, window-scaled compaction thresholds, and 4-tier context budget degradation before `GENERATION_CONTEXT_EXCEEDED`.
+- 1b69794: Add 25 bespoke, offline Show-don't-tell `App.jsx` specimen boards and updated card thumbnails for all bundled brand design systems, load colocated built-in `App.jsx` with a cached summary path in `DesignSystemLibrary`, and skip copying or repair-scanning `brand-refs/*/App.jsx` in `ensureUserTemplates`.
+- 7a7d7b2: Upgrade the design-system specimen board generator to a 4-archetype Show-don't-tell full-token engine, add offline `disableRemoteFonts` + `boardProbe` validation with non-blocking warnings, add `design-system-board.md` skill guidance, and support custom `sampleMode` detection with fingerprint-verified `resetSample` and AI board refinement.
+- 799778e: Add end-to-end codebase design-token import (CSS/SCSS custom properties, bare HSL triplets, Tailwind v3/v4, DTCG JSON) with bounded import reports and a secret-filtered AI analysis fallback when no static tokens are extracted.
+- a8c61d9: Extend the preview overlay Shadow DOM token HUD to comment mode and surface `DESIGN.md` token key badges in `CommentBubble` and `CommentsPanel` via `extractDesignSystemHint` while keeping the underlying selection comment payload unchanged.
+- 1b03060: Add a single-instance headless system Chrome reuse pool (`headless-browser-pool.ts`) shared by the `preview` and `done` runtime verifiers, lending an isolated `BrowserContext` per call with single-flight launch, idle eviction, max-use rotation, abort isolation, crash/stall recovery, and graceful shutdown on app exit.
+- c4b80d9: Resolve model pricing from the pi-ai catalog (excluding non-metered subscription and local providers), propagate prompt-cache read/write tokens across core, shared, RunJournal, session chat, and UI (chat thread cache hit rate + keyboard-accessible sidebar breakdown tooltip), and log per-turn/per-tool timing and cache metrics.
+- dcc1799: Complete autonomous dynamic design support across phases 2–5:
+  - Per-stage frame-anchored comments with stage/frame HUD badges coexisting with DESIGN.md badges, single-shot comment navigation, bridge parent trust checks, and frame preservation across Source-Edit hot-swaps and reloads.
+  - Autonomous motion decision skill (`motion-design.md`), static decline guidance, curated motion poster & landing hero scaffolds, copyable `motion-primitives.jsx`, and AST Artifact Map indexing for `VIDEO_CONFIG` and `<MotionStage>`.
+  - Automatic `posterFrame` settling in headless `preview` and PNG/PDF/PPTX exporters (without hiding standalone artwork wrappers), plus opt-in vision-gated 4-frame horizontal JPEG filmstrip sampling (`motionSample: true`).
+  - Deep deterministic editing with EDITMODE JSON integrity verification, literal-only `<MotionStage>` and `<Sequence>` timing operations in Source-Edit & ElementInspector, and an opt-in zero-dependency MIT GIF89a encoder for localized `<MotionStage>` embedding in native PPTX exports (`embedMotionAsGif: true`).
+- dcc1799: Add localized embedded `<MotionStage>` components with multi-stage runtime registry, scoped Web Animations sync, poster-frame seeking, native-layout standalone HTML export, and multi-stage VideoTransportBar switching.
+- a777cdc: Move per-run token usage out of the sidebar composer row into the chat thread: display settled per-turn usage beneath the end of each reply and live in-progress usage at the bottom of active turns, while keeping the design and today/week budget summary in the sidebar footer.
+- 0f22df7: Retire per-turn `routeRunPreferences` and `DesignSessionBriefV1` auxiliary LLM calls, converge session memory on workspace `MEMORY.md` + global `user.md` + host-computed `Design Context Pack`, preserve static tool schemas across explicit refusal turns, and route remaining auxiliary calls (`MEMORY.md`, `user.md`, `generateTitle`) through provider- and transport-aware lightweight reasoning with bounded title retry and usage observability.
+- 98ec9c9: Add an AST-backed Design Artifact Map to `inspect_workspace` (lazily reusing `@babel/parser`, `parse5`, `inspectEditmodeSpan`, and fenced-code-aware Markdown heading scanning) and a compact neutral workspace-change delta (`open-codesign.agent-baseline.v1`, file hashes + `TWEAK_DEFAULTS` only) promoted on durable completion with a dedicated Tier 2 degradable budget slot.
+- 63516d2: Offload large Office documents, external text attachments, and fetched reference URLs to an isolated, per-run read-only paged overlay (`references/_extracted/*` with disk-level collision avoidance). Chunk long single-line HTML and CJK content into bounded numbered virtual lines (≤ 320 equiv-bytes/line), enforce a strict 6,000 equiv-byte per-read cap across all `view` forms, reject writes and `scaffold` targets inside the read-only root, keep verified virtual-path pointers outside untrusted XML tags across Tier 3 budget trimming, and redact raw reference bodies from durable tool logs and memory updates.
+- 977bf5a: Improve multimodal visual context management: capture bounded JPEG preview screenshots with aspect-preserving downscaling, explicit CSS viewport metadata, and priority-bounded dual-channel DOM outlines; tighten confirmed vision capability gating across preview and text-editor; replace evicted preview and viewed-reference images with structured summaries; enable on-demand visual reference viewing via `view(path)` for confirmed vision models; strip inline image blocks from durable tool logs; and surface deduplicated run warnings in the renderer.
+- 654bcf8: Keep the system prompt static for cross-turn LLM KV prefix caching, move volatile `DESIGN.md` and routed feature preferences to deduplicated user-turn context, and move low-frequency protocols (`editmode-protocol`, `slide-research`, `editable-pptx-charts`) and the 36-entry scaffold catalog behind progressive disclosure (`skill()` / `scaffold({ action: "list" })`).
+- 37dfdd4: Retire the legacy global `StoredDesignSystem` config field, Sidebar repo-link IPC/UI, and `design-system.ts` scanner in favor of workspace-scoped `DESIGN.md` and the Design Systems library while keeping existing `config.json` files with top-level `designSystem` backward-compatible on load.
+
+### Patch Changes
+
+- 053e6bc: Fix 26 independently audited bugs (1 High + 25 Medium) across core, providers, shared, exporters, runtime, and desktop:
+
+  - **Core & Providers**: Preserve pi-ai catalog `compat.forceAdaptiveThinking`, `supportsTemperature`, and sparse `thinkingLevelMap` for Claude 4.6/4.7/4.8 (#2); handle blank `input_json_delta` and continuation retry `start` events in Anthropic native search (#12, #33); align `openai-chat` reasoning inference with explicit direct-host exceptions (#13); replace naive JSX scanning in `done` with a JSX-aware lexer (#14); stop agent loops cleanly via `shouldStopAfterTurn` + `clearAllQueues` without synthetic blank errors or duplicate `turn_end` (#35).
+  - **Shared & Exporters**: Fix standards-aware HTML entity decoding and protect code/link/table blocks in Markdown export (#8, #28); reserve `index.html`/`README.md`/`manifest.json` case-insensitively and disambiguate colliding ZIP assets (#11); guard Chrome cleanup and temp profile removal across exporters (#27); snapshot `<canvas>` charts before slide-deck DOM cloning even without motion stages (#29); clamp `< 1pt` scaled native PPTX font sizes with warnings and normalize base64 whitespace (#30).
+  - **Runtime & Inspector**: Authorize direct editable child chip selection end-to-end (#15); retain connected elements hidden by an active `display: none` preview draft (#20); key sidebar text preview drafts with `sourceEditFieldKey` (#21); support signed negative numeric pixel JSX styles (#45); keep unnamed `<MotionStage>` IDs deterministic across hot swaps (#48); preserve paused `<MotionStage>` state across Tweak compatibility replays (#51).
+  - **Desktop UI & Main Process**: Key `ModelSwitcher` discovery/cache by provider+endpoint and discard late responses (#17); attach `ChatMessageList` scroll listeners reliably across empty-to-streaming transitions (#18); scope `inputFiles` and `referenceUrl` per design while preserving same-design URL continuity (#19); guard cold/warm snapshot hydration with source and tab revisions (#39); exclude hidden design-system editors on delete and evict deleted caches (#41); read attachments from opened file handles to EOF+1 instead of trusting stale sizes (#23); skip external/data schemes before safe URI decoding in design-system asset collection (#24); route user-clicked public Markdown links in assistant replies through validated `openExternal` (#38).
+
+- 2f7e6dd: Harden context management across long design iterations: reset full-file view budgets after context-prune eviction, omit raw base64 image data URLs from text-editor views, carry memory and bounded session context into inline comment revisions while sharing the static system prompt prefix, and throttle routine workspace MEMORY.md background updates.
+- 1f233a8: Use theme tokens to improve dark-mode contrast in the Wordmark, its version badge, and the TopBar.
+- 325049b: Infer the warm-cached file tab path from preview source when switching designs, drop stale refresh responses across rapid switches, and isolate `lastUsage` to the active design.
+- f8498f1: Use `copyFileSync` instead of `cpSync` in `copyPromptSections()` in `electron.vite.config.ts` to avoid Node 24 Windows path copy errors during desktop builds.
+- cdfb242: Fix three high-severity config migration, Codex OAuth sign-out, and cross-design prompt race bugs:
+
+  - Materialize all 8 legacy non-shortlist v1/v2 providers (`google`, `groq`, `cerebras`, `xai`, `mistral`, `amazon-bedrock`, `azure-openai-responses`, `vercel-ai-gateway`) as editable v3 entries during migration so upgraded configs no longer fail `CONFIG_SCHEMA_INVALID`.
+  - Guard `CodexTokenStore` reads, writes, clears, and in-flight token refreshes with a monotonic `sessionGeneration` and serialized `writeQueue` unlink so sign-out cannot be reversed by an in-flight refresh and stale `invalid_grant` failures cannot wipe a newer login.
+  - Scope `sendPrompt` auto-rename, `previousSource` resolution, and post-await UI/attachment state resets to the originating design ID so switching designs during chat history loading cannot contaminate another design.
+
+- c23f894: Fix eight high-severity reliability, security, and export bugs across desktop main process and exporters:
+
+  - Prevent workspace rename and files-panel AB-BA lock deadlocks when a second rename queues behind a pending rename.
+  - Preserve `imageGeneration` settings and custom encrypted API keys across provider/model mutations and external config imports, while stripping custom image keys on onboarding reset.
+  - Route main-process Node `fetch` (undici) traffic through the configured Settings Proxy URL via `EnvHttpProxyAgent` and coordinate it with per-provider TLS bypass.
+  - Enforce canonical allowlist and directory checks on `settings:v1:open-folder` and path-traversal/symlink checks on `diagnostics:v1:showItemInFolder`.
+  - Guard synchronous startup storage initialization so malformed `storage-settings.json` or offline custom drives fall back to defaults with bilingual recovery warnings instead of crashing launch.
+  - Enforce canonical `realpath` workspace containment on ZIP local asset collection and `DESIGN.md` bundling.
+  - Fix default HTML prettifier placeholder leaks for minified or adjacent `<style>`, `<script>`, `<pre>`, and `<textarea>` blocks.
+  - Fix single-active 16:9 slide deck exports so PDF and image-mode PPTX capture all slides and native PPTX preserves Grid/Flex layout on inactive slides.
+
+- e4ca2f8: Render script-driven HTML Hub thumbnails with a strict thumbnail CSP, first-frame freeze shim, safe WebAudio/media mocking, overlay opt-out, and srcdoc subframe navigation protection.
+- 88aaf2a: Report cumulative per-turn token and cost usage on `turn_end` events and persist it in `RunJournal` so the usage budget updates live during generation and retains spent usage if a run is cancelled or fails.
+- 4d0d0ef: Fix post-v0.4.0 real-machine UI and IPC bugs: keep inline permission/clarification cards scrolled into view, preserve pre-edit tweak baselines across auto-save so Reset stays enabled, avoid flagging recovered turns as "Needs attention" in WorkingCard, exclude fully transparent colors (`rgba(0,0,0,0)`, etc.) from the page palette HUD, and bind the sender BrowserWindow as parent for Design System Library open/save dialogs.
+- 62e4f34: Serialize edits to the same workspace file across equivalent paths and reject queued edits when an external change is detected.
+- a15ef35: Keep generations stopped by the user out of error diagnostics while still reporting provider aborts, timeouts, and internal failures.
+- ec6bfae: Move repeated errors without actions to the end of the notification list and keep errors with actions separate. Hide notifications during fullscreen preview while temporary notices continue to expire.
+
 ## 0.4.0
 
 ### Minor Changes
