@@ -17,12 +17,31 @@ export type ColorConversion =
     }
   | { ok: false; reason: 'alpha' | 'format' };
 
+export interface CssColorToHexOptions {
+  /** Accept bare space-separated HSL channels (e.g. `222.2 47.4% 11.2%` or `222.2 47.4% 11.2% / 0.5`). */
+  allowBareHsl?: boolean;
+}
+
 const FORMAT: ColorConversion = { ok: false, reason: 'format' };
 const NUMBER = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?';
 const COMPONENT_RE = new RegExp(`^(${NUMBER})(%|deg|grad|rad|turn)?$`, 'i');
 // The body is matched greedily and split later, so whitespace has one way to match.
 const FUNCTION_RE = /^(rgba?|hsla?|oklch)\(([^()]*)\)$/i;
 const HEX_RE = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const BARE_HSL_RE =
+  /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:deg|grad|rad|turn)?)\s+(\d+(?:\.\d*)?|\.\d+)%\s+(\d+(?:\.\d*)?|\.\d+)%(?:\s*\/\s*((?:\d+(?:\.\d*)?|\.\d+)%?))?$/i;
+
+/**
+ * Matches strict space-separated bare HSL channels such as `222.2 47.4% 11.2%`
+ * or `222.2 47.4% 11.2% / 0.5` (used by shadcn/ui CSS custom properties).
+ */
+export function looksLikeBareHsl(value: string): boolean {
+  const match = BARE_HSL_RE.exec(value.trim());
+  if (match === null) return false;
+  const saturation = Number(match[2]);
+  const lightness = Number(match[3]);
+  return saturation >= 0 && saturation <= 100 && lightness >= 0 && lightness <= 100;
+}
 
 interface Component {
   value: number;
@@ -154,13 +173,32 @@ function fromOklch(components: Component[]): ColorConversion {
   ]);
 }
 
-export function cssColorToHex(value: string): ColorConversion {
+function checkAlpha(alpha: string | undefined): ColorConversion | null {
+  if (alpha === undefined) return null;
+  const parsed = parseComponent(alpha);
+  const opacity = parsed === null ? null : alphaValue(parsed);
+  if (opacity === null) return FORMAT;
+  if (opacity < 1) return { ok: false, reason: 'alpha' };
+  return null;
+}
+
+export function cssColorToHex(value: string, opts?: CssColorToHexOptions): ColorConversion {
   const text = value.trim();
   const hexMatch = HEX_RE.exec(text);
   if (hexMatch !== null) return fromHex(hexMatch[1] ?? '');
 
   const fn = FUNCTION_RE.exec(text);
-  if (fn === null) return FORMAT;
+  if (fn === null) {
+    if (!opts?.allowBareHsl) return FORMAT;
+    const bareMatch = BARE_HSL_RE.exec(text);
+    if (bareMatch === null) return FORMAT;
+    const alphaError = checkAlpha(bareMatch[4]);
+    if (alphaError !== null) return alphaError;
+    const rawChannels = [bareMatch[1] ?? '', `${bareMatch[2] ?? ''}%`, `${bareMatch[3] ?? ''}%`];
+    const components = rawChannels.map(parseComponent).filter((c): c is Component => c !== null);
+    if (components.length !== 3) return FORMAT;
+    return fromHsl(components);
+  }
   const name = (fn[1] ?? '').toLowerCase();
   const args = splitArguments(fn[2] ?? '');
   if (args === null || (args.comma && name === 'oklch')) return FORMAT;
@@ -168,12 +206,8 @@ export function cssColorToHex(value: string): ColorConversion {
   const components = channels.map(parseComponent).filter((c): c is Component => c !== null);
   if (components.length !== channels.length) return FORMAT;
 
-  if (alpha !== undefined) {
-    const parsed = parseComponent(alpha);
-    const opacity = parsed === null ? null : alphaValue(parsed);
-    if (opacity === null) return FORMAT;
-    if (opacity < 1) return { ok: false, reason: 'alpha' };
-  }
+  const alphaError = checkAlpha(alpha);
+  if (alphaError !== null) return alphaError;
 
   if (name.startsWith('rgb')) return fromRgb(components);
   if (name.startsWith('hsl')) return fromHsl(components);

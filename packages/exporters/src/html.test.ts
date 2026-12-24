@@ -81,6 +81,19 @@ describe('buildHtmlDocument', () => {
     expect(out).not.toContain('<svg>\n<path');
   });
 
+  it('preserves adjacent and minified raw blocks without leaking placeholders during prettify', () => {
+    const compact =
+      '<!doctype html><html><head><style>.a{color:red}</style><script>const x="$& $$";</script></head><body><pre>a<b>c</b></pre><textarea>__CODESIGN_RAW_BLOCK_0__</textarea><script>console.log(1)</script></body></html>';
+    const out = buildHtmlDocument(compact, { prettify: true, sourcePath: 'index.html' });
+
+    expect(out).not.toContain('__CODESIGN_RAW_BLOCK_1__');
+    expect(out).toContain('<style>.a{color:red}</style>');
+    expect(out).toContain('<script>const x="$& $$";</script>');
+    expect(out).toContain('<pre>a<b>c</b></pre>');
+    expect(out).toContain('<textarea>__CODESIGN_RAW_BLOCK_0__</textarea>');
+    expect(out).toContain('<script>console.log(1)</script>');
+  });
+
   it('writes a self-contained HTML file with local assets inlined', async () => {
     const dest = join(tempDir, 'out.html');
     await exportHtml('<img src="assets/logo.svg">', dest, {
@@ -300,6 +313,139 @@ describe('buildHtmlDocument', () => {
         );
         expect(errors).toEqual([]);
         expect(external).toEqual([]);
+      } finally {
+        await browser.close();
+      }
+    },
+    30_000,
+  );
+
+  it.runIf(process.env['CODESIGN_EXPORT_BROWSER_TESTS'] === '1')(
+    'exports embedded <MotionStage> pages offline without hijacking page layout or tripping live-tweak compatibility',
+    async () => {
+      const { findSystemChrome } = await import('./chrome-discovery');
+      const { default: puppeteer } = await import('puppeteer-core');
+
+      const embeddedJsx = `
+const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+  "accent": "#2563eb",
+  "title": "Dynamic Poster Showcase"
+}/*EDITMODE-END*/;
+
+function HeroVisual() {
+  const frame = useFrame();
+  const { durationInFrames } = useVideoConfig();
+  return (
+    <div id="hero-readout" style={{ padding: 24, color: TWEAK_DEFAULTS.accent }}>
+      Hero F{frame}/{durationInFrames}
+    </div>
+  );
+}
+
+function PulseCard() {
+  const frame = useFrame();
+  return <div id="pulse-readout">Pulse F{frame}</div>;
+}
+
+function App() {
+  return (
+    <main style={{ minHeight: '1400px', padding: 40, background: '#f8fafc', color: '#0f172a' }}>
+      <h1>{TWEAK_DEFAULTS.title}</h1>
+      <MotionStage id="hero-demo" name="Hero Demo" fps={30} durationInFrames={180} posterFrame={90} style={{ height: 240 }}>
+        <HeroVisual />
+      </MotionStage>
+      <MotionStage id="pulse-card" name="Pulse Card" fps={30} durationInFrames={120} posterFrame={45} style={{ height: 160 }}>
+        <PulseCard />
+      </MotionStage>
+    </main>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+`;
+      const dest = join(tempDir, 'embedded-motion-poster.html');
+      await exportHtml(embeddedJsx, dest, { sourcePath: 'App.jsx' });
+
+      const browser = await puppeteer.launch({
+        executablePath: await findSystemChrome(),
+        headless: true,
+      });
+      try {
+        const page = await browser.newPage();
+        await page.setViewport({ width: 1280, height: 800 });
+        const errors: string[] = [];
+        const external: string[] = [];
+        page.on('pageerror', (error) => errors.push(String(error)));
+        page.on('request', (request) => {
+          if (/^https?:/.test(request.url())) external.push(request.url());
+        });
+        await page.evaluateOnNewDocument(() => {
+          window.addEventListener('message', (ev) => {
+            if (ev.data && ev.data.type === 'codesign:tweaks:compatibility') {
+              (window as unknown as { __compat?: string[] }).__compat = [
+                ...((window as unknown as { __compat?: string[] }).__compat ?? []),
+                String(ev.data.message),
+              ];
+            }
+          });
+        });
+        await page.setOfflineMode(true);
+        await page.goto(`${pathToFileURL(dest).href}?autoplay=0`);
+
+        await page.waitForFunction(() => {
+          return (
+            Boolean(document.getElementById('hero-readout')) &&
+            Boolean(document.getElementById('pulse-readout'))
+          );
+        });
+
+        // Native page layout preserved: no fullscreen cinema stage hijack
+        const layoutState = await page.evaluate(() => ({
+          hasFullStage: Boolean(document.getElementById('codesign-video-stage')),
+          bodyOverflow: getComputedStyle(document.body).overflow,
+          rootTransform: document.getElementById('root')?.style.transform ?? '',
+          embeddedToggleCount: document.querySelectorAll('[data-codesign-standalone-ui]').length,
+          stageIds: Array.from(document.querySelectorAll('[data-codesign-motion-stage]')).map(
+            (el) => el.getAttribute('data-codesign-motion-stage'),
+          ),
+        }));
+        expect(layoutState.hasFullStage).toBe(false);
+        expect(layoutState.bodyOverflow).not.toBe('hidden');
+        expect(layoutState.rootTransform).toBe('');
+        expect(layoutState.embeddedToggleCount).toBe(2);
+        expect(layoutState.stageIds).toEqual(['hero-demo', 'pulse-card']);
+
+        // Seeking one stage updates only that stage
+        await page.evaluate(async () => {
+          const w = window as unknown as {
+            __codesign_video__: {
+              seekAndFlush: (f: number, stageId?: string) => Promise<number>;
+            };
+          };
+          await w.__codesign_video__.seekAndFlush(60, 'hero-demo');
+        });
+        expect(await page.$eval('#hero-readout', (el) => el.textContent)).toContain('Hero F60/180');
+        expect(await page.$eval('#pulse-readout', (el) => el.textContent)).toContain('Pulse F0');
+
+        // seekAllToPosterFrames snaps each embedded stage to its own posterFrame
+        const snapped = await page.evaluate(async () => {
+          const w = window as unknown as {
+            __codesign_video__: {
+              seekAllToPosterFrames: () => Promise<Record<string, number>>;
+            };
+          };
+          return await w.__codesign_video__.seekAllToPosterFrames();
+        });
+        expect(snapped).toEqual({ 'hero-demo': 90, 'pulse-card': 45 });
+        expect(await page.$eval('#hero-readout', (el) => el.textContent)).toContain('Hero F90/180');
+        expect(await page.$eval('#pulse-readout', (el) => el.textContent)).toContain('Pulse F45');
+
+        const compatWarnings = await page.evaluate(
+          () => (window as unknown as { __compat?: string[] }).__compat ?? [],
+        );
+        expect(errors).toEqual([]);
+        expect(external).toEqual([]);
+        expect(compatWarnings).toEqual([]);
       } finally {
         await browser.close();
       }

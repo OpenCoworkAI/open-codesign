@@ -33,10 +33,9 @@ export function makeSetTodosTool(): AgentTool<typeof SetTodosParams, SetTodosDet
     name: 'set_todos',
     label: 'Todos',
     description:
-      'Publish or update a short checklist describing the plan for this turn. ' +
+      'Publish or update a short checklist describing the plan for multi-step or dependent work. ' +
       'Each call REPLACES the previous list. Keep items under 8 words. ' +
-      'Mark items checked as they complete. Use BEFORE making substantive edits ' +
-      'so the user can see the plan, and again when steps finish.',
+      'Mark items checked as they complete. Optional for quick single-step edits.',
     parameters: SetTodosParams,
     async execute(_toolCallId, params): Promise<AgentToolResult<SetTodosDetails>> {
       const items = params.items ?? [];

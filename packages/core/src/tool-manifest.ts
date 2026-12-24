@@ -6,6 +6,7 @@ import {
 
 export interface ToolAvailabilityDeps {
   research?: boolean;
+  exploreContext?: boolean;
   fs: boolean;
   preview: boolean;
   image: boolean;

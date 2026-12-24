@@ -316,16 +316,19 @@ export function ElementInspector({
             </span>
             {children.slice(0, 6).map((child) => {
               const kindName = t(`inspector.kinds.${elementKind(child.tagName)}`);
+              const canSelectChild = Boolean(child.targetId);
               return (
                 <button
                   key={child.selector}
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !canSelectChild}
                   aria-label={t('inspector.element.selectChild', { name: kindName })}
                   title={
                     child.textPreview ? `${child.tagName}: ${child.textPreview}` : child.tagName
                   }
-                  onClick={() => onSelectAncestor(child.selector)}
+                  onClick={() => {
+                    if (canSelectChild) onSelectAncestor(child.selector);
+                  }}
                   className="max-w-[110px] truncate rounded-[var(--radius-sm)] bg-[var(--color-surface-hover)] px-[6px] py-[2px] text-[10px] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-active)] hover:text-[var(--color-text-primary)] disabled:opacity-50"
                   style={{ fontFamily: 'var(--font-mono)' }}
                 >
@@ -405,14 +408,17 @@ export function ElementInspector({
 
               const hint = issueStatus
                 ? t(`canvas.sourceEdit.fieldState.${issueStatus}`)
-                : field.provenance === 'locked' && field.bindingLabel
-                  ? t('inspector.provenance.tokenNamed', { name: field.bindingLabel })
-                  : field.shared
-                    ? t('inspector.element.shared')
-                    : undefined;
+                : field.motionDriven
+                  ? t('inspector.provenance.motionDriven')
+                  : field.provenance === 'locked' && field.bindingLabel
+                    ? t('inspector.provenance.tokenNamed', { name: field.bindingLabel })
+                    : field.shared
+                      ? t('inspector.element.shared')
+                      : undefined;
 
-              const provenanceTitle =
-                field.provenance === 'token' && field.bindingLabel
+              const provenanceTitle = field.motionDriven
+                ? t('inspector.provenance.motionDriven')
+                : field.provenance === 'token' && field.bindingLabel
                   ? t('inspector.provenance.tokenNamed', { name: field.bindingLabel })
                   : t(`inspector.provenance.${field.provenance}`);
 

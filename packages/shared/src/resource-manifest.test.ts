@@ -66,4 +66,53 @@ describe('deriveResourceStateFromChatRows', () => {
     expect(state.mutationSeq).toBe(2);
     expect(state.lastDone).toMatchObject({ status: 'ok', mutationSeq: 2 });
   });
+
+  it('ignores read-only scaffold list actions during replay even when args include kind/destPath', () => {
+    const state = deriveResourceStateFromChatRows([
+      row(0, {
+        toolName: 'scaffold',
+        args: { kind: 'iphone-frame', destPath: 'frames/iphone.jsx' },
+        status: 'done',
+        result: {
+          details: {
+            ok: true,
+            kind: 'iphone-frame',
+            destPath: 'frames/iphone.jsx',
+            bytes: 42,
+          },
+        },
+        startedAt: '2026-04-28T00:00:00.000Z',
+        verbGroup: 'Working',
+      }),
+      row(1, {
+        toolName: 'done',
+        args: { path: 'App.jsx' },
+        status: 'done',
+        result: { details: { status: 'ok', path: 'App.jsx', errors: [] } },
+        startedAt: '2026-04-28T00:00:00.000Z',
+        verbGroup: 'Working',
+      }),
+      row(2, {
+        toolName: 'scaffold',
+        args: { action: 'list', kind: 'iphone-frame', destPath: 'frames/iphone.jsx' },
+        status: 'done',
+        result: {
+          details: {
+            ok: true,
+            action: 'list',
+            count: 1,
+            categories: ['device-frame'],
+          },
+        },
+        startedAt: '2026-04-28T00:00:00.000Z',
+        verbGroup: 'Working',
+      }),
+    ]);
+
+    expect(state.scaffoldedFiles).toEqual([
+      { kind: 'iphone-frame', destPath: 'frames/iphone.jsx', bytes: 42 },
+    ]);
+    expect(state.mutationSeq).toBe(1);
+    expect(state.lastDone).toMatchObject({ status: 'ok', path: 'App.jsx', mutationSeq: 1 });
+  });
 });

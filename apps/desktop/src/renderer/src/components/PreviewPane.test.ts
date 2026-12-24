@@ -604,4 +604,53 @@ describe('video preview protocol & custom aspect-ratio fit', () => {
       }),
     ).toBe(false);
   });
+
+  it('handles VIDEO_STAGES messages and forwards stageId on video transport commands', () => {
+    const onVideoStages = vi.fn();
+    const outcome = handlePreviewMessage(
+      {
+        __codesign: true,
+        type: 'VIDEO_STAGES',
+        stages: [
+          {
+            meta: {
+              stageId: 'hero-demo',
+              stageName: 'Hero Demo',
+              mode: 'embedded',
+              width: 480,
+              height: 320,
+              fps: 30,
+              durationInFrames: 180,
+              posterFrame: 90,
+              loop: true,
+              scenes: [],
+            },
+            state: { frame: 30, playing: true, rate: 1, loop: true, loopRange: null },
+          },
+        ],
+      },
+      {
+        onElementSelected: vi.fn(),
+        onIframeError: vi.fn(),
+        onElementRects: vi.fn(),
+        onVideoStages,
+      },
+    );
+    expect(outcome).toEqual({ status: 'handled', type: 'VIDEO_STAGES' });
+    expect(onVideoStages).toHaveBeenCalledOnce();
+
+    const postMessage = vi.fn();
+    const fakeWin = { postMessage } as unknown as Window;
+    expect(
+      postVideoCommandToPreviewWindow(fakeWin, {
+        type: 'VIDEO_SEEK',
+        stageId: 'hero-demo',
+        frame: 60,
+      }),
+    ).toBe(true);
+    expect(postMessage).toHaveBeenCalledWith(
+      { __codesign: true, type: 'VIDEO_SEEK', stageId: 'hero-demo', frame: 60 },
+      '*',
+    );
+  });
 });

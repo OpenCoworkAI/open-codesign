@@ -85,6 +85,10 @@ export type {
   VideoLoopRange,
   VideoMetaMessage,
   VideoSceneMeta,
+  VideoStageEntry,
+  VideoStageMode,
+  VideoStageStateSnapshot,
+  VideoStagesMessage,
   VideoStateMessage,
 } from './video-bridge';
 export {
@@ -93,6 +97,7 @@ export {
   isVideoConfigMeta,
   isVideoLoopRange,
   isVideoMetaMessage,
+  isVideoStagesMessage,
   isVideoStateMessage,
   needsVideoRuntime,
   seededRandom,
@@ -120,6 +125,8 @@ export interface BuildPreviewDocumentOptions {
    * overhead. Pre-wrapped legacy `AGENT_BODY_BEGIN` srcdocs pass through as-is.
    */
   overlay?: boolean | undefined;
+  /** Skip automatic Google Fonts `<link>` injection so previews stay strictly offline. */
+  disableRemoteFonts?: boolean | undefined;
 }
 
 export interface BuildStandaloneDocumentOptions
@@ -474,6 +481,9 @@ function hotSwapHelperScript(): string {
     }
     var execute = new Function('React', 'ReactDOM', compiled);
     var runSwap = function() {
+      if (window.__codesign_video__ && typeof window.__codesign_video__.prepareHotSwap === 'function') {
+        window.__codesign_video__.prepareHotSwap();
+      }
       var tweaks = window.__codesign_tweaks__;
       if (tweaks && typeof tweaks.runModule === 'function') {
         if (typeof tweaks.resetForSwap === 'function') {
@@ -507,6 +517,7 @@ function wrapJsxAsSrcdoc(
     baseHref?: string | undefined;
     sourceEdit?: SourceEditOverlayContext;
     overlay?: boolean | undefined;
+    disableRemoteFonts?: boolean | undefined;
   } = {},
 ): string {
   const kind = opts.kind ?? 'jsx';
@@ -518,12 +529,13 @@ function wrapJsxAsSrcdoc(
   const videoBridgeTag = videoRuntime
     ? `\n${VIDEO_RUNTIME_MARKER}\n<script>${VIDEO_BRIDGE_SETUP}</script>`
     : '';
+  const fontLinks = opts.disableRemoteFonts ? '' : runtimeFontLinks(jsx);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
+${baseTag(opts.baseHref)}${fontLinks}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
 </head>
 <body>
 <div id="root"></div>
@@ -550,6 +562,7 @@ function wrapJsxAsStandaloneDocument(
     kind?: 'jsx' | 'tsx';
     baseHref?: string | undefined;
     videoPlayer?: boolean | undefined;
+    disableRemoteFonts?: boolean | undefined;
   } = {},
 ): string {
   const kind = opts.kind ?? 'jsx';
@@ -566,12 +579,13 @@ function wrapJsxAsStandaloneDocument(
     videoRuntime && (opts.videoPlayer ?? true)
       ? `\n${VIDEO_STANDALONE_PLAYER_MARKER}\n<script>${VIDEO_STANDALONE_PLAYER_SCRIPT}</script>`
       : '';
+  const fontLinks = opts.disableRemoteFonts ? '' : runtimeFontLinks(jsx);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
+${baseTag(opts.baseHref)}${fontLinks}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
 </head>
 <body>
 <div id="root"></div>
@@ -608,7 +622,9 @@ function needsJsxRuntimeInHtml(html: string): boolean {
     html.includes('AppleWatchUltra') ||
     html.includes('AndroidPhone') ||
     html.includes('MacOSSafari') ||
-    /\b(?:useFrame|useVideoConfig)\s*\(|<Sequence\b[^>]*\bdurationInFrames\b/.test(html)
+    /\b(?:useFrame|useVideoConfig)\s*\(|<(?:Sequence\b[^>]*\bdurationInFrames\b|MotionStage\b)/.test(
+      html,
+    )
   );
 }
 
@@ -859,6 +875,7 @@ export function buildPreviewDocument(
     kind,
     baseHref: opts.baseHref,
     overlay: opts.overlay,
+    disableRemoteFonts: opts.disableRemoteFonts,
   });
 }
 
@@ -916,6 +933,7 @@ export function buildInteractivePreviewDocument(
         kind: ext,
         baseHref: opts.baseHref,
         sourceEdit: instrumented.context,
+        disableRemoteFonts: opts.disableRemoteFonts,
       });
     }
   } else {
@@ -969,6 +987,7 @@ export function buildStandaloneDocument(
     kind,
     baseHref: opts.baseHref,
     videoPlayer: opts.videoPlayer,
+    disableRemoteFonts: opts.disableRemoteFonts,
   });
 }
 
@@ -981,6 +1000,14 @@ export function buildStandaloneDocument(
  * these through `wrapJsxAsSrcdoc` produces "Unexpected token" errors because
  * Babel tries to parse the HTML as JSX. Detect and pass them through verbatim.
  */
-export function buildSrcdoc(userSource: string): string {
-  return buildPreviewDocument(userSource);
+export function buildSrcdoc(
+  userSource: string,
+  opts?: { disableRemoteFonts?: boolean | undefined },
+): string {
+  return buildPreviewDocument(
+    userSource,
+    opts?.disableRemoteFonts !== undefined
+      ? { disableRemoteFonts: opts.disableRemoteFonts }
+      : undefined,
+  );
 }

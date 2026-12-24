@@ -1,6 +1,7 @@
 import type {
   ActiveRunMessageInputV1,
   ActiveRunMessageV1,
+  AnalyzeCodebaseResult,
   AskCancelledV1,
   CancelGenerationPayloadV1,
   ChatAppendInput,
@@ -16,6 +17,7 @@ import type {
   DesignSnapshot,
   ExternalConfigsDetection,
   GeneratePayloadV1,
+  ImportDirectoryResult,
   LibraryDesignSystem,
   LibraryDesignSystemDetail,
   ListEventsInput,
@@ -281,6 +283,7 @@ export interface GenerateResponse {
   cacheWriteTokens?: number;
   costUsd: number;
   resourceState?: ResourceStateV1;
+  warnings?: string[];
 }
 
 export interface Preferences {
@@ -554,10 +557,6 @@ const api = {
   }) => ipcRenderer.invoke('codesign:apply-comment', payload) as Promise<GenerateResponse>,
   pickInputFiles: () =>
     ipcRenderer.invoke('codesign:pick-input-files') as Promise<LocalInputFile[]>,
-  pickDesignSystemDirectory: () =>
-    ipcRenderer.invoke('codesign:pick-design-system-directory') as Promise<OnboardingState>,
-  clearDesignSystem: () =>
-    ipcRenderer.invoke('codesign:clear-design-system') as Promise<OnboardingState>,
   export: (payload: ExportInvokePayload) =>
     ipcRenderer.invoke('codesign:export', payload) as Promise<ExportInvokeResponse>,
   locale: {
@@ -910,6 +909,23 @@ const api = {
         schemaVersion: 1,
         designId,
       }) as Promise<LibraryDesignSystemDetail | null>,
+    importDirectory: (name?: string) =>
+      ipcRenderer.invoke('design-systems:v1:import-directory', {
+        schemaVersion: 1,
+        ...(name !== undefined ? { name } : {}),
+      }) as Promise<ImportDirectoryResult>,
+    analyzeCodebase: (analysisToken: string, name?: string) =>
+      ipcRenderer.invoke('design-systems:v1:analyze-codebase', {
+        schemaVersion: 1,
+        analysisToken,
+        ...(name !== undefined ? { name } : {}),
+      }) as Promise<AnalyzeCodebaseResult>,
+    resetSample: (id: string, expectedFingerprint: string) =>
+      ipcRenderer.invoke('design-systems:v1:reset-sample', {
+        schemaVersion: 1,
+        id,
+        expectedFingerprint,
+      }) as Promise<LibraryDesignSystemDetail>,
     remove: (id: string) =>
       ipcRenderer.invoke('design-systems:v1:delete', { schemaVersion: 1, id }) as Promise<void>,
     export: (id: string) =>

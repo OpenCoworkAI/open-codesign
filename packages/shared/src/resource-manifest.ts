@@ -147,6 +147,7 @@ export function applyToolCallToResourceState(
 
   if (call.toolName === 'scaffold') {
     if (details?.['ok'] !== true) return;
+    if (details['action'] === 'list' || call.args['action'] === 'list') return;
     const kind =
       typeof details['kind'] === 'string'
         ? details['kind']

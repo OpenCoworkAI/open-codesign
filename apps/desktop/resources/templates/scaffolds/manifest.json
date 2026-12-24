@@ -257,6 +257,22 @@
       "license": "MIT-internal",
       "source": "Open CoDesign built-in scaffold",
       "aliases": ["vertical-reel", "video-9-16", "social-motion-card"]
+    },
+    "motion-poster-3-4": {
+      "description": "JSX 3:4 dynamic poster starter with static typographic header/footer, embedded <MotionStage> orbital centerpiece (30fps, 180f, posterFrame 90), and TWEAK_DEFAULTS.",
+      "path": "posters/motion-poster-3-4.jsx",
+      "category": "poster",
+      "license": "MIT-internal",
+      "source": "Open CoDesign built-in scaffold",
+      "aliases": ["motion-poster", "animated-poster", "dynamic-poster"]
+    },
+    "motion-hero-page": {
+      "description": "JSX SaaS/product landing page starter with static copy/CTAs, embedded <MotionStage> live pipeline demo (30fps, 180f, posterFrame 120), feature cards, and TWEAK_DEFAULTS.",
+      "path": "landing/motion-hero-page.jsx",
+      "category": "landing",
+      "license": "MIT-internal",
+      "source": "Open CoDesign built-in scaffold",
+      "aliases": ["motion-landing", "animated-hero", "dynamic-landing"]
     }
   }
 }

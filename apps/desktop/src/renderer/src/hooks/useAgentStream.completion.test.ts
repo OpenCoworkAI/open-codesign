@@ -81,7 +81,6 @@ beforeEach(() => {
       provider: 'custom-local',
       modelPrimary: 'gpt-6-astra',
       baseUrl: null,
-      designSystem: null,
     },
     configLoaded: true,
     designs: [design],

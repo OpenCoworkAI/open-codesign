@@ -35,7 +35,6 @@ beforeEach(() => {
     provider: editTarget.id,
     modelPrimary: editTarget.defaultModel,
     baseUrl: editTarget.baseUrl,
-    designSystem: null,
   });
   onSave.mockReset();
   Object.defineProperty(window, 'codesign', {

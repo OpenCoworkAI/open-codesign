@@ -585,4 +585,92 @@ ReactDOM.createRoot(document.getElementById('root')).render(<App />);`,
     expect(res.details.status).toBe('ok');
     expect(res.details.errors).toHaveLength(0);
   });
+
+  it('accepts valid JSX text apostrophes, regex literals with quotes, balanced quoted text, and nested createElement render calls', async () => {
+    const cases: Array<[string, string]> = [
+      [
+        'JSX text apostrophe immediately after >',
+        `function App() {
+  return <main><h2>'90s</h2></main>;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);`,
+      ],
+      [
+        'regex literal containing a quote and division operators',
+        `function App() {
+  const cleaned = 'a"b'.replace(/"/g, '').replace(/[("/]/g, '');
+  const ratio = 100 / 2 / 5;
+  return <main>{cleaned}{ratio}</main>;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);`,
+      ],
+      [
+        'nested parentheses inside .render(React.createElement(App))',
+        `function App() {
+  return <main><h1>Mounted via createElement</h1></main>;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));`,
+      ],
+      [
+        'quoted text with parentheses inside JSX children',
+        `function App() {
+  return (
+    <>
+      <p>"Hello (world)"</p>
+      <p>{\`interpolated \${'ok'}\`}</p>
+    </>
+  );
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);`,
+      ],
+    ];
+
+    for (const [label, source] of cases) {
+      const fs = makeFs({ 'App.jsx': source });
+      const res = await makeDoneTool(fs).execute(`valid-${label}`, {});
+      expect(res.details.status, label).toBe('ok');
+      expect(res.details.errors, label).toEqual([]);
+    }
+  });
+
+  it('still catches real JSX syntax errors and stray trailing content after nested render calls', async () => {
+    const invalidCases: Array<[string, string, RegExp]> = [
+      [
+        'unbalanced parentheses',
+        `function App() { return (<div>Hi</div>; }
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);`,
+        /Unbalanced parentheses/,
+      ],
+      [
+        'unclosed JSX tag',
+        `function App() { return <div><span>Hi</div>; }
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);`,
+        /Unclosed JSX tag <span>/,
+      ],
+      [
+        'unterminated string literal',
+        `const label = "unterminated;
+function App() { return <div>{label}</div>; }
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);`,
+        /Unterminated string literal/,
+      ],
+      [
+        'stray tokens after nested render(React.createElement(App))',
+        `function App() { return <main><h1>Hi</h1></main>; }
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+| stray`,
+        /Unexpected content after ReactDOM/,
+      ],
+    ];
+
+    for (const [label, source, pattern] of invalidCases) {
+      const fs = makeFs({ 'App.jsx': source });
+      const res = await makeDoneTool(fs).execute(`invalid-${label}`, {});
+      expect(res.details.status, label).toBe('has_errors');
+      expect(
+        res.details.errors.some((e) => e.source === 'syntax' && pattern.test(e.message)),
+        label,
+      ).toBe(true);
+    }
+  });
 });

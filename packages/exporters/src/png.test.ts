@@ -150,4 +150,33 @@ describe('exportPng', () => {
       force: true,
     });
   });
+
+  it('snapshots canvases before deck cloning even when there are no settled motion stages (#29)', async () => {
+    const callTags: string[] = [];
+    evaluateMock.mockImplementation(async (script: unknown) => {
+      if (typeof script === 'function') {
+        const src = script.toString();
+        if (src.includes('__codesign_video__')) {
+          callTags.push('settle-motion');
+          return [];
+        }
+        if (src.includes('data-codesign-canvas-snapshot')) {
+          callTags.push('snapshot-canvases');
+          return undefined;
+        }
+      }
+      if (typeof script === 'string' && script.includes('findSingleActiveDeck')) {
+        callTags.push('expand-deck');
+        return 2;
+      }
+      return undefined;
+    });
+    const { exportPng } = await import('./png');
+
+    await exportPng('<section><canvas></canvas></section>', join(tempDir, 'canvas-deck.png'), {
+      chromePath: '/tmp/fake-chrome',
+    });
+
+    expect(callTags).toEqual(['settle-motion', 'snapshot-canvases', 'expand-deck']);
+  });
 });

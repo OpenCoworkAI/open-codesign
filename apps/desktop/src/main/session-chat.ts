@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { type DesignSessionBriefV1, normalizeDesignSessionBrief } from '@open-codesign/core';
 import type {
   ChatAppendInput,
   ChatMessageKind,
@@ -8,7 +7,6 @@ import type {
   CommentCreateInput,
   CommentRow,
   CommentUpdateInput,
-  DesignRunPreferencesV1,
   UsageTotals,
 } from '@open-codesign/shared';
 import {
@@ -18,20 +16,27 @@ import {
   type CommentContentExpectations,
   CommentRowV1,
   commentContentFingerprint,
-  DesignRunPreferencesV1 as DesignRunPreferencesV1Schema,
 } from '@open-codesign/shared';
 import { compactToolResultForHistory } from './ipc/tool-log';
 import { type CachedSession, SessionFileCache } from './session-file-cache';
 import { type Database, getDesign, listSnapshots, touchDesignActivity } from './snapshots-db';
+import {
+  type AgentWorkspaceBaselineV1,
+  baselineByteSize,
+  baselinesEqual,
+  fitWorkspaceBaseline,
+  MAX_BASELINE_RECORD_BYTES,
+  MAX_BASELINE_TWEAK_KEYS,
+  MAX_TRACKED_BASELINE_FILES,
+} from './workspace-baseline';
 import { normalizeWorkspacePath } from './workspace-path';
 
 export const CHAT_MESSAGE_CUSTOM_TYPE = 'open-codesign.chat.message';
 export const CHAT_TOOL_STATUS_CUSTOM_TYPE = 'open-codesign.chat.tool_status';
 export const CHAT_RUN_USAGE_CUSTOM_TYPE = 'open-codesign.chat.run_usage';
 export const COMMENT_CUSTOM_TYPE = 'open-codesign.comment.v1';
-export const CONTEXT_BRIEF_CUSTOM_TYPE = 'open-codesign.context.brief.v1';
-export const RUN_PREFERENCES_CUSTOM_TYPE = 'open-codesign.context.run_preferences.v1';
 export const ACTIVE_MESSAGE_CUSTOM_TYPE = 'open-codesign.active-message.v1';
+export const AGENT_BASELINE_CUSTOM_TYPE = 'open-codesign.agent-baseline.v1';
 const NATIVE_SEARCH_CUSTOM_TYPE = 'open-codesign.native-search.v1';
 
 export function appendSessionNativeSearchMessage(
@@ -151,16 +156,6 @@ type StoredCommentEvent =
       ids: string[];
       snapshotId: string;
     };
-
-interface StoredDesignBrief {
-  schemaVersion: 1;
-  brief: DesignSessionBriefV1;
-}
-
-interface StoredRunPreferences {
-  schemaVersion: 1;
-  preferences: DesignRunPreferencesV1;
-}
 
 interface AppendSessionChatMessageOptions {
   touchActivity?: boolean;
@@ -321,31 +316,6 @@ function parseCommentEvent(value: unknown): StoredCommentEvent | null {
   return null;
 }
 
-function parseStoredBrief(value: unknown): StoredDesignBrief | null {
-  if (!isRecord(value)) return null;
-  if (value['schemaVersion'] !== 1) return null;
-  const rawBrief = value['brief'];
-  if (!isRecord(rawBrief)) return null;
-  const designId = typeof rawBrief['designId'] === 'string' ? rawBrief['designId'] : '';
-  const designName = typeof rawBrief['designName'] === 'string' ? rawBrief['designName'] : '';
-  if (designId.length === 0 || designName.length === 0) return null;
-  const now = typeof rawBrief['updatedAt'] === 'string' ? rawBrief['updatedAt'] : undefined;
-  const brief = normalizeDesignSessionBrief(rawBrief, {
-    designId,
-    designName,
-    ...(now !== undefined ? { now } : {}),
-  });
-  return brief === null ? null : { schemaVersion: 1, brief };
-}
-
-function parseStoredRunPreferences(value: unknown): StoredRunPreferences | null {
-  if (!isRecord(value)) return null;
-  if (value['schemaVersion'] !== 1) return null;
-  const result = DesignRunPreferencesV1Schema.safeParse(value['preferences']);
-  if (!result.success) return null;
-  return { schemaVersion: 1, preferences: result.data };
-}
-
 function applyStatusUpdate(row: ChatMessageRow, update: StoredToolStatusUpdate): ChatMessageRow {
   if (row.kind !== 'tool_call') return row;
   const prev = { ...(isRecord(row.payload) ? row.payload : {}) };
@@ -457,6 +427,7 @@ interface SessionChatIndex {
   runUsage: Map<string, UsageTotals>;
   activeMessages: Map<string, ActiveRunMessageV1>;
   deliveredIds: Set<string>;
+  latestBaseline: AgentWorkspaceBaselineV1 | null;
 }
 
 function emptyChatIndex(designId: string): SessionChatIndex {
@@ -472,6 +443,71 @@ function emptyChatIndex(designId: string): SessionChatIndex {
     runUsage: new Map(),
     activeMessages: new Map(),
     deliveredIds: new Set(),
+    latestBaseline: null,
+  };
+}
+
+function parseAgentBaseline(value: unknown): AgentWorkspaceBaselineV1 | null {
+  if (!isRecord(value)) return null;
+  if (value['schemaVersion'] !== 1) return null;
+  if (typeof value['generationId'] !== 'string' || value['generationId'].length === 0) return null;
+  if (typeof value['capturedAt'] !== 'string' || value['capturedAt'].length === 0) return null;
+  const entryPath = value['entryPath'];
+  if (entryPath !== null && typeof entryPath !== 'string') return null;
+  const entrySha256 = value['entrySha256'];
+  if (entrySha256 !== null && typeof entrySha256 !== 'string') return null;
+  const designMdSha256 = value['designMdSha256'];
+  if (designMdSha256 !== null && typeof designMdSha256 !== 'string') return null;
+
+  let tweakTokens: AgentWorkspaceBaselineV1['tweakTokens'] = null;
+  if (value['tweakTokens'] !== null && value['tweakTokens'] !== undefined) {
+    if (!isRecord(value['tweakTokens']) || Array.isArray(value['tweakTokens'])) return null;
+    const entries = Object.entries(value['tweakTokens']);
+    if (entries.length > MAX_BASELINE_TWEAK_KEYS) return null;
+    const parsedTokens: Record<string, string | number | boolean> = {};
+    for (const [k, v] of entries) {
+      if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') return null;
+      parsedTokens[k] = v;
+    }
+    tweakTokens = parsedTokens;
+  }
+
+  let trackedFileHashes: Record<string, string> | undefined;
+  if (value['trackedFileHashes'] !== undefined) {
+    if (!isRecord(value['trackedFileHashes']) || Array.isArray(value['trackedFileHashes'])) {
+      return null;
+    }
+    const entries = Object.entries(value['trackedFileHashes']);
+    if (entries.length > MAX_TRACKED_BASELINE_FILES) return null;
+    const parsedHashes: Record<string, string> = {};
+    for (const [k, v] of entries) {
+      if (typeof v !== 'string') return null;
+      parsedHashes[k] = v;
+    }
+    trackedFileHashes = parsedHashes;
+  }
+
+  let skippedFiles: string[] | undefined;
+  if (value['skippedFiles'] !== undefined) {
+    if (
+      !Array.isArray(value['skippedFiles']) ||
+      !value['skippedFiles'].every((item) => typeof item === 'string')
+    ) {
+      return null;
+    }
+    skippedFiles = value['skippedFiles'].slice(0, 32);
+  }
+
+  return {
+    schemaVersion: 1,
+    generationId: value['generationId'],
+    capturedAt: value['capturedAt'],
+    entryPath,
+    entrySha256,
+    tweakTokens,
+    designMdSha256,
+    ...(trackedFileHashes !== undefined ? { trackedFileHashes } : {}),
+    ...(skippedFiles !== undefined ? { skippedFiles } : {}),
   };
 }
 
@@ -568,7 +604,39 @@ function applyChatEntry(index: SessionChatIndex, raw: unknown): void {
       mergeUsageTotals(index.runUsage.get(update.runId), update.usage),
     );
     applyRunUsageToLatestRow(index, update.runId);
+  } else if (entry.customType === AGENT_BASELINE_CUSTOM_TYPE) {
+    const baseline = parseAgentBaseline(entry.data);
+    if (baseline !== null) {
+      index.latestBaseline = baseline;
+    }
   }
+}
+
+export function getLatestAgentBaseline(
+  opts: SessionChatStoreOptions,
+  designId: string,
+): AgentWorkspaceBaselineV1 | null {
+  const baseline = openSession(opts, designId)?.state.latestBaseline ?? null;
+  return baseline ? structuredClone(baseline) : null;
+}
+
+export type AgentBaselineRecordStatus = 'recorded' | 'unchanged' | 'oversize' | 'invalid';
+
+export function recordAgentBaselineIfChanged(
+  opts: SessionChatStoreOptions,
+  designId: string,
+  baseline: AgentWorkspaceBaselineV1,
+): AgentBaselineRecordStatus {
+  const validated = parseAgentBaseline(baseline);
+  if (validated === null) return 'invalid';
+  const fitted = fitWorkspaceBaseline(validated, MAX_BASELINE_RECORD_BYTES);
+  if (baselineByteSize(fitted) > MAX_BASELINE_RECORD_BYTES) {
+    return 'oversize';
+  }
+  const existing = openSession(opts, designId)?.state.latestBaseline ?? null;
+  if (baselinesEqual(existing, fitted)) return 'unchanged';
+  appendCustomEntry(opts, designId, AGENT_BASELINE_CUSTOM_TYPE, fitted);
+  return 'recorded';
 }
 
 export function sessionChatProjection(opts: SessionChatStoreOptions, designId: string) {
@@ -864,59 +932,6 @@ export function appendSessionRunUsage(
     ...(input.runEventKey !== undefined ? { runEventKey: input.runEventKey } : {}),
   };
   cacheFor(opts).append(session, CHAT_RUN_USAGE_CUSTOM_TYPE, stored);
-}
-
-export function readSessionDesignBrief(
-  opts: SessionChatStoreOptions,
-  designId: string,
-): DesignSessionBriefV1 | null {
-  const session = openSession(opts, designId);
-  if (!session) return null;
-  const manager = session.manager;
-  const entries = manager.getEntries();
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index] as CustomEntryLike | undefined;
-    if (entry?.type !== 'custom' || entry.customType !== CONTEXT_BRIEF_CUSTOM_TYPE) continue;
-    const stored = parseStoredBrief(entry.data);
-    if (stored !== null) return stored.brief;
-  }
-  return null;
-}
-
-export function appendSessionDesignBrief(
-  opts: SessionChatStoreOptions,
-  designId: string,
-  brief: DesignSessionBriefV1,
-): void {
-  const stored: StoredDesignBrief = { schemaVersion: 1, brief };
-  appendCustomEntry(opts, designId, CONTEXT_BRIEF_CUSTOM_TYPE, stored);
-}
-
-export function readSessionRunPreferences(
-  opts: SessionChatStoreOptions,
-  designId: string,
-): DesignRunPreferencesV1 | null {
-  const session = openSession(opts, designId);
-  if (!session) return null;
-  const manager = session.manager;
-  const entries = manager.getEntries();
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index] as CustomEntryLike | undefined;
-    if (entry?.type !== 'custom' || entry.customType !== RUN_PREFERENCES_CUSTOM_TYPE) continue;
-    const stored = parseStoredRunPreferences(entry.data);
-    if (stored !== null) return stored.preferences;
-  }
-  return null;
-}
-
-export function appendSessionRunPreferences(
-  opts: SessionChatStoreOptions,
-  designId: string,
-  preferences: DesignRunPreferencesV1,
-): void {
-  const parsed = DesignRunPreferencesV1Schema.parse(preferences);
-  const stored: StoredRunPreferences = { schemaVersion: 1, preferences: parsed };
-  appendCustomEntry(opts, designId, RUN_PREFERENCES_CUSTOM_TYPE, stored);
 }
 
 export function seedSessionChatFromSnapshots(

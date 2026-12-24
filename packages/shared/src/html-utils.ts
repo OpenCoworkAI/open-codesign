@@ -20,11 +20,14 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   gt: '>',
   lt: '<',
   nbsp: ' ',
+  newline: '\n',
   quot: '"',
+  tab: '\t',
 };
 
 function safeFromCodePoint(code: number): string {
   if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return '';
+  if (code >= 0xd800 && code <= 0xdfff) return '\uFFFD';
   try {
     return String.fromCodePoint(code);
   } catch {
@@ -32,14 +35,20 @@ function safeFromCodePoint(code: number): string {
   }
 }
 
-function decodeHtmlEntity(entity: string): string | null {
-  if (entity.startsWith('#x') || entity.startsWith('#X')) {
-    return safeFromCodePoint(Number.parseInt(entity.slice(2), 16));
-  }
-  if (entity.startsWith('#')) {
-    return safeFromCodePoint(Number.parseInt(entity.slice(1), 10));
-  }
-  return NAMED_HTML_ENTITIES[entity.toLowerCase()] ?? null;
+function isDecimalDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isHexDigit(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlphaNum(code: number): boolean {
+  return isAsciiAlpha(code) || isDecimalDigit(code);
 }
 
 export function decodeHtmlEntities(input: string): string {
@@ -51,20 +60,46 @@ export function decodeHtmlEntities(input: string): string {
       continue;
     }
 
-    const semi = input.indexOf(';', i + 1);
-    if (semi < 0) {
+    const next = input[i + 1];
+    if (next === '#') {
+      const afterHash = input[i + 2];
+      if (afterHash === 'x' || afterHash === 'X') {
+        let j = i + 3;
+        while (j < input.length && isHexDigit(input.charCodeAt(j))) j += 1;
+        if (j > i + 3) {
+          const code = Number.parseInt(input.slice(i + 3, j), 16);
+          out += safeFromCodePoint(code);
+          i = input[j] === ';' ? j : j - 1;
+          continue;
+        }
+      } else {
+        let j = i + 2;
+        while (j < input.length && isDecimalDigit(input.charCodeAt(j))) j += 1;
+        if (j > i + 2) {
+          const code = Number.parseInt(input.slice(i + 2, j), 10);
+          out += safeFromCodePoint(code);
+          i = input[j] === ';' ? j : j - 1;
+          continue;
+        }
+      }
       out += ch;
       continue;
     }
 
-    const rawEntity = input.slice(i + 1, semi);
-    const decoded = decodeHtmlEntity(rawEntity);
-    if (decoded === null) {
-      out += input.slice(i, semi + 1);
-    } else {
-      out += decoded;
+    if (next !== undefined && isAsciiAlpha(next.charCodeAt(0))) {
+      let j = i + 2;
+      while (j < input.length && isAsciiAlphaNum(input.charCodeAt(j))) j += 1;
+      if (input[j] === ';') {
+        const decoded = NAMED_HTML_ENTITIES[input.slice(i + 1, j).toLowerCase()];
+        if (decoded !== undefined) {
+          out += decoded;
+          i = j;
+          continue;
+        }
+      }
     }
-    i = semi;
+
+    out += ch;
   }
   return out;
 }

@@ -22,6 +22,7 @@ import type { AgentStreamEvent } from '../../../preload/index';
 import { notifyDesignInBackground } from '../lib/system-notifications';
 import { resolveReferencedWorkspacePreviewPath } from '../preview/workspace-source';
 import { useCodesignStore } from '../store';
+import { surfaceRunWarnings } from '../store/lib/run-warnings';
 import { coerceUsageSnapshot, isFiniteUsageNumber } from '../store/slices/usage';
 import { createAgentFsUpdateScheduler } from './agent-stream-fs-scheduler';
 import { attachRunEvents } from './run-event-attachment';
@@ -530,6 +531,16 @@ export function useAgentStream(): void {
           designId: event.designId,
           content: event.response.artifacts[0].content,
         });
+      // Surface run warnings once for live runs or eligible recovered active runs
+      // (run matched `generationByDesign[designId]` above, so stale historical replays
+      // already returned early at `if (run?.generationId !== event.generationId) return`).
+      if (event.outcome === 'completed' && event.response?.warnings?.length) {
+        surfaceRunWarnings(
+          event.generationId,
+          event.response.warnings,
+          useCodesignStore.getState().pushToast,
+        );
+      }
     };
     const consume = (event: AgentStreamEvent, replay = false) => {
       if (event.chatPersisted) {

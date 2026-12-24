@@ -219,15 +219,36 @@ function loadPullRequestDiff(prNumber, repo, prMeta) {
   }
 }
 
+export function resolvePrReviewTarget(env = process.env, payload = null) {
+  const rawPrNumber = env.PR_NUMBER || payload?.pull_request?.number;
+  const prNumber = rawPrNumber !== undefined && rawPrNumber !== null ? String(rawPrNumber).trim() : '';
+  if (!/^\d+$/.test(prNumber)) {
+    throw new Error(
+      'Missing valid pull request number (PR_NUMBER or event payload.pull_request.number)',
+    );
+  }
+  const repo = String(env.GITHUB_REPOSITORY || payload?.repository?.full_name || '').trim();
+  if (!repo) {
+    throw new Error(
+      'Missing repository full name (GITHUB_REPOSITORY or event payload.repository.full_name)',
+    );
+  }
+  const currentHeadSha = String(env.CURRENT_HEAD_SHA || payload?.pull_request?.head?.sha || '').trim();
+  if (!currentHeadSha) {
+    throw new Error(
+      'Missing current PR head SHA (CURRENT_HEAD_SHA or event payload.pull_request.head.sha)',
+    );
+  }
+  return { prNumber, repo, currentHeadSha };
+}
+
 async function main() {
   const apiKey = requireEnv('DEEPSEEK_API_KEY');
   const baseUrl = requireEnv('DEEPSEEK_BASE_URL');
   const model = requireEnv('DEEPSEEK_MODEL');
   const effort = process.env.DEEPSEEK_EFFORT || 'high';
-  const payload = loadEventPayload();
-  const prNumber = String(payload.pull_request.number);
-  const repo = payload.repository.full_name;
-  const currentHeadSha = process.env.CURRENT_HEAD_SHA || payload.pull_request.head.sha;
+  const payload = process.env.GITHUB_EVENT_PATH ? loadEventPayload() : null;
+  const { prNumber, repo, currentHeadSha } = resolvePrReviewTarget(process.env, payload);
   const latestBotReviewId = process.env.LATEST_BOT_REVIEW_ID || '';
   const latestBotReviewCommit = process.env.LATEST_BOT_REVIEW_COMMIT || '';
   const isFollowUpReview = process.env.IS_FOLLOW_UP_REVIEW === 'true';

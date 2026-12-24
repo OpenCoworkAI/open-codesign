@@ -19,6 +19,13 @@ const sectionBoundingBoxMock = vi.fn();
 const querySectionsMock = vi.fn();
 const defaultFallbackSlideSelector =
   '[data-slide], [data-pptx-slide], [data-slide-container], .slide';
+const { rmMock } = vi.hoisted(() => ({ rmMock: vi.fn() }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  rmMock.mockImplementation(actual.rm);
+  return { ...actual, rm: rmMock };
+});
 
 vi.mock('puppeteer-core', () => ({
   default: { launch: launchMock },
@@ -255,5 +262,32 @@ describe('exportPptx', () => {
       expect.stringContaining('"filename":"artifact.tsx"'),
       expect.objectContaining({ waitUntil: 'load' }),
     );
+  });
+
+  it('keeps a succeeded PPTX export and cleans up profile when browser.close() or rm() fails (#27)', async () => {
+    closeMock.mockRejectedValueOnce(new Error('close failed'));
+    rmMock.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    const dest = join(tempDir, 'cleanup-resilient.pptx');
+
+    const result = await exportPptx('<section><h1>Clean</h1></section>', dest);
+    expect(result.path).toBe(dest);
+    expect(result.bytes).toBeGreaterThan(1000);
+    expect(rmMock).toHaveBeenCalledWith(expect.stringContaining('codesign-pptx-'), {
+      recursive: true,
+      force: true,
+    });
+  });
+
+  it('preserves the primary PPTX capture error when cleanup also fails (#27)', async () => {
+    screenshotMock.mockRejectedValueOnce(new Error('capture exploded'));
+    closeMock.mockRejectedValueOnce(new Error('close failed'));
+    rmMock.mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EPERM' }));
+
+    await expect(
+      exportPptx('<section><h1>Fail</h1></section>', join(tempDir, 'cleanup-mask.pptx')),
+    ).rejects.toMatchObject({
+      code: 'EXPORTER_PPTX_FAILED',
+      message: 'PPTX export failed: capture exploded',
+    });
   });
 });

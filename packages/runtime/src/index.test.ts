@@ -83,6 +83,38 @@ function App(){return <><style>{".body{font-family:'DM Sans',sans-serif}"}</styl
     expect(link).not.toContain('JetBrains');
     expect(link).not.toContain('Serif');
   });
+
+  it('skips remote Google Fonts injection when disableRemoteFonts is true', () => {
+    const source = `function App(){return <p style={{fontFamily:"Fraunces, 'DM Sans', 'JetBrains Mono', monospace"}}>Offline</p>}`;
+    const offline = build(source, { path: 'App.jsx', disableRemoteFonts: true });
+    expect(offline).not.toContain('fonts.googleapis.com');
+    expect(offline).not.toContain('fonts.gstatic.com');
+    expect(offline).not.toContain('data-codesign-runtime-fonts');
+    expect(offline).not.toContain('rel="preconnect"');
+
+    const defaultOut = build(source, { path: 'App.jsx' });
+    expect(defaultOut).toContain('data-codesign-runtime-fonts');
+  });
+});
+
+describe('disableRemoteFonts in buildSrcdoc and buildInteractivePreviewDocument', () => {
+  const source = `function App(){return <p style={{fontFamily:"JetBrains Mono, monospace"}}>Code</p>}`;
+
+  it('omits Google Fonts links when disableRemoteFonts is true while preserving defaults', () => {
+    expect(buildSrcdoc(source)).toContain('fonts.googleapis.com');
+    const offlineSrcdoc = buildSrcdoc(source, { disableRemoteFonts: true });
+    expect(offlineSrcdoc).not.toContain('fonts.googleapis.com');
+    expect(offlineSrcdoc).not.toContain('fonts.gstatic.com');
+    expect(offlineSrcdoc).not.toContain('rel="preconnect"');
+
+    const offlineInteractive = buildInteractivePreviewDocument(source, {
+      path: 'App.jsx',
+      disableRemoteFonts: true,
+    });
+    expect(offlineInteractive).not.toContain('fonts.googleapis.com');
+    expect(offlineInteractive).not.toContain('fonts.gstatic.com');
+    expect(offlineInteractive).not.toContain('rel="preconnect"');
+  });
 });
 
 describe('buildSrcdoc', () => {

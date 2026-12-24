@@ -4,6 +4,18 @@ import type {
   SourceEditTextLayout,
 } from '@open-codesign/shared';
 
+export const SOURCE_EDIT_UNITLESS_STYLE_KEYS = [
+  'color',
+  'background',
+  'backgroundColor',
+  'borderColor',
+  'opacity',
+  'fontWeight',
+  'lineHeight',
+] as const;
+
+export const SOURCE_EDIT_NUMERIC_PIXEL_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
 export interface SourceEditFieldState {
   key: string;
   status: 'ready' | 'changed' | 'ambiguous' | 'unmapped';
@@ -68,6 +80,12 @@ export function bindSourceEditFields(
           : `structure:delete:${field.itemIndex}`;
       case 'set-map-item-text':
         return `map-text:${field.itemIndex}:${field.fieldKey}`;
+      case 'set-motion-stage-number':
+        return `motion-stage:${field.prop}`;
+      case 'set-motion-stage-loop':
+        return 'motion-stage:loop';
+      case 'set-sequence-timing':
+        return `sequence:${field.prop}`;
     }
   }
   const fields = plan.editableFields.slice(0, 512);
@@ -194,7 +212,7 @@ export function bindSourceEditFields(
     } else if (field.kind === 'set-style') {
       const cssName = field.property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
       const scratch = host.ownerDocument.createElement('div');
-      let value = field.value;
+      let value = field.value.trim();
       if (
         field.property !== 'color' &&
         field.property !== 'background' &&
@@ -203,7 +221,7 @@ export function bindSourceEditFields(
         field.property !== 'opacity' &&
         field.property !== 'fontWeight' &&
         field.property !== 'lineHeight' &&
-        /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value)
+        /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value)
       )
         value += 'px';
       scratch.style.setProperty(cssName, value);
@@ -233,7 +251,10 @@ export function bindSourceEditFields(
       field.kind === 'reorder-sibling' ||
       field.kind === 'duplicate-element' ||
       field.kind === 'delete-element' ||
-      field.kind === 'set-map-item-text'
+      field.kind === 'set-map-item-text' ||
+      field.kind === 'set-motion-stage-number' ||
+      field.kind === 'set-motion-stage-loop' ||
+      field.kind === 'set-sequence-timing'
     ) {
       state.status = 'ready';
     }

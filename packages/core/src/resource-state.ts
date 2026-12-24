@@ -54,39 +54,6 @@ export interface FinalizationGateInput {
   allowUnresolvedDoneWithArtifact?: boolean | undefined;
 }
 
-function hasRealChartMarkup(source: string): boolean {
-  return (
-    /<svg\b[\s\S]*<(?:path|rect|circle|line|polyline|polygon|text)\b/i.test(source) ||
-    /<canvas\b/i.test(source) ||
-    /\b(?:LineChart|BarChart|AreaChart|PieChart|ResponsiveContainer|Chart)\b/.test(source)
-  );
-}
-
-function hasCraftPolishSignals(source: string): boolean {
-  const hasFocus = /:focus(?:-visible)?|\bonFocus\b|focus-visible/i.test(source);
-  const hasHover = /:hover|\bonMouseEnter\b|\bonPointerEnter\b/i.test(source);
-  const hasState =
-    /\bempty\b|no data|zero state|loading|skeleton|error state|toast|modal|drawer|tab/i.test(
-      source,
-    );
-  return hasFocus && hasHover && hasState;
-}
-
-function validationFailures(state: ResourceStateV1, source: string, path: string): string[] {
-  const failures: string[] = [];
-  if (state.loadedSkills.includes('chart-rendering') && !hasRealChartMarkup(source)) {
-    failures.push(
-      `Loaded skill chart-rendering, but ${path} does not contain real SVG, canvas, or chart-component marks.`,
-    );
-  }
-  if (state.loadedSkills.includes('craft-polish') && !hasCraftPolishSignals(source)) {
-    failures.push(
-      `Loaded skill craft-polish, but ${path} is missing basic focus, hover, or non-happy-path state signals.`,
-    );
-  }
-  return failures;
-}
-
 function readMainSource(fs: TextEditorFsCallbacks): { path: string; content: string } | null {
   const primary = fs.view(DEFAULT_SOURCE_ENTRY);
   if (primary !== null && primary.content.trim().length > 0) {
@@ -107,10 +74,6 @@ function readNonEmptyFile(
   const file = fs.view(path);
   if (file === null || file.content.trim().length === 0) return null;
   return { path, content: file.content };
-}
-
-function isRenderableFinalSourcePath(path: string): boolean {
-  return /\.(?:jsx|tsx|html?)$/i.test(path);
 }
 
 export function assertFinalizationGate(input: FinalizationGateInput): string[] {
@@ -153,12 +116,6 @@ export function assertFinalizationGate(input: FinalizationGateInput): string[] {
       'Generation incomplete: the workspace changed after the last successful done() call.',
       ERROR_CODES.GENERATION_INCOMPLETE,
     );
-  }
-  const failures = isRenderableFinalSourcePath(file.path)
-    ? validationFailures(input.state, file.content, file.path)
-    : [];
-  if (failures.length > 0) {
-    return failures;
   }
   return [];
 }

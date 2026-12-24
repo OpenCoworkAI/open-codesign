@@ -77,7 +77,7 @@ describe.skipIf(!chromeAvailable)('layout checks reach done and preview', () => 
     expect(text.layoutIssues).toBeUndefined();
     expect(text.warnings).toBeUndefined();
     expect(vision.layoutIssues).toBeUndefined();
-    expect(vision.screenshot).toMatch(/^data:image\/png;base64,/);
+    expect(vision.screenshot).toMatch(/^data:image\/jpeg;base64,/);
     expect(vision.metrics.width).toBe(1280);
   }, 60_000);
 });

@@ -423,7 +423,6 @@ export async function updateImageGenerationSettings(
     secrets: cfg.secrets,
     providers: cfg.providers,
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
     imageGeneration: parsed,
   });
   await writeConfig(config);

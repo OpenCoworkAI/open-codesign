@@ -4,7 +4,13 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { withWorkspaceFileWriter } from '@open-codesign/shared/workspace-file-lock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { listScaffoldKinds, loadScaffoldManifest, makeScaffoldTool, runScaffold } from './scaffold';
+import {
+  listScaffoldKinds,
+  listScaffolds,
+  loadScaffoldManifest,
+  makeScaffoldTool,
+  runScaffold,
+} from './scaffold';
 
 const MANIFEST = {
   schemaVersion: 1,
@@ -13,6 +19,7 @@ const MANIFEST = {
       description: 'A tiny test scaffold',
       path: 'device-frames/demo.jsx',
       category: 'device-frame',
+      aliases: ['sample-frame'],
       license: 'MIT-internal',
       source: 'test fixture',
     },
@@ -36,6 +43,7 @@ const MANIFEST = {
 const cancellation = vi.hoisted(() => ({
   onWriter: (): void => {},
   afterMkdir: (): void => {},
+  afterReadFile: (): void => {},
 }));
 vi.mock('@open-codesign/shared/workspace-file-lock', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@open-codesign/shared/workspace-file-lock')>();
@@ -54,6 +62,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
       const result = await actual.mkdir(...args);
       cancellation.afterMkdir();
+      return result;
+    },
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      const result = await actual.readFile(...args);
+      cancellation.afterReadFile();
       return result;
     },
   };
@@ -88,6 +101,7 @@ describe('scaffold tool', () => {
   afterEach(() => {
     cancellation.onWriter = () => {};
     cancellation.afterMkdir = () => {};
+    cancellation.afterReadFile = () => {};
     rmSync(scaffoldsRoot, { recursive: true, force: true });
   });
 
@@ -541,5 +555,145 @@ export const Demo = () => null;
     } finally {
       rmSync(wsroot, { recursive: true, force: true });
     }
+  });
+
+  it('supports action: "list" with and without category filtering even when no workspace is attached', async () => {
+    const onScaffolded = vi.fn();
+    const tool = makeScaffoldTool(
+      () => null,
+      () => scaffoldsRoot,
+      { onScaffolded },
+    );
+    const all = await tool.execute('list-all', { action: 'list' });
+    const allText = all.content[0]?.type === 'text' ? all.content[0].text : '';
+    expect(all.details).toMatchObject({
+      ok: true,
+      action: 'list',
+      count: 3,
+      categories: ['background', 'deck', 'device-frame'],
+    });
+    expect(allText).toContain('demo-frame (.jsx): A tiny test scaffold aliases: sample-frame.');
+    expect(allText).toContain(
+      'Suggested: scaffold({kind: "demo-frame", destPath: "frames/demo.jsx"})',
+    );
+    expect(allText).toContain('demo-html (.html): Full HTML scaffold');
+    expect(onScaffolded).not.toHaveBeenCalled();
+
+    const filtered = await tool.execute('list-cat', { action: 'list', category: 'device-frame' });
+    const filteredText = filtered.content[0]?.type === 'text' ? filtered.content[0].text : '';
+    expect(filtered.details).toMatchObject({
+      ok: true,
+      action: 'list',
+      category: 'device-frame',
+      count: 1,
+    });
+    expect(filteredText).toContain('demo-frame');
+    expect(filteredText).not.toContain('demo-css');
+
+    const badCat = await tool.execute('list-bad', { action: 'list', category: 'missing' });
+    expect(badCat.details).toMatchObject({ ok: false, action: 'list' });
+    expect(badCat.content[0]?.type === 'text' ? badCat.content[0].text : '').toContain(
+      'Available categories: background, deck, device-frame',
+    );
+  });
+
+  it('resolves scaffold aliases and returns matching suggestions for unknown kinds', async () => {
+    const wsroot = path.join(tmpdir(), `codesign-scaffold-alias-${process.pid}-${Date.now()}`);
+    mkdirSync(wsroot, { recursive: true });
+    try {
+      const tool = makeScaffoldTool(
+        () => wsroot,
+        () => scaffoldsRoot,
+      );
+      const viaAlias = await tool.execute('alias-copy', {
+        kind: 'sample-frame',
+        destPath: 'frames/alias.jsx',
+      });
+      expect(viaAlias.details).toMatchObject({
+        ok: true,
+        kind: 'demo-frame',
+        requestedKind: 'sample-frame',
+        destPath: 'frames/alias.jsx',
+      });
+
+      const unknown = await tool.execute('unknown-copy', {
+        kind: 'missing-frame',
+        destPath: 'frames/missing.jsx',
+      });
+      const unknownText = unknown.content[0]?.type === 'text' ? unknown.content[0].text : '';
+      expect(unknown.details).toMatchObject({ ok: false, action: 'copy' });
+      expect(unknownText).toContain('Matching kinds: demo-frame');
+      expect(unknownText).toContain('scaffold({action: "list"})');
+
+      const missingArgs = await tool.execute('missing-args', {});
+      expect(missingArgs.details).toMatchObject({ ok: false, action: 'copy' });
+      expect(listScaffolds).toBeTypeOf('function');
+    } finally {
+      rmSync(wsroot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects inherited Object.prototype keys and prefers canonical keys over aliases', async () => {
+    writeFileSync(
+      path.join(scaffoldsRoot, 'manifest.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        scaffolds: {
+          'alpha-frame': {
+            description: 'Alpha',
+            path: 'device-frames/demo.jsx',
+            category: 'device-frame',
+            aliases: ['demo-css'],
+            license: 'MIT-internal',
+            source: 'test fixture',
+          },
+          'demo-css': {
+            description: 'Canonical CSS',
+            path: 'backgrounds/demo.css',
+            category: 'background',
+            license: 'MIT-internal',
+            source: 'test fixture',
+          },
+        },
+      }),
+      'utf8',
+    );
+    const wsroot = path.join(tmpdir(), `codesign-scaffold-proto-${process.pid}-${Date.now()}`);
+    mkdirSync(wsroot, { recursive: true });
+    try {
+      for (const inherited of ['constructor', 'toString', '__proto__']) {
+        const res = await runScaffold({
+          kind: inherited,
+          destPath: 'out.jsx',
+          workspaceRoot: wsroot,
+          scaffoldsRoot,
+        });
+        expect(res.ok).toBe(false);
+        expect(res.reason).toContain(`unknown scaffold kind: ${inherited}`);
+      }
+
+      const canonical = await runScaffold({
+        kind: 'demo-css',
+        destPath: 'styles/out.css',
+        workspaceRoot: wsroot,
+        scaffoldsRoot,
+      });
+      expect(canonical).toMatchObject({
+        ok: true,
+        kind: 'demo-css',
+        destPath: 'styles/out.css',
+      });
+      expect(canonical.requestedKind).toBeUndefined();
+    } finally {
+      rmSync(wsroot, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates cancellation when aborted after manifest read during listScaffolds', async () => {
+    const controller = new AbortController();
+    cancellation.afterReadFile = () => controller.abort();
+    await expect(listScaffolds({ scaffoldsRoot, signal: controller.signal })).rejects.toMatchObject(
+      { name: 'AbortError' },
+    );
   });
 });

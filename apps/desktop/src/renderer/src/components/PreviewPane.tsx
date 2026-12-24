@@ -3,7 +3,7 @@ import {
   buildInteractivePreviewDocument,
   INTERACTIVE_PREVIEW_SANDBOX,
   needsVideoRuntime,
-  type VideoConfigMeta,
+  type VideoStageEntry,
 } from '@open-codesign/runtime';
 import type { CommentRow, CommentVideoAnchor } from '@open-codesign/shared';
 import {
@@ -31,6 +31,7 @@ import {
   postClearPinToPreviewWindow,
   postModeToPreviewWindow,
   postPinSelectorToPreviewWindow,
+  postScrollToStageToPreviewWindow,
   postVideoCommandToPreviewWindow,
   stablePreviewSourceKey,
 } from '../preview/helpers';
@@ -45,9 +46,16 @@ import { FilesTabView, WorkspaceFilePreview } from './FilesTabView';
 import { PhoneFrame } from './PhoneFrame';
 import { PreviewToolbar } from './PreviewToolbar';
 import {
+  applyVideoStageState,
   buildCommentVideoAnchor,
+  buildCommentVideoAnchorFromSelection,
   isCommentPinVisibleAtVideoFrame,
+  isFullVideoStage,
   nextPlaybackRate,
+  resolveActiveVideoStage,
+  resolveCommentStage,
+  stageIdOf,
+  upsertVideoStageMeta,
   type VideoPlaybackSnapshot,
   type VideoTimelineCommentMarker,
   VideoTransportBar,
@@ -83,6 +91,7 @@ interface PreviewSlotProps {
   designId: string;
   source: string;
   active: boolean;
+  disableRemoteFonts?: boolean;
   viewport: 'mobile' | 'tablet' | 'desktop';
   videoDimensions?: { width: number; height: number } | undefined;
   zoom: number;
@@ -234,6 +243,7 @@ function PreviewSlot({
   designId,
   source,
   active,
+  disableRemoteFonts,
   viewport,
   videoDimensions,
   zoom,
@@ -249,8 +259,12 @@ function PreviewSlot({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: srcDocStableKey is the intentional dependency. source flows through naturally because the factory closes over it and re-runs whenever the stable key flips, which is exactly when structural changes (anything outside EDITMODE / TWEAK_SCHEMA markers) are present.
   const srcDoc = useMemo(
-    () => buildInteractivePreviewDocument(source, { path: inferPreviewSourcePath(source) }),
-    [srcDocStableKey],
+    () =>
+      buildInteractivePreviewDocument(source, {
+        path: inferPreviewSourcePath(source),
+        ...(disableRemoteFonts ? { disableRemoteFonts: true } : {}),
+      }),
+    [srcDocStableKey, disableRemoteFonts],
   );
   const previousDocument = useRef(srcDoc);
   usePreviewErrorLifecycle(srcDoc, designId, active);
@@ -400,29 +414,58 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
   const clearLiveRects = useCodesignStore((s) => s.clearLiveRects);
   const liveRects = useCodesignStore((s) => s.liveRects);
   const exportActive = useCodesignStore((s) => s.exportActive);
-  const [videoMetaByDesign, setVideoMetaByDesign] = useState<Record<string, VideoConfigMeta>>({});
-  const [videoStateByDesign, setVideoStateByDesign] = useState<
-    Record<string, VideoPlaybackSnapshot>
+  const [videoStagesByDesign, setVideoStagesByDesign] = useState<Record<string, VideoStageEntry[]>>(
+    {},
+  );
+  const [activeVideoStageIdByDesign, setActiveVideoStageIdByDesign] = useState<
+    Record<string, string>
   >({});
 
   const activeSource =
     currentDesignId !== null
       ? (previewSource ?? previewSourceByDesign[currentDesignId] ?? null)
       : null;
+  const activeSourceKey =
+    typeof activeSource === 'string' && activeSource.length > 0
+      ? stablePreviewSourceKey(activeSource)
+      : '';
   const activeIsVideoSource =
     typeof activeSource === 'string' && activeSource.length > 0 && needsVideoRuntime(activeSource);
-  const activeVideoMeta =
-    currentDesignId !== null && activeIsVideoSource
-      ? videoMetaByDesign[currentDesignId]
-      : undefined;
-  const activeVideoState: VideoPlaybackSnapshot = (currentDesignId !== null
-    ? videoStateByDesign[currentDesignId]
-    : undefined) ?? {
+  const activeVideoStages = useMemo(
+    () =>
+      currentDesignId !== null && activeIsVideoSource
+        ? (videoStagesByDesign[currentDesignId] ?? [])
+        : [],
+    [currentDesignId, activeIsVideoSource, videoStagesByDesign],
+  );
+  const activeVideoStage = resolveActiveVideoStage(
+    activeVideoStages,
+    currentDesignId !== null ? activeVideoStageIdByDesign[currentDesignId] : undefined,
+  );
+  const activeVideoMeta = activeVideoStage?.meta;
+  const activeVideoStageId = activeVideoMeta ? stageIdOf(activeVideoMeta) : null;
+  const activeVideoState: VideoPlaybackSnapshot = activeVideoStage?.state ?? {
     frame: 0,
     playing: true,
     rate: 1,
     loop: activeVideoMeta?.loop ?? true,
   };
+  const activeFullVideoStage = activeVideoStages.find((entry) => isFullVideoStage(entry.meta));
+  const prevSourceKeyByDesignRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    if (currentDesignId === null) return;
+    const prevKey = prevSourceKeyByDesignRef.current[currentDesignId];
+    prevSourceKeyByDesignRef.current[currentDesignId] = activeSourceKey;
+    if (!activeIsVideoSource || (prevKey !== undefined && prevKey !== activeSourceKey)) {
+      setVideoStagesByDesign((prev) => {
+        if (!(currentDesignId in prev)) return prev;
+        const next = { ...prev };
+        delete next[currentDesignId];
+        return next;
+      });
+    }
+  }, [currentDesignId, activeIsVideoSource, activeSourceKey]);
 
   // Active iframe ref consumed by TweakPanel (postMessage target) and by the
   // window.message guard. We re-point this whenever the active design changes
@@ -439,16 +482,12 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
   // the WATCH_SELECTORS effect so we don't race past overlay installation
   // on first mount.
   const [iframeLoadTick, setIframeLoadTick] = useState(0);
-  const activeVideoWidth = activeVideoMeta?.width;
-  const activeVideoHeight = activeVideoMeta?.height;
-  const latestVideoContextRef = useRef<{ meta: VideoConfigMeta | undefined; frame: number }>({
-    meta: activeVideoMeta,
-    frame: activeVideoState.frame,
-  });
-  latestVideoContextRef.current = {
-    meta: activeVideoMeta,
-    frame: activeVideoState.frame,
-  };
+  const [rectsMeasured, setRectsMeasured] = useState(false);
+  const activeVideoWidth = activeFullVideoStage?.meta.width;
+  const activeVideoHeight = activeFullVideoStage?.meta.height;
+  const latestVideoStagesRef = useRef<VideoStageEntry[]>(activeVideoStages);
+  latestVideoStagesRef.current = activeVideoStages;
+  const lastNavigatedBubbleRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (previewZoomMode !== 'fit') return;
@@ -535,6 +574,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
       }
     }
     // New iframe / new design → liveRects from the old one are stale.
+    setRectsMeasured(false);
     clearLiveRects();
   }, [
     currentDesignId,
@@ -583,16 +623,21 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
         onSelectionCleared: () => useCodesignStore.getState().clearCanvasElement(),
         onElementSelected: (msg) => {
           if (useCodesignStore.getState().interactionMode !== 'comment') return;
-          const videoCtx = latestVideoContextRef.current;
-          const videoAnchor = videoCtx.meta
-            ? buildCommentVideoAnchor({
-                meta: videoCtx.meta,
-                frame: videoCtx.frame,
-                sequenceName: msg.sequenceName,
-                sequenceFrom: msg.sequenceFrom,
-                sequenceDurationInFrames: msg.sequenceDurationInFrames,
-              })
-            : undefined;
+          const videoAnchor = buildCommentVideoAnchorFromSelection(latestVideoStagesRef.current, {
+            stageId: msg.stageId,
+            stageName: msg.stageName,
+            videoFrame: msg.videoFrame,
+            sequenceName: msg.sequenceName,
+            sequenceFrom: msg.sequenceFrom,
+            sequenceDurationInFrames: msg.sequenceDurationInFrames,
+          });
+          const activeId = useCodesignStore.getState().currentDesignId;
+          if (videoAnchor?.stageId && activeId !== null) {
+            setActiveVideoStageIdByDesign((prev) => ({
+              ...prev,
+              [activeId]: videoAnchor.stageId as string,
+            }));
+          }
           selectCanvasElement({
             selector: msg.selector,
             tag: msg.tag,
@@ -622,34 +667,33 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
         onIframeError: (msg) =>
           pushIframeError(formatIframeError(msg.kind, msg.message, msg.source, msg.lineno)),
         onElementRects: (msg) => {
+          setRectsMeasured(true);
           applyLiveRects(msg.entries);
+        },
+        onVideoStages: (msg) => {
+          const activeId = useCodesignStore.getState().currentDesignId;
+          if (!activeId) return;
+          latestVideoStagesRef.current = msg.stages;
+          setVideoStagesByDesign((prev) => ({ ...prev, [activeId]: msg.stages }));
         },
         onVideoMeta: (msg) => {
           const activeId = useCodesignStore.getState().currentDesignId;
           if (!activeId) return;
-          latestVideoContextRef.current = {
-            ...latestVideoContextRef.current,
-            meta: msg.meta,
-          };
-          setVideoMetaByDesign((prev) => ({ ...prev, [activeId]: msg.meta }));
+          setVideoStagesByDesign((prev) => {
+            const next = upsertVideoStageMeta(prev[activeId] ?? [], msg.meta);
+            latestVideoStagesRef.current = next;
+            return { ...prev, [activeId]: next };
+          });
         },
         onVideoState: (msg) => {
           const activeId = useCodesignStore.getState().currentDesignId;
           if (!activeId) return;
-          latestVideoContextRef.current = {
-            ...latestVideoContextRef.current,
-            frame: msg.frame,
-          };
-          setVideoStateByDesign((prev) => ({
-            ...prev,
-            [activeId]: {
-              frame: msg.frame,
-              playing: msg.playing,
-              rate: msg.rate,
-              loop: msg.loop,
-              ...(msg.loopRange !== undefined ? { loopRange: msg.loopRange } : {}),
-            },
-          }));
+          setVideoStagesByDesign((prev) => {
+            const current = prev[activeId] ?? [];
+            const next = applyVideoStageState(current, msg);
+            latestVideoStagesRef.current = next;
+            return { ...prev, [activeId]: next };
+          });
         },
       });
 
@@ -699,21 +743,50 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
   useEffect(() => {
     if (activeTab?.kind === 'files' || activeTab?.kind === 'file') return;
     if (commentBubble && interactionMode === 'comment') {
-      if (activeIsVideoSource && commentBubble.videoAnchor !== undefined) {
-        postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
-          type: 'VIDEO_SEEK',
-          frame: commentBubble.videoAnchor.frame,
-        });
+      const navKey = `${currentDesignId ?? ''}:${iframeLoadTick}:${commentBubble.existingCommentId ?? 'new'}:${commentBubble.selector}:${commentBubble.videoAnchor?.stageId ?? ''}:${commentBubble.videoAnchor?.frame ?? ''}`;
+      if (lastNavigatedBubbleRef.current !== navKey) {
+        lastNavigatedBubbleRef.current = navKey;
+        const win = iframeRef.current?.contentWindow;
+        if (commentBubble.videoAnchor !== undefined) {
+          const targetStage = resolveCommentStage(
+            latestVideoStagesRef.current,
+            commentBubble.videoAnchor,
+          );
+          const targetStageId = targetStage
+            ? stageIdOf(targetStage.meta)
+            : commentBubble.videoAnchor.stageId;
+          if (targetStageId) {
+            if (currentDesignId !== null) {
+              setActiveVideoStageIdByDesign((prev) =>
+                prev[currentDesignId] === targetStageId
+                  ? prev
+                  : { ...prev, [currentDesignId]: targetStageId },
+              );
+            }
+            postVideoCommandToPreviewWindow(win, {
+              type: 'VIDEO_SEEK',
+              stageId: targetStageId,
+              frame: commentBubble.videoAnchor.frame,
+            });
+            if (targetStage && !isFullVideoStage(targetStage.meta)) {
+              postScrollToStageToPreviewWindow(win, targetStageId);
+            }
+          }
+        }
+        postPinSelectorToPreviewWindow(win, commentBubble.selector, pushIframeError);
       }
-      postPinSelectorToPreviewWindow(
-        iframeRef.current?.contentWindow,
-        commentBubble.selector,
-        pushIframeError,
-      );
       return;
     }
+    lastNavigatedBubbleRef.current = null;
     postClearPinToPreviewWindow(iframeRef.current?.contentWindow, pushIframeError);
-  }, [activeTab?.kind, activeIsVideoSource, commentBubble, interactionMode, pushIframeError]);
+  }, [
+    activeTab?.kind,
+    commentBubble,
+    currentDesignId,
+    iframeLoadTick,
+    interactionMode,
+    pushIframeError,
+  ]);
 
   const showCommentUi = interactionMode === 'comment';
   const panelCommentIndices = useMemo(() => {
@@ -733,21 +806,29 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
   const snapshotComments = currentSnapshotId
     ? comments.filter((c) => c.snapshotId === currentSnapshotId && c.sourcePath === undefined)
     : [];
-  const hasLiveRectsMeasurement = Object.keys(liveRects).length > 0;
-  const visiblePinComments = activeVideoMeta
-    ? snapshotComments.filter((c) =>
-        isCommentPinVisibleAtVideoFrame({
-          comment: c,
-          currentFrame: activeVideoState.frame,
-          liveRects,
-          hasLiveRectsMeasurement,
-        }),
-      )
-    : snapshotComments;
+  const hasLiveRectsMeasurement = rectsMeasured || Object.keys(liveRects).length > 0;
+  const visiblePinComments =
+    activeVideoStages.length > 0
+      ? snapshotComments.filter((c) =>
+          isCommentPinVisibleAtVideoFrame({
+            comment: c,
+            stages: activeVideoStages,
+            liveRects,
+            hasLiveRectsMeasurement,
+          }),
+        )
+      : snapshotComments.filter(
+          (c) =>
+            c.videoAnchor === undefined && (!hasLiveRectsMeasurement || c.selector in liveRects),
+        );
   const videoCommentMarkers: VideoTimelineCommentMarker[] = useMemo(() => {
-    if (!activeVideoMeta) return [];
+    if (!activeVideoStageId || activeVideoStages.length === 0) return [];
     return snapshotComments
-      .filter((c) => c.videoAnchor !== undefined)
+      .filter((c) => {
+        if (c.videoAnchor === undefined) return false;
+        const resolved = resolveCommentStage(activeVideoStages, c.videoAnchor);
+        return resolved !== null && stageIdOf(resolved.meta) === activeVideoStageId;
+      })
       .map((c, idx) => ({
         id: c.id,
         index: panelCommentIndices.get(c.id) ?? idx + 1,
@@ -758,7 +839,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
         kind: c.kind,
         status: c.status,
       }));
-  }, [activeVideoMeta, snapshotComments, panelCommentIndices]);
+  }, [activeVideoStageId, activeVideoStages, snapshotComments, panelCommentIndices]);
 
   const openSavedCommentOnStage = useCallback(
     (c: CommentRow) => {
@@ -852,31 +933,38 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
     // stacking context when the active design has no content yet.
     body = (
       <div className="relative h-full w-full">
-        {poolEntries.map((entry) => (
-          <PreviewSlot
-            key={entry.id}
-            designId={entry.id}
-            source={entry.source}
-            active={entry.id === currentDesignId}
-            viewport={previewViewport}
-            videoDimensions={
-              needsVideoRuntime(entry.source) && videoMetaByDesign[entry.id]
-                ? {
-                    width: videoMetaByDesign[entry.id]?.width ?? 1280,
-                    height: videoMetaByDesign[entry.id]?.height ?? 720,
-                  }
-                : undefined
-            }
-            zoom={previewZoom}
-            showCommentUi={showCommentUi}
-            commentHintLabel={t('preview.commentModeHint')}
-            pinOverlay={pinOverlay}
-            interactionMode={interactionMode}
-            registerIframe={registerIframe}
-            onIframeError={pushIframeError}
-            onIframeLoaded={handleIframeLoaded}
-          />
-        ))}
+        {poolEntries.map((entry) => {
+          const entryDesign = designs.find((d) => d.id === entry.id);
+          const entryFullStage = needsVideoRuntime(entry.source)
+            ? (videoStagesByDesign[entry.id] ?? []).find((s) => isFullVideoStage(s.meta))
+            : undefined;
+          return (
+            <PreviewSlot
+              key={entry.id}
+              designId={entry.id}
+              source={entry.source}
+              active={entry.id === currentDesignId}
+              disableRemoteFonts={Boolean(entryDesign?.designSystemId)}
+              viewport={previewViewport}
+              videoDimensions={
+                entryFullStage
+                  ? {
+                      width: entryFullStage.meta.width,
+                      height: entryFullStage.meta.height,
+                    }
+                  : undefined
+              }
+              zoom={previewZoom}
+              showCommentUi={showCommentUi}
+              commentHintLabel={t('preview.commentModeHint')}
+              pinOverlay={pinOverlay}
+              interactionMode={interactionMode}
+              registerIframe={registerIframe}
+              onIframeError={pushIframeError}
+              onIframeLoaded={handleIframeLoaded}
+            />
+          );
+        })}
         {!activeHasPreview ? (
           designHasContent ? (
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--color-background)]">
@@ -933,46 +1021,63 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
           <VideoTransportBar
             meta={activeVideoMeta}
             state={activeVideoState}
+            stages={activeVideoStages}
+            activeStageId={activeVideoStageId}
+            onSelectStage={(stageId) => {
+              if (currentDesignId === null) return;
+              setActiveVideoStageIdByDesign((prev) => ({ ...prev, [currentDesignId]: stageId }));
+              const selected = activeVideoStages.find((entry) => stageIdOf(entry.meta) === stageId);
+              if (selected && !isFullVideoStage(selected.meta)) {
+                postScrollToStageToPreviewWindow(iframeRef.current?.contentWindow, stageId);
+              }
+            }}
             commentMarkers={videoCommentMarkers}
             activeCommentId={commentBubble?.existingCommentId ?? null}
             keyboardShortcutsEnabled={view === 'workspace' && commentBubble === null}
             onTogglePlay={() => {
               postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                 type: activeVideoState.playing ? 'VIDEO_PAUSE' : 'VIDEO_PLAY',
+                ...(activeVideoStageId ? { stageId: activeVideoStageId } : {}),
               });
             }}
             onSeek={(frame) => {
               postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                 type: 'VIDEO_SEEK',
                 frame,
+                ...(activeVideoStageId ? { stageId: activeVideoStageId } : {}),
               });
             }}
             onCycleRate={() => {
               postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                 type: 'VIDEO_SET_RATE',
                 rate: nextPlaybackRate(activeVideoState.rate),
+                ...(activeVideoStageId ? { stageId: activeVideoStageId } : {}),
               });
             }}
             onToggleLoop={() => {
               postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                 type: 'VIDEO_SET_LOOP',
                 loop: !activeVideoState.loop,
+                ...(activeVideoStageId ? { stageId: activeVideoStageId } : {}),
               });
             }}
             onSetLoopRange={(range) => {
               postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                 type: 'VIDEO_SET_LOOP_RANGE',
                 range,
+                ...(activeVideoStageId ? { stageId: activeVideoStageId } : {}),
               });
             }}
             onSelectCommentMarker={(commentId, frame) => {
-              postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
-                type: 'VIDEO_SEEK',
-                frame,
-              });
               const target = snapshotComments.find((c) => c.id === commentId);
               if (target) {
                 openSavedCommentOnStage(target);
+              } else {
+                postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                  type: 'VIDEO_SEEK',
+                  frame,
+                  ...(activeVideoStageId ? { stageId: activeVideoStageId } : {}),
+                });
               }
             }}
             onExportHtml={() => {
@@ -991,7 +1096,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
               // each get their own draft state and don't stomp each other.
               const frameKeySuffix =
                 commentBubble.videoAnchor !== undefined
-                  ? `:f${commentBubble.videoAnchor.frame}`
+                  ? `:s${commentBubble.videoAnchor.stageId ?? 'root'}:f${commentBubble.videoAnchor.frame}`
                   : '';
               const bubbleKey = existingId
                 ? `edit:${existingId}`

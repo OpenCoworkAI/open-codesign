@@ -1,17 +1,18 @@
 import {
+  CompletionLengthError,
   completeWithRetry,
+  type GenerateResult,
+  inferReasoning,
   type RetryReason,
   requiredReasoningDefault,
 } from '@open-codesign/providers';
 import type {
   Artifact,
   ChatMessage,
-  DesignRunPreferencesV1,
   ModelRef,
   ReasoningLevel,
   ResourceStateV1,
   SelectedElement,
-  StoredDesignSystem,
   ThinkingLevelMap,
   WireApi,
 } from '@open-codesign/shared';
@@ -24,7 +25,11 @@ import { composeSystemPrompt, type PromptComposeOptions } from './prompts/index.
 
 export { ActiveRunMessages } from './active-messages.js';
 export type { AgentEvent, GenerateViaAgentDeps } from './agent.js';
-export { aggregateAssistantUsage, generateViaAgent } from './agent.js';
+export {
+  aggregateAssistantUsage,
+  generateViaAgent,
+  modelSupportsConfirmedVision,
+} from './agent.js';
 export type {
   CreateSessionOptions,
   PermissionDecision,
@@ -39,6 +44,7 @@ export {
 } from './agent-session.js';
 export type {
   DesignFields,
+  ExtractCssVarsOptions,
   ImportOrigin,
   TokenFile,
   TokenImport,
@@ -48,23 +54,29 @@ export type {
 } from './brand/index.js';
 export {
   extractFromCssVars,
+  extractFromCssVarsText,
   extractFromTailwindConfig,
   importDtcgJson,
   mapTokensToDesignFields,
 } from './brand/index.js';
+export {
+  type ContextBudget,
+  type ContextBudgetInput,
+  type ContextDegradationAction,
+  type ContextDegradationKind,
+  type ContextDegradationTier,
+  planContextBudget,
+  planTieredContextBudget,
+  resolveGentleHeadroomTokens,
+  type TieredContextBudgetInput,
+  type TieredContextBudgetResult,
+} from './context-budget.js';
 export { DEFAULT_CONTEXT_WINDOW, resolveContextWindow } from './context-window.js';
 export {
   type BuildDesignContextPackInput,
   buildDesignContextPack,
   type ContextBudgetTrace,
-  DESIGN_BRIEF_SYSTEM_PROMPT,
   type DesignContextPackV1,
-  type DesignSessionBriefV1,
-  formatDesignSessionBriefForDebug,
-  normalizeDesignSessionBrief,
-  type UpdateDesignSessionBriefInput,
-  type UpdateDesignSessionBriefResult,
-  updateDesignSessionBrief,
 } from './design-context.js';
 export {
   DESIGN_SKILL_FILES,
@@ -77,17 +89,24 @@ export {
   rewriteUpstreamMessage,
 } from './errors.js';
 export { FRAME_FILES, type FrameName, loadFrameTemplates } from './frames/index.js';
+export {
+  formatUntrustedContext,
+  sliceRawToXmlEscapedEquivBytes,
+} from './lib/context-format.js';
 export type { CoreLogger } from './logger.js';
 export {
+  type FormatMemoryContextOptions,
   formatMemoryContext,
   formatMemoryForDebug,
   serializeMessagesForMemory,
   type UpdateMemoryResult,
   type UpdateUserMemoryInput,
   type UpdateWorkspaceMemoryInput,
+  USER_MEMORY_INJECT_MAX_EQUIV_BYTES,
   USER_MEMORY_SYSTEM_PROMPT,
   updateUserMemory,
   updateWorkspaceMemory,
+  WORKSPACE_MEMORY_INJECT_MAX_EQUIV_BYTES,
   WORKSPACE_MEMORY_SYSTEM_PROMPT,
 } from './memory.js';
 export { type ModelCost, resolveModelCost, ZERO_MODEL_COST } from './model-cost.js';
@@ -102,16 +121,6 @@ export {
   recordScaffold,
 } from './resource-state.js';
 export {
-  applyRunPreferenceAnswers,
-  defaultRunPreferences,
-  normalizeRunPreferencesRouterResult,
-  type RouteRunPreferencesInput,
-  type RouteRunPreferencesResult,
-  RUN_PREFERENCES_ROUTER_SYSTEM_PROMPT,
-  routeRunPreferences,
-  runPreferencesFromJson,
-} from './run-preferences.js';
-export {
   buildRunProtocolPreflight,
   formatRunProtocolPreflightAnswers,
   type RunProtocolPreflightInput,
@@ -119,6 +128,23 @@ export {
   type RunProtocolState,
   type RunProtocolWorkspaceState,
 } from './run-protocol.js';
+export {
+  EQUIV_BYTES_PER_TOKEN,
+  estimateEquivBytes,
+  estimateMessageTokens,
+  estimateTextTokens,
+  estimateValueEquivBytes,
+  formatLineTruncationFooter,
+  IMAGE_EQUIV_BYTES,
+  IMAGE_TOKENS,
+  type OmittedMarkdownHeading,
+  scanMarkdownHeadings,
+  sliceCodePointsSafe,
+  sliceToEquivBytes,
+  type TruncatedByLinesResult,
+  truncateTextByLines,
+  truncateTextWithFooter,
+} from './token-estimate.js';
 export {
   type AskAnswer,
   type AskBridge,
@@ -137,6 +163,16 @@ export {
   makeDoneTool,
 } from './tools/done.js';
 export {
+  EXPLORE_CONTEXT_MAX_OUTPUT_CHARS,
+  EXPLORE_CONTEXT_MAX_TURNS_BY_SCOPE,
+  type ExploreContextDetails,
+  type ExploreContextOutputFormat,
+  type ExploreContextScope,
+  type ExploreContextUsage,
+  type MakeExploreContextToolOptions,
+  makeExploreContextTool,
+} from './tools/explore-context.js';
+export {
   type GenerateImageAssetDetails,
   type GenerateImageAssetFn,
   type GenerateImageAssetRequest,
@@ -147,12 +183,19 @@ export {
   type InspectWorkspaceFileInput,
   type InspectWorkspaceFn,
   inspectWorkspaceFiles,
+  MAX_ARTIFACT_MAP_SUMMARY_EQUIV_BYTES,
   makeInspectWorkspaceTool,
+  summarizeWorkspaceInspection,
+  type WorkspaceArtifactMap,
+  type WorkspaceFileOutline,
   type WorkspaceInspection,
+  type WorkspaceSymbolEntry,
 } from './tools/inspect-workspace.js';
 export {
   type LayoutIssue,
   MAX_LAYOUT_ISSUES,
+  MAX_PREVIEW_DIAGNOSTICS_EQUIV_BYTES,
+  type MotionStageReport,
   makePreviewTool,
   type PreviewInput,
   type PreviewResult,
@@ -162,14 +205,21 @@ export {
   trimPreviewResult,
   validatePreviewInput,
 } from './tools/preview.js';
-export { makeScaffoldTool, type ScaffoldDetails } from './tools/scaffold.js';
+export {
+  makeScaffoldTool,
+  type ScaffoldCopySuccessDetails,
+  type ScaffoldDetails,
+} from './tools/scaffold.js';
 export { makeSetTitleTool, normalizeTitle, type SetTitleDetails } from './tools/set-title.js';
 export { makeSetTodosTool, type SetTodosDetails } from './tools/set-todos.js';
 export { makeSkillTool, type SkillDetails } from './tools/skill.js';
 export {
+  type MakeTextEditorToolOptions,
   makeTextEditorTool,
   type TextEditorDetails,
   type TextEditorFsCallbacks,
+  type TextEditorImageViewResult,
+  type TextEditorVirtualPageResult,
 } from './tools/text-editor.js';
 export {
   aggregateTweaks,
@@ -201,6 +251,10 @@ export interface AttachmentContext {
   note?: string | undefined;
   mediaType?: string | undefined;
   imageDataUrl?: string | undefined;
+  /** True only when `path` resolved to a readable text file inside the current workspace sandbox. */
+  workspaceReadable?: boolean | undefined;
+  /** Host-verified mount identifier pointing to a per-run read-only virtual reference page. */
+  mountId?: string | undefined;
 }
 
 export interface ReferenceUrlContext {
@@ -208,6 +262,8 @@ export interface ReferenceUrlContext {
   title?: string | undefined;
   description?: string | undefined;
   excerpt?: string | undefined;
+  /** Host-verified mount identifier pointing to a per-run read-only virtual reference page. */
+  mountId?: string | undefined;
 }
 
 export interface ProjectContext {
@@ -259,13 +315,16 @@ export interface GenerateInput {
    * catalog via `resolveContextWindow`.
    */
   contextWindow?: number | undefined;
-  designSystem?: StoredDesignSystem | null | undefined;
   attachments?: AttachmentContext[] | undefined;
   referenceUrl?: ReferenceUrlContext | null | undefined;
   /** Pre-formatted memory context sections loaded by the host before generation. */
   memoryContext?: string[] | undefined;
   /** Host-computed design-session context sections for this turn. */
   sessionContext?: string[] | undefined;
+  /** Optional host-computed workspace file/tweak delta since last completed run (budget-degradable). */
+  workspaceChangesContext?: string | undefined;
+  /** Optional host-verified resolver turning a reference `mountId` into a read-only virtual path. */
+  resolveVirtualRefPath?: ((mountId: string) => string | null) | undefined;
   /** Optional host-injected workspace inspector for bounded design-oriented inventory. */
   inspectWorkspace?: import('./tools/inspect-workspace.js').InspectWorkspaceFn | undefined;
   /** Absolute path to the current design's workspace on disk. When set, tools
@@ -290,12 +349,8 @@ export interface GenerateInput {
   templatesRoot?: string | undefined;
   /** Optional host callback invoked after scaffold writes a file into the workspace. */
   onScaffolded?:
-    | ((
-        details: Extract<import('./tools/scaffold.js').ScaffoldDetails, { ok: true }>,
-      ) => Promise<void> | void)
+    | ((details: import('./tools/scaffold.js').ScaffoldCopySuccessDetails) => Promise<void> | void)
     | undefined;
-  /** Host-routed optional feature preferences for this generation. */
-  runPreferences?: DesignRunPreferencesV1 | undefined;
   /** Override the system prompt entirely. When set, `mode` is ignored. */
   systemPrompt?: string | undefined;
   /**
@@ -356,7 +411,6 @@ export interface ApplyCommentInput {
   reasoningLevel?: ReasoningLevel | undefined;
   /** @see GenerateInput.thinkingLevelMap */
   thinkingLevelMap?: ThinkingLevelMap | undefined;
-  designSystem?: StoredDesignSystem | null | undefined;
   attachments?: AttachmentContext[] | undefined;
   referenceUrl?: ReferenceUrlContext | null | undefined;
   signal?: AbortSignal | undefined;
@@ -482,9 +536,9 @@ const _MAX_OUTPUT_TOKENS = 32000;
 
 /** Match Anthropic's Claude 4.x family, which supports extended thinking. */
 const CLAUDE_4_MODEL_RE = /claude-(?:opus|sonnet)-4/i;
-/** OpenAI reasoning families (o-series and gpt-5). Anchored to the start of
+/** OpenAI reasoning families (o-series and gpt-5/6). Anchored to the start of
  *  the modelId so a tenant prefix or pass-through path can't sneak through. */
-const OPENAI_REASONING_MODEL_RE = /^(?:o1|o3|o4|gpt-5)(?:[-.].*)?$/i;
+const OPENAI_REASONING_MODEL_RE = /^(?:o1|o3|o4|gpt-[56])(?:[-.].*)?$/i;
 /** OpenRouter reasoning-mandatory model ids. These endpoints reject requests
  *  that do not declare a reasoning level (HTTP 400), so we MUST send one.
  *  Patterns are anchored to the org-prefix slugs OpenRouter uses; the explicit
@@ -493,7 +547,7 @@ const OPENROUTER_REASONING_MODEL_RE = new RegExp(
   [
     ':thinking$',
     '^anthropic/claude-(?:opus|sonnet)-4',
-    '^openai/(?:o1|o3|o4|gpt-5)(?:[-.].*)?$',
+    '^openai/(?:o1|o3|o4|gpt-[56])(?:[-.].*)?$',
     '^minimax/minimax-m\\d',
     '^deepseek/deepseek-r\\d',
     '^qwen/qwq',
@@ -530,6 +584,11 @@ export function reasoningForModel(
       // reasoning level is declared. Use 'medium' (not 'high') as the default
       // — pi-ai may translate the knob differently across upstreams, and
       // 'medium' is a safer landing zone for unknown reasoning back-ends.
+      // Respect explicit non-reasoning baseUrl overrides so defaults stay aligned
+      // with what the target openai-chat endpoint can actually transmit.
+      if (baseUrl !== undefined && !inferReasoning('openai-chat', model.modelId, baseUrl)) {
+        return undefined;
+      }
       return OPENROUTER_REASONING_MODEL_RE.test(model.modelId) ? 'medium' : undefined;
     case 'claude-code-imported':
       // Claude Code proxy endpoints gate reasoning tiers by plan — the
@@ -583,7 +642,6 @@ export async function applyComment(
     ...(input.allowKeyless !== undefined ? { allowKeyless: input.allowKeyless } : {}),
     ...(input.reasoningLevel !== undefined ? { reasoningLevel: input.reasoningLevel } : {}),
     ...(input.thinkingLevelMap !== undefined ? { thinkingLevelMap: input.thinkingLevelMap } : {}),
-    ...(input.designSystem !== undefined ? { designSystem: input.designSystem } : {}),
     ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
     ...(input.referenceUrl !== undefined ? { referenceUrl: input.referenceUrl } : {}),
     ...(input.templatesRoot !== undefined ? { templatesRoot: input.templatesRoot } : {}),
@@ -638,6 +696,9 @@ function sanitizeTitle(raw: string): string {
   return cleaned;
 }
 
+const TITLE_INITIAL_MAX_TOKENS = 200;
+const TITLE_RETRY_MAX_TOKENS = 1_024;
+
 export async function generateTitle(input: GenerateTitleInput): Promise<string> {
   const log = input.logger ?? NOOP_LOGGER;
   const trimmed = input.prompt.trim();
@@ -659,8 +720,26 @@ export async function generateTitle(input: GenerateTitleInput): Promise<string> 
     provider: input.model.provider,
     modelId: input.model.modelId,
   });
-  try {
-    const result = await completeWithRetry(
+
+  let attempts = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCostUsd = 0;
+  let effectiveReasoning: ReasoningLevel | undefined;
+  let costKnown: boolean | undefined;
+
+  const accumulateUsage = (usage: Omit<GenerateResult, 'content'>): void => {
+    totalInputTokens += usage.inputTokens;
+    totalOutputTokens += usage.outputTokens;
+    totalCostUsd += usage.costUsd;
+    if (usage.effectiveReasoning !== undefined) effectiveReasoning = usage.effectiveReasoning;
+    const attemptCostKnown = usage.costKnown ?? false;
+    costKnown = costKnown === undefined ? attemptCostKnown : costKnown && attemptCostKnown;
+  };
+
+  const requestTitle = (maxTokens: number): Promise<GenerateResult> => {
+    attempts += 1;
+    return completeWithRetry(
       input.model,
       messages,
       {
@@ -674,7 +753,8 @@ export async function generateTitle(input: GenerateTitleInput): Promise<string> 
           ? { thinkingLevelMap: input.thinkingLevelMap }
           : {}),
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
-        maxTokens: 200,
+        maxTokens,
+        auxiliary: true,
       },
       {
         logger: log,
@@ -682,16 +762,56 @@ export async function generateTitle(input: GenerateTitleInput): Promise<string> 
         ...(input.wire !== undefined ? { wire: input.wire } : {}),
       },
     );
-    log.info('[title] step=send_request.ok', { ms: Date.now() - started });
+  };
+
+  try {
+    let result: GenerateResult;
+    try {
+      result = await requestTitle(TITLE_INITIAL_MAX_TOKENS);
+    } catch (err) {
+      if (!(err instanceof CompletionLengthError)) throw err;
+      accumulateUsage(err.usage);
+      // Codex Responses ignores max_output_tokens, so a larger local cap cannot help.
+      if (input.wire === 'openai-codex-responses' || err.usage.api === 'openai-codex-responses') {
+        throw err;
+      }
+      log.info('[title] step=send_request.retry-length', {
+        attempts,
+        maxTokens: TITLE_RETRY_MAX_TOKENS,
+        effectiveReasoning: effectiveReasoning ?? 'unknown',
+      });
+      try {
+        result = await requestTitle(TITLE_RETRY_MAX_TOKENS);
+      } catch (retryErr) {
+        if (retryErr instanceof CompletionLengthError) accumulateUsage(retryErr.usage);
+        throw retryErr;
+      }
+    }
+    accumulateUsage(result);
     const title = sanitizeTitle(result.content);
     if (title.length === 0) {
       throw new CodesignError('Model returned empty title', ERROR_CODES.PROVIDER_ERROR);
     }
+    log.info('[title] step=send_request.ok', {
+      ms: Date.now() - started,
+      attempts,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      costUsd: totalCostUsd,
+      costKnown: costKnown ?? false,
+      effectiveReasoning: effectiveReasoning ?? 'unknown',
+    });
     return title;
   } catch (err) {
     log.error('[title] step=send_request.fail', {
       ms: Date.now() - started,
+      attempts,
       errorClass: err instanceof Error ? err.constructor.name : typeof err,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      costUsd: totalCostUsd,
+      costKnown: costKnown ?? false,
+      effectiveReasoning: effectiveReasoning ?? 'unknown',
     });
     throw remapProviderError(err, input.model.provider, input.wire);
   }

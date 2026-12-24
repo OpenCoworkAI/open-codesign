@@ -295,7 +295,9 @@
       "loopScene": "单镜循环",
       "speed": "播放倍速",
       "exportHtml": "导出可播放 HTML",
-      "commentMarker": "评论 #{{index}}（第 {{frame}} 帧）"
+      "commentMarker": "评论 #{{index}}（第 {{frame}} 帧）",
+      "stages": "动态舞台",
+      "stageCanvas": "主画布"
     }
   },
   "tweaks": {
@@ -359,6 +361,7 @@
       "spacing": "间距",
       "color": "颜色",
       "layout": "布局",
+      "motion": "动效时序",
       "classes": "类名",
       "accessibility": "辅助信息"
     },
@@ -402,14 +405,21 @@
       "aria-label": "无障碍标签",
       "href": "链接地址",
       "src": "资源地址",
-      "className": "类名"
+      "className": "类名",
+      "motionFps": "舞台帧率 (FPS)",
+      "motionDurationInFrames": "总帧数",
+      "motionPosterFrame": "封面帧",
+      "motionLoop": "循环播放",
+      "sequenceFrom": "片段起始帧",
+      "sequenceDurationInFrames": "片段时长帧"
     },
     "provenance": {
       "authored": "源码直接定义",
       "token": "已关联设计令牌",
       "tokenNamed": "令牌：{{name}}",
       "computed": "计算样式（修改后将写入内联样式）",
-      "locked": "由代码动态控制"
+      "locked": "由代码动态控制",
+      "motionDriven": "由动画帧驱动（请通过评论或源码修改）"
     },
     "options": {
       "display": {
@@ -444,6 +454,10 @@
       "flexWrap": {
         "nowrap": "不换行",
         "wrap": "自动换行"
+      },
+      "motionLoop": {
+        "on": "循环",
+        "off": "单次"
       },
       "textAlign": {
         "left": "左对齐",
@@ -598,8 +612,6 @@
   "sidebar": {
     "localContext": "本地上下文",
     "attachLocalFiles": "添加本地文件",
-    "linkDesignSystemRepo": "关联设计系统仓库",
-    "refreshDesignSystemRepo": "刷新设计系统仓库",
     "referenceUrl": "参考链接",
     "decomposeToUiKit": "拆解为 UI Kit",
     "decomposeToUiKitDisabled": "先生成一个设计, 然后再拆解",
@@ -612,9 +624,7 @@
     "decomposeJudgeResultDescription": "自检花了 {{cost}}。BENCHMARKS.md 里有完整的 boolean rubric 方法论。",
     "attachedFiles": "已附加文件",
     "removeFile": "移除 {{name}}",
-    "activeDesignSystem": "当前设计系统",
     "clear": "清除",
-    "designSystemHint": "关联一个仓库，提取颜色、排版、间距等样式线索，用于后续生成。",
     "startHint": "先写一段简要需求，再补充文件、链接或本地仓库，让生成结果更贴近你的上下文。",
     "empty": {
       "title": "想设计点什么？",
@@ -802,7 +812,7 @@
       "open": "打开文件",
       "updateNow": "立即更新",
       "enabled": "启用记忆",
-      "enabledHint": "生成时使用工作区 MEMORY.md、全局用户记忆和压缩的 session brief。",
+      "enabledHint": "生成时使用工作区 MEMORY.md 和全局用户记忆。",
       "workspaceAutoUpdate": "自动更新工作区记忆",
       "workspaceAutoUpdateHint": "生成成功后更新 MEMORY.md。",
       "userAutoUpdate": "自动更新用户记忆",
@@ -1305,10 +1315,6 @@
     }
   },
   "notifications": {
-    "designSystemLinked": "设计系统已关联",
-    "designSystemScanFailed": "设计系统扫描失败",
-    "designSystemCleared": "设计系统已清除",
-    "clearDesignSystemFailed": "无法清除设计系统",
     "generationFailed": "生成失败",
     "systemDesignReady": "设计已完成",
     "systemGenerationFailed": "生成失败",
@@ -1455,7 +1461,6 @@
     "exporterNotReady": "导出器还在加载，稍等片刻再试。",
     "rendererDisconnected": "渲染进程未连接到主进程。",
     "onboardingIncomplete": "引导流程尚未完成。",
-    "designSystemRequiresOnboarding": "请先完成引导流程，再关联设计系统。",
     "providerMissingKey": "当前 provider「{{provider}}」没有 API key，请打开 Settings 填入。",
     "modelListFailed": "无法加载模型列表。",
     "unknown": "未知错误",
@@ -1914,7 +1919,45 @@
     "brand": {
       "ibm": "严谨的网格、清晰的层级与紧凑的数据界面，适合专业工具和企业产品。",
       "vercel": "克制的黑白配色、精确的边界和充足的留白，适合开发工具与现代数字产品。",
-      "stripe": "富有表现力的排版、柔和的层次与鲜明的行动入口，适合品牌展示与业务产品。"
+      "stripe": "富有表现力的排版、柔和的层次与鲜明的行动入口，适合品牌展示与业务产品。",
+      "linear": "键盘优先的深色石板界面，以极细分割线与蓝紫强调色打造高效产品体验。",
+      "figma": "克制退让的编辑器界面与鲜明多色品牌点缀结合，适合协作与创意工具。",
+      "notion": "温暖纸质感的浅色画布、柔和中性墨色与舒缓文档节奏，适合笔记与知识库。",
+      "apple": "充裕留白、极具张力的展示排版与胶囊按钮，呈现精致克制的消费级体验。",
+      "airbnb": "以人本摄影为核心的温暖网格，搭配柔和浅底与珊瑚红强调，适合旅居与生活产品。",
+      "spotify": "大胆的深色媒体画布、高对比字体与鲜亮绿操作，突出封面视觉与影音内容。",
+      "cursor": "纯黑单色编辑感界面，以紧凑大字与极简边框聚焦代码和开发者体验。",
+      "supabase": "暖深色开发者控制台，结合等宽代码清晰度与薄荷绿强调，适合技术基础设施产品。",
+      "posthog": "米白纸面画布、利落黑色描边与新粗野活力，适合鲜明有趣的开发者与分析工具。",
+      "framer": "超大展示标题、舒展圆角几何与明亮蓝强调，适合交互丰富的现代网站与设计工具。",
+      "runwayml": "电影院般的纯黑画廊美学，以极简白字与克制导航将影像创作置于舞台中央。",
+      "mistral": "温暖编辑感米白底色配以烈焰橙强调与沉稳排版，适合前沿 AI 产品展示。",
+      "elevenlabs": "克制的单色编辑排版与充裕留白，围绕语音、音频与清晰阅读体验构建。",
+      "coinbase": "干净稳健的金融界面、自信的皇家蓝主操作与清晰字体，适合现代金融科技产品。",
+      "revolut": "利落现代的数字银行界面，以高对比层级、醒目数字排版和简洁卡片呈现金融服务。",
+      "nike": "锐利编辑感网格、粗体紧凑标题与高对比黑白构图，适合运动零售与品牌发布。",
+      "ferrari": "电影感纯黑画布、精炼工业无衬线体与克制的法拉利红点缀，呈现奢华质感。",
+      "spacex": "冷峻的任务控制暗黑画布、大写工程排版与极简导航，适合硬核科技与航天品牌。",
+      "starbucks": "经典深绿与温润象牙白层次交织，搭配亲和展示字体，适合零售与消费品牌。",
+      "shopify": "沉稳有序的商家界面结合标志性电商绿，兼顾品牌商店展示与高效后台管理。",
+      "raycast": "精致的暗黑命令面板美学，层次细腻并以珊瑚红点缀，适合高效率桌面工具。",
+      "cal-com": "克制单色的日程预约界面，以几何展示标题搭配清晰利落的功能控件。"
+    },
+    "categories": {
+      "all": "全部",
+      "Dev Tools": "开发工具",
+      "Productivity": "效率工具",
+      "Fintech": "金融科技",
+      "Design Tools": "设计工具",
+      "Consumer": "消费产品",
+      "Media": "影音媒体",
+      "AI": "AI",
+      "Retail": "零售品牌",
+      "Luxury": "奢华品牌",
+      "Tech": "前沿科技",
+      "E-commerce": "电商",
+      "Enterprise": "企业级",
+      "SaaS": "SaaS"
     },
     "title": "设计系统",
     "subtitle": "选择一套设计语言，调整成自己的系统，在不同设计中持续复用。",
@@ -1923,6 +1966,7 @@
     "new": "新建设计系统",
     "fromDesign": "从已有设计导入",
     "importFile": "导入 DESIGN.md",
+    "importCodebase": "从代码库导入",
     "empty": "创建自己的设计系统、导入规范，或基于内置系统开始调整。",
     "loading": "加载中…",
     "ready": "可用",
@@ -1930,6 +1974,26 @@
     "use": "使用此系统",
     "fork": "基于此创建",
     "edit": "编辑设计系统",
+    "refineBoard": "用 AI 精修展板",
+    "refineBoardPrompt": "通读当前工作区最新的 DESIGN.md 与 App.jsx，先加载 skill(\"design-system-board\")，按“展示而非说教（Show, don't tell）”原则精修 App.jsx：将布局、排版、层次与组件原则内化为专属展板骨架和真实交互界面切片，不要罗列 Do/Don't 说教文本或套用通用 2×2 模板。覆盖全部已声明 Token 的细粒度 data-design-system 锚点，保留外层 data-design-system-canvas，保持 100% 离线零外链，用 preview() 视觉检查后通过 done() 完成。",
+    "resetSample": "按 DESIGN.md 重置样本",
+    "resetSampleTitle": "重置样本展板",
+    "resetSampleConfirm": "按当前 DESIGN.md 重新生成 App.jsx？手写或 AI 定制的 App.jsx 内容将被替换，已缓存的检查结果也会清空。",
+    "sampleModeCustom": "自定义展板",
+    "sampleModeCustomHint": "当前展板包含自定义 JSX 布局，不会在同步 Token 时被自动覆盖。",
+    "checkWarnings": "提示信息 · {{count}} 项",
+    "warningsHint": "以下为预览检查的非阻断提示，不会妨碍设计系统标记为可用。",
+    "importReport": "导入报告",
+    "importReportScanned": "已扫描 {{visited}} 个文件 · 命中 {{matched}} 个",
+    "importReportTruncated": "已触发安全扫描上限",
+    "importReportExtracted": "已提取：{{colors}} 个颜色、{{typography}} 个字体样式、{{rounded}} 个圆角、{{spacing}} 个间距、{{sections}} 个正文小节",
+    "importReportSkipped": "跳过/调整：{{clamped}} 项色域裁剪、{{unsupported}} 项不支持、{{unresolved}} 项未解析、{{otherThemes}} 项其他主题、{{shadowed}} 项重复覆盖、{{skippedFiles}} 个跳过文件",
+    "importReportCompleteness": "完整度提示",
+    "importReportExamples": "部分明细",
+    "emptyCodebaseTitle": "未提取到静态 Token",
+    "emptyCodebaseBody": "在“{{name}}”中未静态提取到可用设计 Token（共扫描 {{visited}} 个文件）。",
+    "emptyCodebaseHint": "可以让 AI 基于该代码库中经脱敏与大小限制的样式摘录，直接分析并生成 DESIGN.md 与交互展板。",
+    "analyzeWithAi": "使用 AI 分析此代码库",
     "validate": "检查并保存",
     "checking": "检查中…",
     "export": "导出 DESIGN.md",
@@ -1951,6 +2015,6 @@
     "createFailed": "创建设计失败，请重试。",
     "saveFromDesign": "保存为设计系统",
     "back": "返回设计系统",
-    "createPrompt": "根据以下需求，在当前工作区建立可复用的设计系统。同时更新 DESIGN.md 与 App.jsx，实现组件和布局规范，保留 data-design-system 对应关系，使用 preview() 检查交互后通过 done() 完成。用户还可以在对话中追加参考材料。"
+    "createPrompt": "根据以下需求，在当前工作区建立可复用的设计系统。先加载 skill(\"design-system-board\")，在 DESIGN.md 中编写规范与 Token，并按“展示而非说教（Show, don't tell）”原则制作 App.jsx 展板——将排版、留白、层次与组件原则直接内化为版式骨架与真实可交互界面切片（严禁罗列 Do/Don't 说教文本或套用通用 2×2 模板）。为全部 Token 挂载细粒度 data-design-system 锚点，保留 data-design-system-canvas，保持 100% 离线零外链，用 preview() 检查后通过 done() 完成。用户还可以在对话中追加参考材料。"
   }
 }

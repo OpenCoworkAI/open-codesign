@@ -210,6 +210,7 @@ export function createNativeSearchStream(
       let previous =
         pendingContinuation?.boundary === boundary ? pendingContinuation.message : undefined;
       pendingContinuation = undefined;
+      let started = false;
       const blockedSearch = () =>
         new Error(
           permissionDenied
@@ -408,8 +409,18 @@ export function createNativeSearchStream(
                     await save([delta['citation']]);
                   }
                 }
-                if (e['type'] === 'content_block_stop' && partialJson.has(index))
-                  record(raw[index])['input'] = JSON.parse(partialJson.get(index) ?? '{}');
+                if (e['type'] === 'content_block_stop' && partialJson.has(index)) {
+                  const jsonBuffer = (partialJson.get(index) ?? '').trim();
+                  const block = record(raw[index]);
+                  if (jsonBuffer.length === 0) {
+                    if (block['input'] === undefined || block['input'] === null) {
+                      block['input'] = {};
+                    }
+                  } else {
+                    block['input'] = JSON.parse(jsonBuffer);
+                  }
+                  partialJson.delete(index);
+                }
                 if (e['type'] === 'message_delta')
                   paused = record(e['delta'])['stop_reason'] === 'pause_turn';
               }
@@ -431,7 +442,10 @@ export function createNativeSearchStream(
               settled = event.error;
               continue;
             }
-            if (event.type === 'start' && previous) continue;
+            if (event.type === 'start') {
+              if (started) continue;
+              started = true;
+            }
             outputStream.push({
               ...event,
               partial: combine(previous, event.partial),

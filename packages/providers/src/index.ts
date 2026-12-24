@@ -68,6 +68,13 @@ export interface GenerateOptions {
   timeoutMs?: number;
   /** Retry budget for explicit bounded checks; normal calls keep pi defaults. */
   maxRetries?: number;
+  /**
+   * Marks lightweight background/auxiliary calls (memory summarization, title
+   * generation). Applies a provider- and transport-aware lightweight reasoning
+   * cap so high-effort main-agent settings don't waste thinking tokens on
+   * auxiliary tasks.
+   */
+  auxiliary?: boolean;
 }
 
 export interface GenerateResult {
@@ -75,6 +82,35 @@ export interface GenerateResult {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
+  /** Effective reasoning level applied to this auxiliary request (`'off'` when omitted/disabled). */
+  effectiveReasoning?: ReasoningLevel;
+  /** False when the resolved model carries zero/unknown pricing metadata (e.g. synthesized custom endpoints). */
+  costKnown?: boolean;
+  /** Resolved pi-ai wire API (e.g. `'openai-codex-responses'`), populated for auxiliary requests. */
+  api?: string;
+}
+
+export interface AuxiliaryReasoningInput {
+  modelId: string;
+  api: string;
+  reasoningSupported: boolean;
+  requestedReasoning?: ReasoningLevel | undefined;
+  /** Configured provider whitelist (unlisted levels are unsupported). */
+  thinkingLevelMap?: ThinkingLevelMap | undefined;
+  /** Partial catalog map from pi-ai (only keys mapped to `null` are unsupported; absent keys are supported). */
+  catalogThinkingLevelMap?: Partial<Record<ReasoningLevel, string | null>> | undefined;
+  compat?: PiModel['compat'] | undefined;
+}
+
+export interface AuxiliaryReasoningResolution {
+  /** Reasoning level passed to pi-ai (`undefined` omits `piOpts.reasoning`). */
+  reasoning: PiReasoningLevel | undefined;
+  /** Effective policy level matching the final clamped wire effort (`'off'` when omitted/disabled). */
+  effectiveReasoning: ReasoningLevel;
+  /** True when active reasoning/thinking effort is requested. */
+  reasoningActive: boolean;
+  /** Non-empty when the requested auxiliary combination is known to be rejected by the transport. */
+  incompatibleReason?: string | undefined;
 }
 
 /** A length stop is not a successful completion. Keep usage, never partial
@@ -138,6 +174,39 @@ interface PiContext {
   messages: Array<PiUserMessage | PiAssistantMessage>;
 }
 
+export interface PiModelCompat {
+  supportsDeveloperRole?: boolean;
+  supportsReasoningEffort?: boolean;
+  supportsStore?: boolean;
+  supportsStrictMode?: boolean;
+  maxTokensField?: 'max_completion_tokens' | 'max_tokens';
+  supportsUsageInStreaming?: boolean;
+  requiresToolResultName?: boolean;
+  requiresAssistantAfterToolResult?: boolean;
+  requiresThinkingAsText?: boolean;
+  requiresReasoningContentOnAssistantMessages?: boolean;
+  thinkingFormat?:
+    | 'openai'
+    | 'openrouter'
+    | 'deepseek'
+    | 'together'
+    | 'zai'
+    | 'qwen'
+    | 'chat-template'
+    | 'qwen-chat-template'
+    | 'string-thinking'
+    | 'ant-ling';
+  cacheControlFormat?: 'anthropic';
+  sendSessionAffinityHeaders?: boolean;
+  supportsLongCacheRetention?: boolean;
+  sendSessionIdHeader?: boolean;
+  supportsEagerToolInputStreaming?: boolean;
+  supportsCacheControlOnTools?: boolean;
+  supportsTemperature?: boolean;
+  forceAdaptiveThinking?: boolean;
+  allowEmptySignature?: boolean;
+}
+
 interface PiModel {
   id: string;
   api: string;
@@ -146,17 +215,140 @@ interface PiModel {
   baseUrl?: string;
   reasoning?: boolean;
   thinkingLevelMap?: Partial<Record<SharedReasoningLevel, string | null>>;
-  compat?: {
-    supportsDeveloperRole?: boolean;
-    supportsReasoningEffort?: boolean;
-    supportsStore?: boolean;
-    supportsStrictMode?: boolean;
-    maxTokensField?: 'max_completion_tokens' | 'max_tokens';
-  };
+  compat?: PiModelCompat;
   input?: string[];
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow?: number;
   maxTokens?: number;
+}
+
+export interface CatalogModelCapabilities {
+  compat?: PiModelCompat;
+  thinkingLevelMap?: Partial<Record<SharedReasoningLevel, string | null>>;
+  reasoning?: boolean;
+}
+
+export interface CatalogModelLike {
+  api: string;
+  provider: string;
+  baseUrl?: string;
+  reasoning?: boolean;
+  thinkingLevelMap?: Partial<Record<SharedReasoningLevel, string | null>>;
+  compat?: PiModelCompat;
+}
+
+const OFFICIAL_CATALOG_PROVIDER_ENDPOINTS: ReadonlyArray<{
+  provider: string;
+  api: string;
+  endpoint: string;
+}> = [
+  { provider: 'anthropic', api: 'anthropic-messages', endpoint: 'https://api.anthropic.com' },
+  { provider: 'openrouter', api: 'openai-completions', endpoint: 'https://openrouter.ai/api/v1' },
+  { provider: 'openai', api: 'openai-responses', endpoint: 'https://api.openai.com/v1' },
+  { provider: 'openai', api: 'openai-completions', endpoint: 'https://api.openai.com/v1' },
+  { provider: 'deepseek', api: 'openai-completions', endpoint: 'https://api.deepseek.com' },
+];
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function normalizeEndpointForCatalogMatch(
+  url: string | undefined,
+  wire: GenerateOptions['wire'],
+): string | undefined {
+  if (!url || url.trim().length === 0) return undefined;
+  const canonical = wire ? canonicalBaseUrl(url, wire) : trimTrailingSlashes(url.trim());
+  try {
+    const parsed = new URL(canonical);
+    const pathname = trimTrailingSlashes(parsed.pathname);
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`;
+  } catch {
+    return trimTrailingSlashes(canonical).toLowerCase();
+  }
+}
+
+function catalogMatchesEndpoint(
+  catalogBaseUrl: string | undefined,
+  targetBaseUrl: string | undefined,
+  wire: GenerateOptions['wire'],
+): boolean {
+  if (targetBaseUrl === undefined) return true;
+  const normalizedCatalog = normalizeEndpointForCatalogMatch(catalogBaseUrl, wire);
+  const normalizedTarget = normalizeEndpointForCatalogMatch(targetBaseUrl, wire);
+  return normalizedCatalog !== undefined && normalizedCatalog === normalizedTarget;
+}
+
+/**
+ * Extracts reusable pi-ai catalog capabilities (`compat`, sparse
+ * `thinkingLevelMap`, `reasoning`) for a matching provider, endpoint, and API.
+ *
+ * - Never mutates the catalog entry (all nested objects are shallow-cloned).
+ * - Keeps sparse catalog `thinkingLevelMap` distinct from user whitelists.
+ * - Only reuses `compat` and `reasoning` when API and endpoint both match so
+ *   first-party defaults never leak onto mismatched third-party gateways.
+ */
+export function resolveCatalogModelCapabilities(
+  catalog: CatalogModelLike | undefined,
+  target: {
+    provider: string;
+    api: string;
+    baseUrl?: string | undefined;
+    wire?: GenerateOptions['wire'];
+  },
+): CatalogModelCapabilities {
+  if (!catalog || catalog.api !== target.api) return {};
+  const endpointMatches = catalogMatchesEndpoint(catalog.baseUrl, target.baseUrl, target.wire);
+  if (endpointMatches) {
+    return {
+      ...(catalog.compat !== undefined ? { compat: { ...catalog.compat } } : {}),
+      ...(catalog.thinkingLevelMap !== undefined
+        ? { thinkingLevelMap: { ...catalog.thinkingLevelMap } }
+        : {}),
+      ...(typeof catalog.reasoning === 'boolean' ? { reasoning: catalog.reasoning } : {}),
+    };
+  }
+  // Preserve same-provider, same-API model thinking constraints (e.g. gpt-5.5-pro
+  // disallowing off/minimal/low on Responses) even when routed via a local proxy/test
+  // server, without leaking endpoint-specific compat or reasoning defaults.
+  if (catalog.provider === target.provider && catalog.thinkingLevelMap !== undefined) {
+    return { thinkingLevelMap: { ...catalog.thinkingLevelMap } };
+  }
+  return {};
+}
+
+export function lookupMatchingCatalogCapabilities(
+  getModelFn: (provider: string, modelId: string) => CatalogModelLike | undefined,
+  target: {
+    provider: string;
+    modelId: string;
+    api: string;
+    baseUrl?: string | undefined;
+    wire?: GenerateOptions['wire'];
+  },
+): CatalogModelCapabilities {
+  let catalog: CatalogModelLike | undefined;
+  try {
+    catalog = getModelFn(target.provider, target.modelId);
+  } catch {
+    catalog = undefined;
+  }
+  if (!catalog && target.baseUrl !== undefined) {
+    const normalizedTarget = normalizeEndpointForCatalogMatch(target.baseUrl, target.wire);
+    const official = OFFICIAL_CATALOG_PROVIDER_ENDPOINTS.find(
+      (entry) => entry.api === target.api && entry.endpoint === normalizedTarget,
+    );
+    if (official) {
+      try {
+        catalog = getModelFn(official.provider, target.modelId);
+      } catch {
+        catalog = undefined;
+      }
+    }
+  }
+  return resolveCatalogModelCapabilities(catalog, target);
 }
 
 /**
@@ -226,33 +418,277 @@ export function requiredReasoningDefault(modelId: string): PiReasoningLevel | un
   return /^(?:openai\/)?gpt-6-astra$/i.test(modelId) ? 'low' : undefined;
 }
 
+const OPENAI_AUX_EFFORT_REASONING_RE = /^(?:openai\/)?(?:o[34]|gpt-5|gpt-6)(?:[-.].*)?$/i;
+const OPTIONAL_NATIVE_THINKING_APIS = new Set([
+  'anthropic-messages',
+  'google-generative-ai',
+  'google-vertex',
+  'google-gemini-cli',
+]);
+
+function minPiReasoningLevel(a: PiReasoningLevel, b: PiReasoningLevel): PiReasoningLevel {
+  return REASONING_LEVELS.indexOf(a) <= REASONING_LEVELS.indexOf(b) ? a : b;
+}
+
 /**
- * Some vendors use OpenAI-compatible chat endpoints but reject the
- * reasoning/developer-role path. Check these before the broad reasoning
- * allowlist below so namespaced catalog IDs do not accidentally opt in.
+ * Selects the best lightweight effort from a configured whitelist (`ThinkingLevelMap`).
+ *
+ * 1. Prefer the shallowest non-off level within `maxPreferred` (e.g. `minimal` or `low`).
+ * 2. Before escalating deeper than `maxPreferred` (to `medium`/`high`/`xhigh`),
+ *    prefer a supported `'off'` tier (`return undefined`) so sparse maps like
+ *    `{ off: 'none', high: 'high' }` or `{ off: 'none', xhigh: 'xhigh' }` never
+ *    accidentally escalate an auxiliary call to expensive thinking.
+ * 3. Only when `'off'` is also absent from the whitelist (e.g. `{ medium, high }`),
+ *    fall back to the shallowest legal non-off tier.
+ */
+function selectAuxiliaryWhitelistLevel(
+  map: ThinkingLevelMap,
+  maxPreferred: PiReasoningLevel,
+): PiReasoningLevel | undefined {
+  const maxIdx = REASONING_LEVELS.indexOf(maxPreferred);
+  for (let i = 1; i <= maxIdx; i += 1) {
+    const level = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (map[level] !== undefined) return level;
+  }
+  if (map.off !== undefined) return undefined;
+  for (let i = maxIdx + 1; i < REASONING_LEVELS.length; i += 1) {
+    const level = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (map[level] !== undefined) return level;
+  }
+  return undefined;
+}
+
+/**
+ * Selects a legal non-off level for mandatory-reasoning models (e.g. `gpt-6-astra`),
+ * preferring `requiredDefault` when mapped, then the shallowest supported non-off level.
+ */
+function selectMandatoryWhitelistLevel(
+  map: ThinkingLevelMap,
+  requiredDefault: PiReasoningLevel,
+): PiReasoningLevel | undefined {
+  if (map[requiredDefault] !== undefined) return requiredDefault;
+  for (let i = 1; i < REASONING_LEVELS.length; i += 1) {
+    const level = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (map[level] !== undefined) return level;
+  }
+  return undefined;
+}
+
+/**
+ * Mirrors pi-ai's catalog `clampThinkingLevel()`: only keys explicitly mapped to
+ * `null` in the catalog are unsupported; absent keys remain supported. Searches
+ * deeper first, then shallower, so logged `effectiveReasoning` matches the actual
+ * wire payload sent by pi-ai (e.g. `gpt-5.5-pro` clamping `low` -> `medium`).
+ */
+function clampToCatalogThinkingMap(
+  level: PiReasoningLevel,
+  catalogMap: Partial<Record<ReasoningLevel, string | null>> | undefined,
+): PiReasoningLevel {
+  if (catalogMap === undefined || catalogMap[level] !== null) return level;
+  const idx = REASONING_LEVELS.indexOf(level);
+  for (let i = idx + 1; i < REASONING_LEVELS.length; i += 1) {
+    const candidate = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (catalogMap[candidate] !== null) return candidate;
+  }
+  for (let i = idx - 1; i >= 1; i -= 1) {
+    const candidate = REASONING_LEVELS[i] as PiReasoningLevel;
+    if (catalogMap[candidate] !== null) return candidate;
+  }
+  return level;
+}
+
+const RESPONSES_APIS = new Set(['openai-responses', 'openai-codex-responses']);
+
+/**
+ * Resolves a lightweight, provider- and transport-aware reasoning policy for
+ * auxiliary LLM calls (memory updates, title generation).
+ *
+ * - Never silently escalates explicit `'off'`; reports an explicit incompatibility
+ *   error when a mandatory Responses model (e.g. `gpt-6-astra`) is paired with
+ *   explicit `'off'` or an empty/off-only whitelist.
+ * - Respects endpoint compat flags (e.g. DeepInfra `supportsReasoningEffort: false`).
+ * - Disables optional native thinking on Anthropic / Google native APIs unless
+ *   the caller passed a non-off request against a whitelist that excludes `'off'`.
+ * - On sparse whitelists, prefers supported `'off'` over escalating deeper than
+ *   `'low'` (`{ off, high }` / `{ off, xhigh }` stay off; `{ minimal, high }`
+ *   selects `minimal`; `{ medium, high }` without `off` selects `medium`).
+ * - Clamps non-whitelist selections against the catalog model's partial
+ *   `thinkingLevelMap` so `effectiveReasoning` matches the actual wire payload.
+ * - Preserves unset behavior on unknown custom/OpenRouter/compat endpoints so
+ *   we never fabricate reasoning from model name alone.
+ */
+export function resolveAuxiliaryReasoning(
+  input: AuxiliaryReasoningInput,
+): AuxiliaryReasoningResolution {
+  const {
+    modelId,
+    api,
+    reasoningSupported,
+    requestedReasoning,
+    thinkingLevelMap,
+    catalogThinkingLevelMap,
+    compat,
+  } = input;
+  const offResult: AuxiliaryReasoningResolution = {
+    reasoning: undefined,
+    effectiveReasoning: 'off',
+    reasoningActive: false,
+  };
+  const active = (level: PiReasoningLevel): AuxiliaryReasoningResolution => ({
+    reasoning: level,
+    effectiveReasoning: level,
+    reasoningActive: true,
+  });
+
+  if (compat?.supportsReasoningEffort === false) return offResult;
+
+  const requiredDefault = requiredReasoningDefault(modelId);
+  const mandatoryOnResponses = requiredDefault !== undefined && RESPONSES_APIS.has(api);
+
+  if (requestedReasoning === 'off') {
+    if (mandatoryOnResponses) {
+      return {
+        ...offResult,
+        incompatibleReason: `Model ${modelId} rejects disabled reasoning ('off') on ${api}; choose '${requiredDefault}' or higher for auxiliary requests.`,
+      };
+    }
+    return offResult;
+  }
+
+  if (requiredDefault !== undefined) {
+    if (thinkingLevelMap !== undefined) {
+      const chosen = selectMandatoryWhitelistLevel(thinkingLevelMap, requiredDefault);
+      if (chosen === undefined) {
+        if (mandatoryOnResponses) {
+          return {
+            ...offResult,
+            incompatibleReason: `Model ${modelId} requires a non-off reasoning level on ${api}, but thinkingLevelMap defines no supported non-off tier.`,
+          };
+        }
+        return offResult;
+      }
+      return active(chosen);
+    }
+    return active(clampToCatalogThinkingMap(requiredDefault, catalogThinkingLevelMap));
+  }
+
+  if (!reasoningSupported && thinkingLevelMap === undefined) {
+    return offResult;
+  }
+
+  if (OPTIONAL_NATIVE_THINKING_APIS.has(api)) {
+    if (
+      requestedReasoning !== undefined &&
+      thinkingLevelMap !== undefined &&
+      thinkingLevelMap.off === undefined
+    ) {
+      const chosen = selectAuxiliaryWhitelistLevel(
+        thinkingLevelMap,
+        minPiReasoningLevel(requestedReasoning, 'low'),
+      );
+      if (chosen !== undefined) return active(chosen);
+    }
+    return offResult;
+  }
+
+  if (thinkingLevelMap !== undefined) {
+    if (requestedReasoning !== undefined) {
+      const chosen = selectAuxiliaryWhitelistLevel(
+        thinkingLevelMap,
+        minPiReasoningLevel(requestedReasoning, 'low'),
+      );
+      return chosen === undefined ? offResult : active(chosen);
+    }
+    if (OPENAI_AUX_EFFORT_REASONING_RE.test(modelId)) {
+      const chosen = selectAuxiliaryWhitelistLevel(thinkingLevelMap, 'low');
+      return chosen === undefined ? offResult : active(chosen);
+    }
+    return offResult;
+  }
+
+  if (requestedReasoning !== undefined) {
+    const target = minPiReasoningLevel(requestedReasoning, 'low');
+    return active(clampToCatalogThinkingMap(target, catalogThinkingLevelMap));
+  }
+
+  if (reasoningSupported && OPENAI_AUX_EFFORT_REASONING_RE.test(modelId)) {
+    return active(clampToCatalogThinkingMap('low', catalogThinkingLevelMap));
+  }
+
+  return offResult;
+}
+
+/**
+ * Some vendors use OpenAI-compatible chat endpoints that reject the
+ * reasoning/developer-role path unless explicitly overridden via a configured
+ * `thinkingLevelMap`. Check these before the reasoning allowlist below.
  */
 const OPENAI_CHAT_NON_REASONING_MODEL_PATTERN = new RegExp(
-  ['(^|/)kimi[-/]', '(^|/)moonshot[-/]', '(^|/)minimax[-/]'].join('|'),
+  ['(^|/)kimi[-/]', '(^|/)moonshot[-/]'].join('|'),
   'i',
 );
+
+const OPENAI_CHAT_MINIMAX_MODEL_PATTERN = /(^|\/)minimax-m\d/i;
+
+function extractHostname(baseUrl: string | undefined): string {
+  if (!baseUrl) return '';
+  try {
+    return new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isDirectMiniMaxHost(host: string): boolean {
+  return (
+    host === 'api.minimaxi.com' ||
+    host.endsWith('.minimaxi.com') ||
+    host === 'api.minimax.io' ||
+    host.endsWith('.minimax.io') ||
+    host === 'api.minimax.chat' ||
+    host.endsWith('.minimax.chat')
+  );
+}
+
+/**
+ * Explicit OpenAI-chat gateway exceptions whose endpoints reject OpenAI-style
+ * reasoning parameters unless overridden via `thinkingLevelMap`.
+ */
+function isKnownOpenAIChatNonReasoningHost(baseUrl: string | undefined): boolean {
+  const host = extractHostname(baseUrl);
+  if (!host) return false;
+  return (
+    host === 'dashscope.aliyuncs.com' ||
+    host.endsWith('.dashscope.aliyuncs.com') ||
+    host === 'api.deepinfra.com' ||
+    host.endsWith('.deepinfra.com') ||
+    host === 'api.moonshot.cn' ||
+    host === 'api.moonshot.ai' ||
+    host === 'open.bigmodel.cn' ||
+    isDirectMiniMaxHost(host)
+  );
+}
 
 function isKnownOpenAIChatNonReasoningModelId(modelId: string): boolean {
   return OPENAI_CHAT_NON_REASONING_MODEL_PATTERN.test(modelId);
 }
 
 /**
- * Matches reasoning-capable model IDs commonly proxied through OpenAI-compatible
- * gateways (OpenRouter, univibe, sub2api, etc). This pattern matches the same
- * set that OPENROUTER_REASONING_MODEL_RE uses for OpenRouter, but applies to
- * custom openai-chat wire endpoints as well.
+ * Matches reasoning-capable model IDs commonly served through OpenAI-compatible
+ * gateways (OpenRouter, DeepSeek, Gemini OpenAI-compat, univibe, sub2api, etc.)
+ * without enabling reasoning blindly on non-reasoning models/endpoints.
  */
 const REASONING_MODEL_ID_PATTERN = new RegExp(
   [
     ':thinking$',
-    '(^|/)claude-(?:opus|sonnet)-4',
+    '(?:^|/)claude-(?:opus|sonnet)-4',
+    '(?:^|/)claude-3[.-]7-sonnet(?:$|[-.])',
     '^(?:openai/)?(?:o1|o3|o4|gpt-[56])(?:[-.].*)?$',
-    '^deepseek/deepseek-r\\d',
-    '^qwen/qwq',
+    '(?:^|/)deepseek-(?:r\\d|reasoner)(?:$|[-.])',
+    '(?:^|/)gemini-2\\.5-',
+    '(?:^|/)grok-3-mini(?:$|[-.])',
+    '(?:^|/)qwq(?:$|[-.])',
+    '(?:^|/)qwen3-(?!.*(?:instruct|coder))',
   ].join('|'),
   'i',
 );
@@ -272,9 +708,15 @@ export function inferReasoning(
       if (isKnownOpenAIChatNonReasoningModelId(modelId)) {
         return false;
       }
+      if (isKnownOpenAIChatNonReasoningHost(baseUrl)) {
+        return false;
+      }
       // For official OpenAI, check both base URL and model ID pattern
       if (isOpenAIOfficial(baseUrl)) {
         return isReasoningModelId(modelId);
+      }
+      if (OPENAI_CHAT_MINIMAX_MODEL_PATTERN.test(modelId)) {
+        return true;
       }
       // For third-party OpenAI-compatible gateways, heuristically match
       // common reasoning model IDs — many gateways still require the
@@ -467,24 +909,42 @@ export async function complete(
   // A catalog hit supplies capabilities, not permission to override the
   // configured transport. SDK adapters read model.api/baseUrl, not piOpts.
   if (opts.wire !== undefined) {
+    const targetBaseUrl = baseUrl ?? piModel.baseUrl;
     const routed = synthesizeWireModel(
       model.provider,
       effectiveModelId,
       opts.wire,
-      baseUrl ?? piModel.baseUrl,
+      targetBaseUrl,
       opts.thinkingLevelMap,
     );
-    const { compat: _catalogCompat, ...catalog } = piModel;
+    const catalogCaps = lookupMatchingCatalogCapabilities(pi.getModel, {
+      provider: model.provider,
+      modelId: effectiveModelId,
+      api: routed.api,
+      baseUrl: targetBaseUrl,
+      wire: opts.wire,
+    });
+    const mergedCompat =
+      catalogCaps.compat !== undefined && routed.compat !== undefined
+        ? { ...catalogCaps.compat, ...routed.compat }
+        : (routed.compat ?? catalogCaps.compat);
+    const mergedReasoning =
+      opts.thinkingLevelMap !== undefined ? true : (catalogCaps.reasoning ?? routed.reasoning);
+    const mergedThinkingLevelMap =
+      opts.thinkingLevelMap !== undefined ? routed.thinkingLevelMap : catalogCaps.thinkingLevelMap;
+    const {
+      compat: _catalogCompat,
+      thinkingLevelMap: _catalogThinkingLevelMap,
+      ...catalog
+    } = piModel;
     piModel = {
       ...catalog,
       api: routed.api,
       ...(routed.baseUrl !== undefined ? { baseUrl: routed.baseUrl } : {}),
-      ...(routed.reasoning !== undefined ? { reasoning: routed.reasoning } : {}),
-      ...(routed.thinkingLevelMap !== undefined
-        ? { thinkingLevelMap: routed.thinkingLevelMap }
-        : {}),
+      ...(mergedReasoning !== undefined ? { reasoning: mergedReasoning } : {}),
+      ...(mergedThinkingLevelMap !== undefined ? { thinkingLevelMap: mergedThinkingLevelMap } : {}),
+      ...(mergedCompat !== undefined ? { compat: mergedCompat } : {}),
     };
-    if (routed.compat !== undefined) piModel.compat = routed.compat;
   } else if (baseUrl !== undefined || opts.thinkingLevelMap !== undefined) {
     piModel = {
       ...piModel,
@@ -518,12 +978,34 @@ export async function complete(
   if (opts.maxTokens !== undefined) piOpts.maxTokens = opts.maxTokens;
   if (opts.timeoutMs !== undefined) piOpts.timeoutMs = opts.timeoutMs;
   if (opts.maxRetries !== undefined) piOpts.maxRetries = opts.maxRetries;
-  const requestedReasoning = opts.reasoning ?? requiredReasoningDefault(effectiveModelId);
-  const reasoning =
-    requestedReasoning === undefined
-      ? undefined
-      : clampToThinkingLevelMap(requestedReasoning, opts.thinkingLevelMap);
-  if (reasoning !== undefined && reasoning !== 'off') piOpts.reasoning = reasoning;
+  let effectiveReasoning: ReasoningLevel;
+  if (opts.auxiliary === true) {
+    const resolved = resolveAuxiliaryReasoning({
+      modelId: effectiveModelId,
+      api: piModel.api,
+      reasoningSupported: piModel.reasoning === true,
+      requestedReasoning: opts.reasoning,
+      thinkingLevelMap: opts.thinkingLevelMap,
+      catalogThinkingLevelMap:
+        opts.thinkingLevelMap === undefined ? piModel.thinkingLevelMap : undefined,
+      compat: piModel.compat,
+    });
+    if (resolved.incompatibleReason !== undefined) {
+      throw new CodesignError(resolved.incompatibleReason, ERROR_CODES.PROVIDER_ERROR);
+    }
+    effectiveReasoning = resolved.effectiveReasoning;
+    if (resolved.reasoning !== undefined) piOpts.reasoning = resolved.reasoning;
+  } else {
+    const requestedReasoning = opts.reasoning ?? requiredReasoningDefault(effectiveModelId);
+    const reasoning =
+      requestedReasoning === undefined
+        ? undefined
+        : clampToThinkingLevelMap(requestedReasoning, opts.thinkingLevelMap);
+    effectiveReasoning = reasoning ?? 'off';
+    if (reasoning !== undefined && reasoning !== 'off') piOpts.reasoning = reasoning;
+  }
+  const costKnown =
+    piModel.cost !== undefined && (piModel.cost.input > 0 || piModel.cost.output > 0);
   if (opts.httpHeaders !== undefined) piOpts.headers = { ...opts.httpHeaders };
 
   // Strict OpenAI-Responses gateways (e.g. sub2api-style routers) 400 when
@@ -559,8 +1041,16 @@ export async function complete(
 
   validateCodexImageInputs(opts);
   const result = await pi.completeSimple(piModel, piContext, piOpts);
+  const auxiliaryMeta =
+    opts.auxiliary === true
+      ? {
+          effectiveReasoning,
+          costKnown: costKnown || (result.usage?.cost?.total ?? 0) > 0,
+          api: piModel.api,
+        }
+      : undefined;
 
-  assertCompleteStop(result);
+  assertCompleteStop(result, auxiliaryMeta);
 
   const text = result.content
     .filter((c) => c.type === 'text' && typeof c.text === 'string')
@@ -572,10 +1062,14 @@ export async function complete(
     inputTokens: result.usage?.input ?? 0,
     outputTokens: result.usage?.output ?? 0,
     costUsd: result.usage?.cost?.total ?? 0,
+    ...(auxiliaryMeta ?? {}),
   };
 }
 
-function assertCompleteStop(result: PiAssistantMessage): void {
+function assertCompleteStop(
+  result: PiAssistantMessage,
+  auxiliaryMeta?: { effectiveReasoning: ReasoningLevel; costKnown: boolean; api: string },
+): void {
   if (result.stopReason === 'stop') return;
   if (result.stopReason === 'aborted') {
     throw new CodesignError(
@@ -588,6 +1082,7 @@ function assertCompleteStop(result: PiAssistantMessage): void {
       inputTokens: result.usage?.input ?? 0,
       outputTokens: result.usage?.output ?? 0,
       costUsd: result.usage?.cost?.total ?? 0,
+      ...(auxiliaryMeta ?? {}),
     });
   }
   const message =
