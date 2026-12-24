@@ -127,5 +127,35 @@ describe('srcdoc subframe navigation policy', () => {
         targetUrl: 'workspace://design-1/secrets.json',
       }),
     ).toBe(true);
+    // Workspace subframes may switch among files in the same design workspace or about:blank/srcdoc,
+    // but may not escape to external URLs or another design's workspace.
+    expect(
+      shouldBlockSubframeNavigation({
+        isMainFrame: false,
+        frameUrl: 'workspace://design-1/assets/exhibit-a.html',
+        targetUrl: 'workspace://design-1/assets/exhibit-b.html?controls=0',
+      }),
+    ).toBe(false);
+    expect(
+      shouldBlockSubframeNavigation({
+        isMainFrame: false,
+        frameUrl: 'workspace://design-1/assets/exhibit-a.html',
+        targetUrl: 'about:blank',
+      }),
+    ).toBe(false);
+    expect(
+      shouldBlockSubframeNavigation({
+        isMainFrame: false,
+        frameUrl: 'workspace://design-1/assets/exhibit-a.html',
+        targetUrl: 'https://evil.example/phish',
+      }),
+    ).toBe(true);
+    expect(
+      shouldBlockSubframeNavigation({
+        isMainFrame: false,
+        frameUrl: 'workspace://design-1/assets/exhibit-a.html',
+        targetUrl: 'workspace://design-2/assets/exhibit-b.html',
+      }),
+    ).toBe(true);
   });
 });

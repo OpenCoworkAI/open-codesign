@@ -8,6 +8,7 @@ import { defaultDesignMd, generateDesignSystemSample } from './design-system-sam
 import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 import { readJpegDimensions } from './image-resize';
 import {
+  isAllowedPreviewSubframeNavigationUrl,
   isExternalRequestUrl,
   isPreviewFileUrlAllowed,
   isRuntimeConsoleNoise,
@@ -1004,5 +1005,92 @@ describeIfChrome('runPreview with real Chrome', () => {
     expect(postClickBaseline.screenshot).toBeDefined();
     expect(initialBaseline.screenshot).not.toBe(postClickBaseline.screenshot);
     expect(probed.screenshot).toBe(initialBaseline.screenshot);
+  }, 30_000);
+
+  it('allows workspace-local HTML child iframes during interactive preview while blocking external or non-HTML subframes', async () => {
+    mkdirSync(join(tempDir, 'assets'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'assets', 'exhibit-a.html'),
+      '<!doctype html><html><body><h1>Exhibit A</h1></body></html>',
+      'utf8',
+    );
+    writeFileSync(
+      join(tempDir, 'assets', 'exhibit-b.html'),
+      '<!doctype html><html><body><h1>Exhibit B</h1></body></html>',
+      'utf8',
+    );
+    writeFileSync(join(tempDir, 'assets', 'secrets.json'), '{"secret":true}', 'utf8');
+
+    expect(await isAllowedPreviewSubframeNavigationUrl('about:blank', tempDir)).toBe(true);
+    expect(await isAllowedPreviewSubframeNavigationUrl('about:srcdoc', tempDir)).toBe(true);
+    expect(
+      await isAllowedPreviewSubframeNavigationUrl(
+        `${pathToFileURL(join(tempDir, 'assets', 'exhibit-a.html')).href}?controls=0`,
+        tempDir,
+      ),
+    ).toBe(true);
+    expect(
+      await isAllowedPreviewSubframeNavigationUrl(
+        pathToFileURL(join(tempDir, 'assets', 'secrets.json')).href,
+        tempDir,
+      ),
+    ).toBe(false);
+    expect(
+      await isAllowedPreviewSubframeNavigationUrl('https://example.com/embed.html', tempDir),
+    ).toBe(false);
+
+    writeFileSync(
+      join(tempDir, 'PosterWithExhibits.jsx'),
+      `function App() {
+        const [active, setActive] = React.useState('a');
+        return (
+          <main>
+            <button id="switch-b" type="button" onClick={() => setActive('b')}>Show B</button>
+            <span id="active-label">{active === 'a' ? 'Showing A' : 'Showing B'}</span>
+            <iframe
+              title="exhibit"
+              src={active === 'a' ? 'assets/exhibit-a.html' : 'assets/exhibit-b.html?controls=0'}
+              style={{ width: 320, height: 180, border: 0 }}
+            />
+          </main>
+        );
+      }`,
+      'utf8',
+    );
+
+    const localResult = await runPreview({
+      path: 'PosterWithExhibits.jsx',
+      vision: false,
+      workspaceRoot: tempDir,
+      disableRemoteFonts: true,
+      steps: [
+        { action: 'click', selector: '#switch-b' },
+        { action: 'assert', selector: '#active-label', text: 'Showing B' },
+      ],
+    });
+    expect(localResult.ok, JSON.stringify(localResult, null, 2)).toBe(true);
+    expect(localResult.assetErrors).toEqual([]);
+
+    writeFileSync(
+      join(tempDir, 'PosterExternalIframe.jsx'),
+      `function App() {
+        return (
+          <main>
+            <button id="noop" type="button">Check</button>
+            <iframe title="ext" src="https://example.com/outside.html" />
+          </main>
+        );
+      }`,
+      'utf8',
+    );
+    const externalResult = await runPreview({
+      path: 'PosterExternalIframe.jsx',
+      vision: false,
+      workspaceRoot: tempDir,
+      disableRemoteFonts: true,
+      steps: [{ action: 'click', selector: '#noop' }],
+    });
+    expect(externalResult.ok).toBe(false);
+    expect(externalResult.reason).toContain('Navigation outside');
   }, 30_000);
 });

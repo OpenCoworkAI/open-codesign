@@ -15,6 +15,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL, URL } from 'node:url';
@@ -28,6 +29,7 @@ import {
   buildWorkspacePreviewDocument,
   isHarnessDocumentRequest,
   isPreviewFileUrlAllowed,
+  resolveAllowedWorkspaceSubframeHtmlPath,
   respondWithHarnessDocument,
 } from './preview-runtime';
 
@@ -108,6 +110,16 @@ async function handleVerifierRequest(
     if (isHarnessDocumentRequest(req.url(), verifyFilePath)) {
       await respondWithHarnessDocument(req, html);
       return;
+    }
+    if (workspaceRoot !== undefined && req.isNavigationRequest()) {
+      const subframeHtmlPath = await resolveAllowedWorkspaceSubframeHtmlPath(
+        req.url(),
+        resolve(workspaceRoot),
+      );
+      if (subframeHtmlPath !== null) {
+        await respondWithHarnessDocument(req, await readFile(subframeHtmlPath, 'utf8'));
+        return;
+      }
     }
     const allowed =
       workspaceRoot !== undefined && req.url().startsWith('file:')
