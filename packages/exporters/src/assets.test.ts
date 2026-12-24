@@ -110,4 +110,16 @@ describe('local exporter assets', () => {
     expect(out).toContain('It%27s%20%28local%29');
     expect(out.match(/'/g)).toHaveLength(2);
   });
+
+  it('inlines local mp4 and webm video assets with explicit video MIME types', async () => {
+    writeFileSync(join(tempDir, 'assets', 'showcase.mp4'), Buffer.from([0x00, 0x00, 0x00, 0x18]));
+    writeFileSync(join(tempDir, 'assets', 'clip.webm'), Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+    const out = await inlineLocalAssetsInHtml(
+      '<video src="assets/showcase.mp4" autoPlay loop muted playsInline></video><video src="assets/clip.webm"></video>',
+      { assetBasePath: tempDir, assetRootPath: tempDir },
+    );
+    expect(out).toContain('src="data:video/mp4;base64,AAAAGA=="');
+    expect(out).not.toContain('application/octet-stream');
+    expect(out).toContain('src="data:video/webm;base64,GkXfow=="');
+  });
 });

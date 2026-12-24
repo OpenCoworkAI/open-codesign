@@ -541,6 +541,8 @@ function mimeForPath(filePath: string): string {
     case '.html':
     case '.htm':
       return 'text/html';
+    case '.ico':
+      return 'image/x-icon';
     case '.jpg':
     case '.jpeg':
       return 'image/jpeg';
@@ -549,6 +551,12 @@ function mimeForPath(filePath: string): string {
       return 'text/javascript';
     case '.json':
       return 'application/json';
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.mp4':
+      return 'video/mp4';
+    case '.ogg':
+      return 'audio/ogg';
     case '.otf':
       return 'font/otf';
     case '.png':
@@ -559,6 +567,10 @@ function mimeForPath(filePath: string): string {
       return 'font/ttf';
     case '.txt':
       return 'text/plain';
+    case '.wav':
+      return 'audio/wav';
+    case '.webm':
+      return 'video/webm';
     case '.webp':
       return 'image/webp';
     case '.woff':
