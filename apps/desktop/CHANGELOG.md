@@ -1,5 +1,13 @@
 # @open-codesign/desktop
 
+## 0.5.1
+
+### Patch Changes
+
+- ab72f08: Eliminate severe post-startup UI freezes and blocked Workspace sends by adding a stat-validated read cache to `design-store.json` (`snapshots-db.ts`), skipping non-projectable events and soft-deleted designs during startup run-journal recovery (`run-journal.ts`, `run-event-chat.ts`, `generate-events.ts`), disabling `SkiaGraphite` by default on Windows (`windows-gpu-workarounds.ts`), fixing the keyless localhost CPA probe in `ModelsTab`, adding the missing `settings.providers.custom.allowPrivateNetwork` translation across locales, and decoding lazy design-system thumbnails asynchronously.
+- e36d6c3: Support relative workspace media in the main preview canvas by injecting the `workspace://<designId>/` base href into `PreviewSlot`, add RFC 9110 single-range `206 Partial Content` (`Accept-Ranges: bytes`, `416 Range Not Satisfiable`) responses to the `workspace://` protocol handler for smooth `<video>` looping and seeking, and map `.mp4`, `.webm`, `.mp3`, `.ogg`, `.wav`, and `.avif` MIME types when inlining workspace assets during HTML export.
+- c85b002: Allow workspace-local `.html`/`.htm` child `<iframe>` embeds during interactive headless preview and `done()` verification while continuing to block main-frame navigation, external URLs, symlinks outside the workspace, non-HTML files, and cross-design `workspace://` subframe escapes.
+
 ## 0.5.0
 
 ### Minor Changes

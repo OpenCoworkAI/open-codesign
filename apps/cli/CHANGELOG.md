@@ -1,5 +1,12 @@
 # @open-codesign/cli
 
+## 0.2.3
+
+### Patch Changes
+
+- Updated dependencies [e36d6c3]
+  - @open-codesign/exporters@0.3.1
+
 ## 0.2.2
 
 ### Patch Changes
