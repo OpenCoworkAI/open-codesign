@@ -505,14 +505,118 @@ function cloneBuiltin(id: SupportedOnboardingProvider): ProviderEntry {
   return { ...BUILTIN_PROVIDERS[id] };
 }
 
+type LegacyProviderId = z.infer<typeof ProviderIdEnum>;
+type LegacyNonShortlistProviderId = Exclude<LegacyProviderId, SupportedOnboardingProvider>;
+
+interface LegacyMigrationTemplate {
+  name: string;
+  wire: WireApi;
+  baseUrl: string;
+  defaultModel: string;
+  envKey?: string;
+}
+
 /**
- * Pure: migrate a validated v1/v2 config to v3. Seeds the three builtin
- * providers and overlays any stored baseUrls onto them.
+ * Migration defaults for legacy v1/v2 providers that are no longer part of the
+ * v3 onboarding shortlist. Keeps upgraded configs schema-valid and editable in
+ * Settings instead of failing boot with CONFIG_SCHEMA_INVALID.
+ */
+const LEGACY_NON_SHORTLIST_PROVIDERS: Record<
+  LegacyNonShortlistProviderId,
+  LegacyMigrationTemplate
+> = {
+  google: {
+    name: 'Google',
+    wire: 'openai-chat',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.5-flash',
+    envKey: 'GEMINI_API_KEY',
+  },
+  groq: {
+    name: 'Groq',
+    wire: 'openai-chat',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'llama-3.3-70b-versatile',
+    envKey: 'GROQ_API_KEY',
+  },
+  cerebras: {
+    name: 'Cerebras',
+    wire: 'openai-chat',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    defaultModel: 'llama-3.3-70b',
+    envKey: 'CEREBRAS_API_KEY',
+  },
+  xai: {
+    name: 'xAI',
+    wire: 'openai-chat',
+    baseUrl: 'https://api.x.ai/v1',
+    defaultModel: 'grok-2',
+    envKey: 'XAI_API_KEY',
+  },
+  mistral: {
+    name: 'Mistral',
+    wire: 'openai-chat',
+    baseUrl: 'https://api.mistral.ai/v1',
+    defaultModel: 'mistral-large-latest',
+    envKey: 'MISTRAL_API_KEY',
+  },
+  'amazon-bedrock': {
+    name: 'Amazon Bedrock',
+    wire: 'openai-chat',
+    baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
+    defaultModel: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
+  },
+  'azure-openai-responses': {
+    name: 'Azure OpenAI',
+    wire: 'openai-responses',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o',
+  },
+  'vercel-ai-gateway': {
+    name: 'Vercel AI Gateway',
+    wire: 'openai-chat',
+    baseUrl: 'https://gateway.ai.vercel.app/v1',
+    defaultModel: 'openai/gpt-4o',
+    envKey: 'AI_GATEWAY_API_KEY',
+  },
+};
+
+function isLegacyNonShortlistProvider(id: string): id is LegacyNonShortlistProviderId {
+  return Object.prototype.hasOwnProperty.call(LEGACY_NON_SHORTLIST_PROVIDERS, id);
+}
+
+/**
+ * Pure: migrate a validated v1/v2 config to v3. Seeds the onboarding builtin
+ * providers, materializes any referenced non-shortlist legacy providers as
+ * editable custom entries, and overlays stored baseUrls and secrets.
  */
 export function migrateLegacyToV3(legacy: LegacyConfig): ConfigV3 {
   const providers: Record<string, ProviderEntry> = {};
   for (const key of SUPPORTED_ONBOARDING_PROVIDERS) {
     providers[key] = cloneBuiltin(key);
+  }
+  const referencedLegacyIds = new Set<string>([
+    legacy.provider,
+    ...Object.keys(legacy.baseUrls ?? {}),
+    ...Object.keys(legacy.secrets ?? {}),
+  ]);
+  for (const id of referencedLegacyIds) {
+    if (providers[id] !== undefined || !isLegacyNonShortlistProvider(id)) continue;
+    const template = LEGACY_NON_SHORTLIST_PROVIDERS[id];
+    const customBaseUrl = legacy.baseUrls?.[id]?.baseUrl;
+    const defaultModel =
+      id === legacy.provider && legacy.modelPrimary.trim().length > 0
+        ? legacy.modelPrimary
+        : template.defaultModel;
+    providers[id] = {
+      id,
+      name: template.name,
+      builtin: false,
+      wire: template.wire,
+      baseUrl: customBaseUrl ?? template.baseUrl,
+      defaultModel,
+      ...(template.envKey !== undefined ? { envKey: template.envKey } : {}),
+    };
   }
   for (const [id, ref] of Object.entries(legacy.baseUrls ?? {})) {
     if (ref === undefined) continue;
