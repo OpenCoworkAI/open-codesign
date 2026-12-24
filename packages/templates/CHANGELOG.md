@@ -1,5 +1,12 @@
 # @open-codesign/templates
 
+## 0.1.11
+
+### Patch Changes
+
+- Updated dependencies [ab72f08]
+  - @open-codesign/i18n@0.4.1
+
 ## 0.1.10
 
 ### Patch Changes
