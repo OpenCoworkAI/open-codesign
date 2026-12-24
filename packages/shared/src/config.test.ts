@@ -563,6 +563,37 @@ describe('parseConfigFlexible', () => {
       }),
     ).toThrow(/activeModel/);
   });
+
+  it.each([
+    ['google', 'gemini-2.5-flash'],
+    ['groq', 'llama-3.3-70b-versatile'],
+    ['cerebras', 'llama-3.3-70b'],
+    ['xai', 'grok-2'],
+    ['mistral', 'mistral-large-latest'],
+    ['amazon-bedrock', 'anthropic.claude-3-5-sonnet-20241022-v2:0'],
+    ['azure-openai-responses', 'gpt-4o'],
+    ['vercel-ai-gateway', 'openai/gpt-4o'],
+  ] as const)('migrates legacy non-shortlist provider %s from both v1 and v2 without failing v3 validation', (provider, model) => {
+    for (const version of [1, 2] as const) {
+      const migrated = parseConfigFlexible({
+        version,
+        provider,
+        modelPrimary: model,
+        secrets: { [provider]: { ciphertext: `enc:${provider}` } },
+        baseUrls: { [provider]: { baseUrl: `https://proxy.example.com/${provider}/v1` } },
+      });
+      expect(migrated.version).toBe(3);
+      expect(migrated.activeProvider).toBe(provider);
+      expect(migrated.activeModel).toBe(model);
+      expect(migrated.secrets[provider]?.ciphertext).toBe(`enc:${provider}`);
+      expect(migrated.providers[provider]).toMatchObject({
+        id: provider,
+        builtin: false,
+        baseUrl: `https://proxy.example.com/${provider}/v1`,
+        defaultModel: model,
+      });
+    }
+  });
 });
 
 describe('detectWireFromBaseUrl', () => {

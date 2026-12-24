@@ -1792,6 +1792,95 @@ describe('useCodesignStore design management', () => {
     expect(useCodesignStore.getState().generationByDesign).toEqual({});
   });
 
+  it('scopes auto-rename, previousSource, and input clearing to the originating design when switching during history load', async () => {
+    const designA = {
+      schemaVersion: 1 as const,
+      id: 'design-a',
+      name: 'Untitled design 1',
+      workspacePath: '/tmp/workspaces/design-a',
+      workspaceMode: 'blank-canvas' as const,
+      previewMode: 'managed-file' as const,
+      previewUrl: null,
+      thumbnailText: null,
+      deletedAt: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const designB = {
+      schemaVersion: 1 as const,
+      id: 'design-b',
+      name: 'Untitled design 2',
+      workspacePath: '/tmp/workspaces/design-b',
+      workspaceMode: 'blank-canvas' as const,
+      previewMode: 'managed-file' as const,
+      previewUrl: null,
+      thumbnailText: null,
+      deletedAt: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const historyDeferred = deferred<unknown[]>();
+    const renameDesign = vi.fn(async (_id: string, _name: string, _opts?: unknown) => designA);
+    const generate = vi.fn(async (_payload: { designId?: string; previousSource?: string }) => ({
+      artifacts: [{ content: '<html>generated-a</html>' }],
+      message: 'Done A',
+    }));
+
+    vi.stubGlobal('window', {
+      codesign: {
+        generate,
+        chat: {
+          ...mockChatApi(),
+          list: vi.fn((designId: string) =>
+            designId === 'design-a' ? historyDeferred.promise : Promise.resolve([]),
+          ),
+        },
+        comments: mockCommentsApi(),
+        snapshots: {
+          ...mockSnapshotsApi(),
+          list: vi.fn(() => Promise.resolve([])),
+          listDesigns: vi.fn(() => Promise.resolve([designA, designB])),
+          renameDesign,
+        },
+      },
+      setTimeout,
+    });
+
+    useCodesignStore.setState({
+      designs: [designA, designB],
+      currentDesignId: 'design-a',
+      previewSource: null,
+      previewSourceByDesign: { 'design-b': '<html>design-b-source</html>' },
+      inputFiles: [{ name: 'ref.png', path: 'ref.png', size: 100 }],
+    });
+
+    const runA = useCodesignStore.getState().sendPrompt({ prompt: 'Create launch poster' });
+    await Promise.resolve();
+
+    // Switch to cached design B while design A is still awaiting chat history.
+    await useCodesignStore.getState().switchDesign('design-b');
+    useCodesignStore.setState({
+      inputFiles: [{ name: 'b-file.png', path: 'b-file.png', size: 200 }],
+    });
+
+    historyDeferred.resolve([]);
+    await runA;
+
+    expect(renameDesign).toHaveBeenCalled();
+    for (const call of renameDesign.mock.calls) {
+      expect(call[0]).toBe('design-a');
+    }
+    expect(generate).toHaveBeenCalledTimes(1);
+    const payload = generate.mock.calls[0]?.[0];
+    expect(payload?.designId).toBe('design-a');
+    expect(payload?.previousSource).toBeUndefined();
+    // Design B's composer files must not be cleared by design A's prompt completion.
+    expect(useCodesignStore.getState().inputFiles).toEqual([
+      { name: 'b-file.png', path: 'b-file.png', size: 200 },
+    ]);
+  });
+
   it('blocks generation when another session is already running for the same workspace', async () => {
     const designA = { ...DEFAULT_DESIGN, id: 'design-a', workspacePath: '/tmp/shared' };
     const designB = { ...DEFAULT_DESIGN, id: 'design-b', workspacePath: '/tmp/shared/' };

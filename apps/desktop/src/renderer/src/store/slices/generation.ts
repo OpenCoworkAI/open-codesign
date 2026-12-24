@@ -968,6 +968,10 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
       );
 
       const designIdAtStart = get().currentDesignId;
+      const previewSourceAtStart =
+        designIdAtStart !== null
+          ? (get().previewSourceByDesign[designIdAtStart] ?? get().previewSource)
+          : null;
       const activeDesign = get().designs.find((design) => design.id === designIdAtStart);
       if (designIdAtStart === null || !activeDesign?.workspacePath) {
         const msg = tr('err.WORKSPACE_MISSING');
@@ -1007,12 +1011,16 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
         comments: submittedComments,
       });
       clearStreamingForDesign(set, designIdAtStart);
-      set(() => ({
-        errorMessage: null,
-        lastPromptInput: request,
-        selectedElement: null,
-        iframeErrors: [],
-      }));
+      set((s) =>
+        s.currentDesignId === designIdAtStart
+          ? {
+              errorMessage: null,
+              lastPromptInput: request,
+              selectedElement: null,
+              iframeErrors: [],
+            }
+          : {},
+      );
 
       const fullHistory = await buildHistoryFromChat(designIdAtStart);
       // Main-process context planning rebuilds DB-backed history from session
@@ -1030,12 +1038,12 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
           },
         });
         if (request.attachments.length > 0) {
-          set({ inputFiles: [] });
+          set((s) => (s.currentDesignId === designIdAtStart ? { inputFiles: [] } : {}));
         }
       }
 
       if (!input.silent) {
-        triggerAutoRenameIfFirst(get, isFirstPrompt, request.prompt);
+        triggerAutoRenameIfFirst(get, isFirstPrompt, request.prompt, designIdAtStart);
       }
 
       // TODO: replace with rendererLogger once renderer-logger lands
@@ -1045,6 +1053,7 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
         promptLen: enrichedPrompt.length,
       });
 
+      const previousSource = get().previewSourceByDesign[designIdAtStart] ?? previewSourceAtStart;
       try {
         await runGenerate(
           get,
@@ -1058,7 +1067,7 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
             attachments: request.attachments,
             generationId,
             designId: designIdAtStart,
-            ...(get().previewSource ? { previousSource: get().previewSource as string } : {}),
+            ...(previousSource ? { previousSource } : {}),
           },
           designIdAtStart,
         );
