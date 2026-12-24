@@ -179,4 +179,39 @@ describe('ChatMessageList scroll auto-follow (#18)', () => {
     });
     expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('scrolls an active sibling AskModal panel into view instead of bottomRef above it', async () => {
+    const scrolledTargets: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledTargets.push(this);
+    };
+
+    const msg1 = [row(1, 'design-a', 'Search Vite news')];
+    await act(async () => {
+      root.render(
+        <>
+          <ChatMessageList
+            messages={msg1}
+            loading={false}
+            isGenerating
+            pendingToolCalls={[
+              {
+                toolName: 'web_search',
+                args: { query: 'Vite' },
+                status: 'running',
+                startedAt: '2026-12-24T00:00:00Z',
+                verbGroup: 'Working',
+              },
+            ]}
+          />
+          <section data-codesign-ask-panel="">Permission confirmation</section>
+        </>,
+      );
+    });
+
+    const askPanel = scrollParent.querySelector('[data-codesign-ask-panel]');
+    expect(askPanel).not.toBeNull();
+    expect(scrolledTargets.length).toBeGreaterThan(0);
+    expect(scrolledTargets[scrolledTargets.length - 1]).toBe(askPanel);
+  });
 });

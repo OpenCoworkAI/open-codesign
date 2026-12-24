@@ -10,11 +10,13 @@ import {
   type ImportDirectoryResult,
   type LibraryDesignSystemDetail,
 } from '@open-codesign/shared';
+import type { BrowserWindow as ElectronBrowserWindow, WebContents } from 'electron';
 import {
   type CodebaseStyleExcerptsResult,
   collectCodebaseStyleExcerpts,
 } from './codebase-style-excerpts';
 import { DesignSystemLibrary } from './design-system-library';
+import * as electronRuntime from './electron-runtime';
 import { app, dialog, ipcMain } from './electron-runtime';
 import { resolveBundledTemplatesDir } from './ensure-user-templates';
 import { type RunPreviewOptions, runPreview } from './preview-runtime';
@@ -168,7 +170,7 @@ export function getDesignSystemLibrary(): DesignSystemLibrary {
 
 type PreviewRunner = (options: RunPreviewOptions) => Promise<PreviewResult>;
 export interface RegisterDesignSystemLibraryIpcOptions {
-  pickDirectory?: () => Promise<string | null>;
+  pickDirectory?: (owner?: ElectronBrowserWindow) => Promise<string | null>;
 }
 
 let editorBusy: (designId: string) => boolean = () => false;
@@ -363,6 +365,31 @@ function text(input: Record<string, unknown>, key: string): string {
   return value;
 }
 
+function getBrowserWindowCtor(): typeof ElectronBrowserWindow | undefined {
+  try {
+    return Object.prototype.hasOwnProperty.call(electronRuntime, 'BrowserWindow')
+      ? electronRuntime.BrowserWindow
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ownerWindowFor(event: unknown): ElectronBrowserWindow | undefined {
+  const BrowserWindowCtor = getBrowserWindowCtor();
+  if (!BrowserWindowCtor) return undefined;
+  const sender =
+    typeof event === 'object' && event !== null && 'sender' in event
+      ? (event as { sender?: WebContents }).sender
+      : undefined;
+  const fromSender = sender ? BrowserWindowCtor.fromWebContents?.(sender) : null;
+  if (fromSender && !fromSender.isDestroyed()) return fromSender;
+  const focused = BrowserWindowCtor.getFocusedWindow?.() ?? null;
+  if (focused && !focused.isDestroyed()) return focused;
+  const all = BrowserWindowCtor.getAllWindows?.() ?? [];
+  return all.find((win) => !win.isDestroyed());
+}
+
 export function registerDesignSystemLibraryIpc(
   db: Database,
   providedLibrary?: DesignSystemLibrary,
@@ -371,20 +398,25 @@ export function registerDesignSystemLibraryIpc(
 ): void {
   const pickDirectory =
     options?.pickDirectory ??
-    (async (): Promise<string | null> => {
-      const selected = await dialog.showOpenDialog({
-        properties: ['openDirectory'],
-      });
+    (async (owner?: ElectronBrowserWindow): Promise<string | null> => {
+      const dialogOptions: Electron.OpenDialogOptions = { properties: ['openDirectory'] };
+      const selected = owner
+        ? await dialog.showOpenDialog(owner, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
       if (selected.canceled || !selected.filePaths[0]) return null;
       return selected.filePaths[0];
     });
   const handle = (
     action: string,
-    callback: (input: Record<string, unknown>, library: DesignSystemLibrary) => unknown,
+    callback: (
+      input: Record<string, unknown>,
+      library: DesignSystemLibrary,
+      event: unknown,
+    ) => unknown,
   ) => {
-    ipcMain.handle(`design-systems:v1:${action}`, (_event: unknown, raw: unknown) => {
+    ipcMain.handle(`design-systems:v1:${action}`, (event: unknown, raw: unknown) => {
       const input = payload(raw);
-      return callback(input, providedLibrary ?? getDesignSystemLibrary());
+      return callback(input, providedLibrary ?? getDesignSystemLibrary(), event);
     });
   };
   handle('list', (_p, library) => library.list());
@@ -411,7 +443,7 @@ export function registerDesignSystemLibraryIpc(
       renameDesign(db, detail.system.sessionDesignId, detail.system.name);
     return detail;
   });
-  handle('import', async (p, library) => {
+  handle('import', async (p, library, event) => {
     if (p['designId'] !== undefined) {
       const source = getDesign(db, text(p, 'designId'));
       if (!source?.workspacePath || source.deletedAt) throw new Error('Design workspace not found');
@@ -425,15 +457,19 @@ export function registerDesignSystemLibraryIpc(
         `${source.name} system`,
       );
     }
-    const selected = await dialog.showOpenDialog({
+    const owner = ownerWindowFor(event);
+    const dialogOptions: Electron.OpenDialogOptions = {
       properties: ['openFile'],
       filters: [{ name: 'DESIGN.md', extensions: ['md'] }],
-    });
+    };
+    const selected = owner
+      ? await dialog.showOpenDialog(owner, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions);
     if (selected.canceled || !selected.filePaths[0]) return null;
     return library.importFile(selected.filePaths[0]);
   });
-  handle('import-directory', async (p, library): Promise<ImportDirectoryResult> => {
-    const picked = await pickDirectory();
+  handle('import-directory', async (p, library, event): Promise<ImportDirectoryResult> => {
+    const picked = await pickDirectory(ownerWindowFor(event));
     if (!picked) return { status: 'canceled' };
     const result = await library.importDirectory(
       picked,
@@ -519,12 +555,16 @@ export function registerDesignSystemLibraryIpc(
     await library.remove(detail.system.id);
     if (detail.system.sessionDesignId) softDeleteDesign(db, detail.system.sessionDesignId);
   });
-  handle('export', async (p, library) => {
+  handle('export', async (p, library, event) => {
     const detail = await library.get(text(p, 'id'));
-    const selected = await dialog.showSaveDialog({
+    const owner = ownerWindowFor(event);
+    const dialogOptions: Electron.SaveDialogOptions = {
       defaultPath: 'DESIGN.md',
       filters: [{ name: 'Markdown', extensions: ['md'] }],
-    });
+    };
+    const selected = owner
+      ? await dialog.showSaveDialog(owner, dialogOptions)
+      : await dialog.showSaveDialog(dialogOptions);
     if (!selected.canceled && selected.filePath)
       await writeFile(selected.filePath, detail.designMd, 'utf8');
     return selected.canceled ? null : (selected.filePath ?? null);

@@ -3,6 +3,7 @@ import {
   buildPalette,
   colorKey,
   designMdColors,
+  isTransparentColor,
   paletteMatch,
   paletteSwatchSelected,
   parseTweakCssVar,
@@ -27,6 +28,35 @@ describe('inspector color palette helpers', () => {
     );
     expect(counts.get('#ffffff')).toEqual({ value: '#fff', count: 2 });
     expect(counts.get('#112233')).toEqual({ value: '#112233', count: 1 });
+  });
+
+  it('excludes completely transparent color literals from used source colors', () => {
+    expect(isTransparentColor('rgba(0,0,0,0)')).toBe(true);
+    expect(isTransparentColor('rgba(255, 255, 255, 0.0)')).toBe(true);
+    expect(isTransparentColor('rgb(0 0 0 / 0)')).toBe(true);
+    expect(isTransparentColor('rgb(0 0 0 / 0%)')).toBe(true);
+    expect(isTransparentColor('hsla(120, 50%, 50%, 0)')).toBe(true);
+    expect(isTransparentColor('#0000')).toBe(true);
+    expect(isTransparentColor('#00000000')).toBe(true);
+    expect(isTransparentColor('transparent')).toBe(true);
+
+    expect(isTransparentColor('rgba(0, 0, 0, 0.5)')).toBe(false);
+    expect(isTransparentColor('rgb(0 0 0 / 10%)')).toBe(false);
+    expect(isTransparentColor('#00000080')).toBe(false);
+    expect(isTransparentColor('#1234')).toBe(false);
+
+    const counts = sourceColorCounts(
+      'background: rgba(0,0,0,0); border: rgba(0, 0, 0, 0.0); fill: #00000000; color: rgba(255,255,255,0.08); accent: #5E6AD2;',
+    );
+    expect([...counts.keys()]).not.toContain('rgba(0,0,0,0)');
+    expect([...counts.keys()]).not.toContain('#00000000');
+    expect(counts.get('#5e6ad2')).toEqual({ value: '#5E6AD2', count: 1 });
+    expect(counts.size).toBe(2);
+
+    const palette = buildPalette({
+      source: 'rgba(0,0,0,0) rgba(0,0,0,0) #0D0E11',
+    });
+    expect(palette.map((c) => c.value)).toEqual(['#0D0E11']);
   });
 
   it('extracts valid frontmatter colors from DESIGN.md and fails safely on bad markdown', () => {

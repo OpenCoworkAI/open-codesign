@@ -55,9 +55,43 @@ export function colorKey(value: string): string | null {
   return toNativeColorInputValue(trimmed) ?? trimmed.toLowerCase().replace(/\s+/g, '');
 }
 
+function parseCssAlpha(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? pct / 100 : null;
+  }
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : null;
+}
+
+/** Reports whether a CSS color literal is completely transparent (alpha === 0). */
+export function isTransparentColor(value: string): boolean {
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === 'transparent') return true;
+  if (/^#[0-9a-f]{4}$/.test(trimmed)) return trimmed[4] === '0';
+  if (/^#[0-9a-f]{8}$/.test(trimmed)) return trimmed.slice(7, 9) === '00';
+  const fnMatch = /^(?:rgba?|hsla?)\(([^)]+)\)$/.exec(trimmed);
+  if (!fnMatch?.[1]) return false;
+  const inner = fnMatch[1];
+  const slashIdx = inner.indexOf('/');
+  if (slashIdx >= 0) {
+    const alpha = parseCssAlpha(inner.slice(slashIdx + 1));
+    return alpha !== null && alpha <= 0;
+  }
+  const parts = inner.split(',');
+  if (parts.length === 4) {
+    const alpha = parseCssAlpha(parts[3] ?? '');
+    return alpha !== null && alpha <= 0;
+  }
+  return false;
+}
+
 export function sourceColorCounts(source: string): Map<string, { value: string; count: number }> {
   const counts = new Map<string, { value: string; count: number }>();
   for (const match of source.matchAll(SOURCE_COLOR_RE)) {
+    if (isTransparentColor(match[0])) continue;
     const key = colorKey(match[0]);
     if (!key) continue;
     const entry = counts.get(key);
