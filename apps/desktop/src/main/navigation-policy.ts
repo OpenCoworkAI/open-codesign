@@ -35,3 +35,30 @@ export function isTrustedMainWindowNavigationUrl(rawUrl: string, trustedAppUrl: 
 
   return false;
 }
+
+export function isSrcdocFrameUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  const parsed = parseUrl(rawUrl);
+  return (
+    parsed !== null && parsed.protocol === 'about:' && parsed.pathname.toLowerCase() === 'srcdoc'
+  );
+}
+
+export function isAllowedSrcdocSubframeNavigationUrl(rawUrl: string): boolean {
+  const parsed = parseUrl(rawUrl);
+  if (parsed === null || parsed.protocol !== 'about:') return false;
+  const target = parsed.pathname.toLowerCase();
+  return target === 'srcdoc' || target === 'blank';
+}
+
+export function shouldBlockSubframeNavigation(details: {
+  isMainFrame: boolean;
+  frameUrl: string | undefined;
+  targetUrl: string;
+}): boolean {
+  return (
+    !details.isMainFrame &&
+    isSrcdocFrameUrl(details.frameUrl) &&
+    !isAllowedSrcdocSubframeNavigationUrl(details.targetUrl)
+  );
+}

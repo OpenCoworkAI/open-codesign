@@ -561,4 +561,51 @@ describe('hot-swap preparation and runtime helper', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('omits interactive overlay scripts when buildPreviewDocument is called with overlay: false', () => {
+    const htmlSource = '<!doctype html><html><head></head><body><canvas></canvas></body></html>';
+    const htmlWithOverlay = buildPreviewDocument(htmlSource, {
+      path: 'index.html',
+      baseHref: 'workspace://design-1/',
+    });
+    const htmlWithoutOverlay = buildPreviewDocument(htmlSource, {
+      path: 'index.html',
+      baseHref: 'workspace://design-1/',
+      overlay: false,
+    });
+    expect(htmlWithOverlay).toContain('CODESIGN_OVERLAY_SCRIPT');
+    expect(htmlWithOverlay).toContain("type: 'ELEMENT_SELECTED'");
+    expect(htmlWithoutOverlay).not.toContain('CODESIGN_OVERLAY_SCRIPT');
+    expect(htmlWithoutOverlay).not.toContain("type: 'ELEMENT_SELECTED'");
+    expect(htmlWithoutOverlay).toContain('<base href="workspace://design-1/" />');
+    expect(htmlWithoutOverlay).toContain('OPEN-CODESIGN-PREVIEW-VIEWPORT');
+
+    const jsxSource = 'function App(){ return <main>Card</main>; }';
+    const jsxWithOverlay = buildPreviewDocument(jsxSource, {
+      path: 'App.jsx',
+      baseHref: 'workspace://design-1/',
+    });
+    const jsxWithoutOverlay = buildPreviewDocument(jsxSource, {
+      path: 'App.jsx',
+      baseHref: 'workspace://design-1/',
+      overlay: false,
+    });
+    expect(jsxWithOverlay).toContain("type: 'ELEMENT_SELECTED'");
+    expect(jsxWithOverlay).toContain('window.__codesign_hot_swap__');
+    expect(jsxWithoutOverlay).not.toContain("type: 'ELEMENT_SELECTED'");
+    expect(jsxWithoutOverlay).not.toContain('window.__codesign_hot_swap__');
+    expect(jsxWithoutOverlay).toContain('<base href="workspace://design-1/" />');
+    expect(jsxWithoutOverlay).toContain('window.Babel.transform');
+
+    const videoSource =
+      'const VIDEO_CONFIG = { width: 1280, height: 720, fps: 30, durationInFrames: 90 };\nfunction App(){ const f = useFrame(); return <main>{f}</main>; }';
+    const videoWithoutOverlay = buildPreviewDocument(videoSource, {
+      path: 'App.jsx',
+      overlay: false,
+    });
+    expect(videoWithoutOverlay).toContain('CODESIGN_VIDEO_RUNTIME');
+    expect(videoWithoutOverlay).not.toContain("type: 'ELEMENT_SELECTED'");
+    expect(videoWithoutOverlay).not.toContain('window.__codesign_hot_swap__');
+    expect(videoWithoutOverlay).not.toContain("type === 'TWEAK_UPDATE'");
+  });
 });

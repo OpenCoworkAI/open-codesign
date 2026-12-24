@@ -23,7 +23,10 @@ import { applyLinuxPasswordStore } from './linux-password-store';
 import { registerLocaleIpc } from './locale-ipc';
 import { getLogger, initLogger } from './logger';
 import { registerMemoryIpc } from './memory-ipc';
-import { isTrustedMainWindowNavigationUrl } from './navigation-policy';
+import {
+  isTrustedMainWindowNavigationUrl,
+  shouldBlockSubframeNavigation,
+} from './navigation-policy';
 import { loadConfigOnBoot, registerOnboardingIpc } from './onboarding-ipc';
 import { isAllowedExternalUrl } from './open-external';
 import {
@@ -153,6 +156,18 @@ function createWindow(): void {
 
   mainWindow.webContents.on('will-navigate', (event: NavigationEvent, url: string) => {
     handleMainWindowNavigation(event, url, rendererEntryUrl);
+  });
+
+  mainWindow.webContents.on('will-frame-navigate', (details) => {
+    if (
+      shouldBlockSubframeNavigation({
+        isMainFrame: details.isMainFrame,
+        frameUrl: details.frame?.url,
+        targetUrl: details.url,
+      })
+    ) {
+      details.preventDefault();
+    }
   });
 
   mainWindow.webContents.on(
