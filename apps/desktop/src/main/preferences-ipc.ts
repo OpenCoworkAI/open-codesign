@@ -14,6 +14,7 @@ import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import { ipcMain, session } from 'electron';
 import { configDir } from './config';
 import { getLogger } from './logger';
+import { parseHttpProxyUrl, setGlobalProxyUrl } from './network-dispatcher';
 
 const logger = getLogger('preferences-ipc');
 
@@ -371,7 +372,16 @@ function readProxyUrl(r: Record<string, unknown>): string | undefined {
   if (typeof value !== 'string') {
     throw new CodesignError('proxyUrl must be a string', ERROR_CODES.IPC_BAD_INPUT);
   }
-  return value;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return '';
+  const normalized = parseHttpProxyUrl(trimmed);
+  if (normalized === null) {
+    throw new CodesignError(
+      'proxyUrl must be a valid http:// or https:// URL without a path, query, or hash',
+      ERROR_CODES.IPC_BAD_INPUT,
+    );
+  }
+  return normalized;
 }
 
 function readDiagnosticsTs(r: Record<string, unknown>): number | undefined {
@@ -418,40 +428,68 @@ function parsePreferences(raw: unknown): Partial<Preferences> {
   return out;
 }
 
+let proxyApplyEpoch = 0;
+let proxyApplyChain: Promise<void> = Promise.resolve();
+
 /**
- * Apply the configured proxy to Chromium's network stack and Node's
- * HTTP(S)_PROXY env vars so both renderer fetches and main-process outbound
- * traffic route through it. Empty `proxyUrl` clears any previously set proxy.
- * Safe to call before `session.defaultSession` is ready — the Electron side
- * is then skipped (with a warning) and re-applied at boot once the app is
- * ready.
+ * Apply the configured proxy to Chromium's network stack, Node's
+ * `HTTP(S)_PROXY` env vars, and undici's global dispatcher so renderer
+ * fetches, Node `http` clients, and main-process `globalThis.fetch` calls all
+ * honor it. Main-process undici requests additionally bypass local loopback
+ * hosts (`localhost`, `127.0.0.1`, `::1`) and `NO_PROXY`/`no_proxy`. Empty
+ * `proxyUrl` clears any previously set proxy.
  *
- * Both uppercase and lowercase env var spellings are written: Node's `http`
- * module prefers lowercase when both are set, so leaving `http_proxy`
- * untouched would let a stale shell value silently override the user's
- * in-app choice.
+ * Calls are serialized with an epoch guard so rapid overlapping updates cannot
+ * apply stale proxy rules out of order.
  */
 export async function applyProxyConfig(proxyUrl: string): Promise<void> {
-  const cleanUrl = proxyUrl.trim();
-  if (cleanUrl.length > 0) {
-    process.env['HTTP_PROXY'] = cleanUrl;
-    process.env['HTTPS_PROXY'] = cleanUrl;
-    process.env['http_proxy'] = cleanUrl;
-    process.env['https_proxy'] = cleanUrl;
-  } else {
-    delete process.env['HTTP_PROXY'];
-    delete process.env['HTTPS_PROXY'];
-    delete process.env['http_proxy'];
-    delete process.env['https_proxy'];
-  }
-  if (session?.defaultSession) {
-    await session.defaultSession.setProxy({ proxyRules: cleanUrl });
-  } else {
-    logger.warn('preferences.proxy.apply.noSession', {
-      message:
-        'session.defaultSession is unavailable; Chromium-side proxy not applied. Will retry at app.whenReady().',
-    });
-  }
+  const epoch = ++proxyApplyEpoch;
+  const run = async (): Promise<void> => {
+    if (epoch !== proxyApplyEpoch) return;
+    const cleanUrl = proxyUrl.trim();
+    const validHttpProxy = parseHttpProxyUrl(cleanUrl);
+    if (cleanUrl.length > 0 && validHttpProxy === null) {
+      logger.warn('preferences.proxy.apply.unsupportedScheme', {
+        message:
+          'Only http:// and https:// proxy URLs are supported for main-process fetch; resetting undici dispatcher to direct.',
+      });
+    }
+
+    if (validHttpProxy !== null) {
+      process.env['HTTP_PROXY'] = validHttpProxy;
+      process.env['HTTPS_PROXY'] = validHttpProxy;
+      process.env['http_proxy'] = validHttpProxy;
+      process.env['https_proxy'] = validHttpProxy;
+      setGlobalProxyUrl(validHttpProxy);
+    } else {
+      if (cleanUrl.length > 0) {
+        process.env['HTTP_PROXY'] = cleanUrl;
+        process.env['HTTPS_PROXY'] = cleanUrl;
+        process.env['http_proxy'] = cleanUrl;
+        process.env['https_proxy'] = cleanUrl;
+      } else {
+        delete process.env['HTTP_PROXY'];
+        delete process.env['HTTPS_PROXY'];
+        delete process.env['http_proxy'];
+        delete process.env['https_proxy'];
+      }
+      // Always clear any previously installed undici proxy dispatcher so
+      // switching from HTTP proxy to empty/unsupported never leaves a stale proxy active.
+      setGlobalProxyUrl(null);
+    }
+
+    if (session?.defaultSession) {
+      await session.defaultSession.setProxy({ proxyRules: validHttpProxy ?? cleanUrl });
+    } else {
+      logger.warn('preferences.proxy.apply.noSession', {
+        message:
+          'session.defaultSession is unavailable; Chromium-side proxy not applied. Will retry at app.whenReady().',
+      });
+    }
+  };
+  const next = proxyApplyChain.then(run, run);
+  proxyApplyChain = next;
+  return next;
 }
 
 export function registerPreferencesIpc(): void {

@@ -1,7 +1,8 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EnvHttpProxyAgent, getGlobalDispatcher } from 'undici';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock electron and logger before importing the module under test.
 const { setProxyMock } = vi.hoisted(() => ({
@@ -42,6 +43,7 @@ vi.mock('node:fs/promises', () => ({
   mkdir: vi.fn(async () => {}),
 }));
 
+import { _resetNetworkDispatcherForTesting } from './network-dispatcher';
 import { applyProxyConfig, readPersisted, registerPreferencesIpc } from './preferences-ipc';
 
 describe('readPersisted()', () => {
@@ -441,12 +443,38 @@ describe('preferences memory schema fields', () => {
     expect(setProxyMock).toHaveBeenCalledWith({ proxyRules: 'http://127.0.0.1:7890' });
   });
 
-  it('rejects non-string proxyUrl updates', async () => {
+  it('rejects non-string and invalid non-HTTP(S) proxyUrl updates without persisting', async () => {
     await expect(
       (handlers['preferences:v1:update'] as (_e: null, raw: unknown) => Promise<unknown>)(null, {
         proxyUrl: 42,
       }),
-    ).rejects.toThrow(/proxyUrl must be a string/);
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.IPC_BAD_INPUT,
+      message: expect.stringContaining('proxyUrl must be a string'),
+    });
+
+    for (const invalid of [
+      'not-a-url',
+      'socks5://127.0.0.1:1080',
+      'ftp://proxy:21',
+      'http://',
+      'http://127.0.0.1:7890/pac',
+      'http://127.0.0.1:7890?a=1',
+      'http://127.0.0.1:7890#hash',
+      'http://user:100%pass@127.0.0.1:7890',
+      'http://127.0.0.1:7890\nfoo',
+    ]) {
+      writeFileMock.mockClear();
+      await expect(
+        (handlers['preferences:v1:update'] as (_e: null, raw: unknown) => Promise<unknown>)(null, {
+          proxyUrl: invalid,
+        }),
+      ).rejects.toMatchObject({
+        code: ERROR_CODES.IPC_BAD_INPUT,
+        message: expect.stringContaining('http:// or https://'),
+      });
+      expect(writeFileMock).not.toHaveBeenCalled();
+    }
   });
 
   it('leaves system notifications off for installs upgraded from an earlier schema', async () => {
@@ -496,6 +524,15 @@ describe('preferences memory schema fields', () => {
     expect(written.systemNotifications).toBe(false);
   });
 
+  afterEach(async () => {
+    await applyProxyConfig('');
+    _resetNetworkDispatcherForTesting();
+    delete process.env['HTTP_PROXY'];
+    delete process.env['HTTPS_PROXY'];
+    delete process.env['http_proxy'];
+    delete process.env['https_proxy'];
+  });
+
   it('rejects non-boolean systemNotifications updates and persisted values', async () => {
     await expect(
       (handlers['preferences:v1:update'] as (_e: null, raw: unknown) => Promise<unknown>)(null, {
@@ -512,7 +549,17 @@ describe('preferences memory schema fields', () => {
 
 describe('applyProxyConfig()', () => {
   beforeEach(() => {
+    _resetNetworkDispatcherForTesting();
     setProxyMock.mockClear();
+    delete process.env['HTTP_PROXY'];
+    delete process.env['HTTPS_PROXY'];
+    delete process.env['http_proxy'];
+    delete process.env['https_proxy'];
+  });
+
+  afterEach(async () => {
+    await applyProxyConfig('');
+    _resetNetworkDispatcherForTesting();
     delete process.env['HTTP_PROXY'];
     delete process.env['HTTPS_PROXY'];
     delete process.env['http_proxy'];
@@ -554,5 +601,66 @@ describe('applyProxyConfig()', () => {
     expect(process.env['HTTP_PROXY']).toBe('http://10.0.0.1:8080');
     expect(process.env['http_proxy']).toBe('http://10.0.0.1:8080');
     expect(setProxyMock).toHaveBeenCalledWith({ proxyRules: 'http://10.0.0.1:8080' });
+  });
+
+  it('installs EnvHttpProxyAgent for HTTP(S) proxy and restores original dispatcher when cleared or switched to unsupported scheme', async () => {
+    const initial = getGlobalDispatcher();
+
+    // Clearing on cold start is a no-op and keeps the original dispatcher untouched.
+    await applyProxyConfig('');
+    expect(getGlobalDispatcher()).toBe(initial);
+
+    await applyProxyConfig('http://10.0.0.1:8080');
+    const proxyDispatcher = getGlobalDispatcher();
+    expect(proxyDispatcher).toBeInstanceOf(EnvHttpProxyAgent);
+
+    // Switching to an unsupported scheme must NOT retain the previous HTTP EnvHttpProxyAgent.
+    await applyProxyConfig('socks5://127.0.0.1:1080');
+    expect(getGlobalDispatcher()).toBe(initial);
+    expect(setProxyMock).toHaveBeenCalledWith({ proxyRules: 'socks5://127.0.0.1:1080' });
+
+    // Switching back to HTTP proxy and then clearing restores the original dispatcher.
+    await applyProxyConfig('https://10.0.0.1:8443');
+    expect(getGlobalDispatcher()).toBeInstanceOf(EnvHttpProxyAgent);
+    await applyProxyConfig('');
+    expect(getGlobalDispatcher()).toBe(initial);
+  });
+
+  it('serializes overlapping applyProxyConfig calls so the latest update always wins', async () => {
+    let releaseFirst!: () => void;
+    const firstBlocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    setProxyMock.mockImplementationOnce(async () => {
+      await firstBlocked;
+    });
+
+    const p1 = applyProxyConfig('http://10.0.0.1:8080');
+    // Yield a microtask so p1 actually enters Chromium's in-flight setProxy() call.
+    await Promise.resolve();
+    const p2 = applyProxyConfig('http://10.0.0.2:8080');
+    const p3 = applyProxyConfig('');
+
+    releaseFirst();
+    await Promise.all([p1, p2, p3]);
+
+    // p2 was superseded while p1 was in flight, and p3 ran last.
+    expect(setProxyMock.mock.calls.map((c) => c[0]?.proxyRules)).toEqual([
+      'http://10.0.0.1:8080',
+      '',
+    ]);
+    expect(process.env['HTTP_PROXY']).toBeUndefined();
+    expect(getGlobalDispatcher()).not.toBeInstanceOf(EnvHttpProxyAgent);
+  });
+
+  it('recovers and runs subsequent applyProxyConfig calls even after an earlier setProxy rejection', async () => {
+    setProxyMock.mockRejectedValueOnce(new Error('chromium setProxy failed'));
+    await expect(applyProxyConfig('http://10.0.0.1:8080')).rejects.toThrow(
+      'chromium setProxy failed',
+    );
+
+    await expect(applyProxyConfig('')).resolves.toBeUndefined();
+    expect(process.env['HTTP_PROXY']).toBeUndefined();
+    expect(getGlobalDispatcher()).not.toBeInstanceOf(EnvHttpProxyAgent);
   });
 });
