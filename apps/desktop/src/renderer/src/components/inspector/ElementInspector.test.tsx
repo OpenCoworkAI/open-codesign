@@ -348,7 +348,10 @@ describe('ElementInspector', () => {
         border: { top: 0, right: 0, bottom: 0, left: 0 },
       },
       instanceCount: 3,
-      children: [{ selector: '/div[1]/span[1]', tagName: 'span', textPreview: 'Child' }],
+      children: [
+        { selector: '/div[1]/span[1]', tagName: 'span', textPreview: 'Child', targetId: '12:30' },
+        { selector: '/div[1]/svg[1]', tagName: 'svg', textPreview: 'Icon' },
+      ],
     };
 
     await renderNode(
@@ -396,11 +399,15 @@ describe('ElementInspector', () => {
         ?.disabled,
     ).toBe(true);
 
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>('button[aria-label^="inspector.element.selectChild"]')
-        ?.click(),
+    const childButtons = container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label^="inspector.element.selectChild"]',
     );
+    expect(childButtons).toHaveLength(2);
+    expect(childButtons[0]?.disabled).toBe(false);
+    expect(childButtons[1]?.disabled).toBe(true);
+    await act(async () => childButtons[1]?.click());
+    expect(onSelectAncestor).not.toHaveBeenCalled();
+    await act(async () => childButtons[0]?.click());
     expect(onSelectAncestor).toHaveBeenCalledWith('/div[1]/span[1]');
 
     // Hovering Spacing section calls onHighlightBoxModel
@@ -413,14 +420,14 @@ describe('ElementInspector', () => {
     });
     expect(onHighlightBoxModel).toHaveBeenCalledWith(true);
 
-    // Live text preview emits draft.texts
+    // Live text preview emits draft.texts with canonical overlay keys
     const textarea = container.querySelector('textarea');
     if (!textarea) throw new Error('Missing text field');
     await setInputValue(textarea, 'Updated hero');
     expect(onPreview).toHaveBeenLastCalledWith({
       styles: {},
       attributes: {},
-      texts: { only: 'Updated hero' },
+      texts: { 'text:only': 'Updated hero' },
     });
 
     // Bind backgroundColor as tweak token: arm token mode then click accent swatch
@@ -437,7 +444,7 @@ describe('ElementInspector', () => {
     expect(onPreview).toHaveBeenLastCalledWith({
       styles: { backgroundColor: 'var(--ocd-tweak-accent)' },
       attributes: {},
-      texts: { only: 'Updated hero' },
+      texts: { 'text:only': 'Updated hero' },
     });
 
     // Also test slider (opacity), segmented (display -> flex), negative margin, and className
@@ -502,7 +509,7 @@ describe('ElementInspector', () => {
       },
       removedStyles: ['color'],
       attributes: {},
-      texts: { only: 'Updated hero' },
+      texts: { 'text:only': 'Updated hero' },
     });
 
     await act(async () => buttonWithText('inspector.element.apply')?.click());
@@ -514,6 +521,72 @@ describe('ElementInspector', () => {
       { kind: 'set-style', property: 'fontWeight', value: '700' },
       { kind: 'set-style', property: 'margin', value: '-12px 0px 0px 0px' },
       { kind: 'set-style', property: 'display', value: 'flex' },
+    ]);
+  });
+
+  it('emits canonical overlay text keys for ranged text and map item text drafts while keeping raw persisted operations', async () => {
+    const onPreview = vi.fn();
+    const onApply = vi.fn(async () => {});
+    const mapAndRangedTarget: SourceEditTarget = {
+      ...target,
+      editableFields: [{ kind: 'set-text', textId: '11:20', value: 'Save' }],
+      mapSource: {
+        arrayName: 'cards',
+        itemCount: 2,
+        fields: [{ key: 'title', property: 'Title', values: ['First', 'Second'] }],
+      },
+    };
+    const snapshot: SourceEditElementSnapshot = {
+      computedStyle: { display: 'block' },
+      boxModel: {
+        width: 160,
+        height: 40,
+        padding: { top: 0, right: 0, bottom: 0, left: 0 },
+        margin: { top: 0, right: 0, bottom: 0, left: 0 },
+        border: { top: 0, right: 0, bottom: 0, left: 0 },
+      },
+      instanceCount: 2,
+      itemIndex: 1,
+    };
+
+    await renderNode(
+      <ElementInspector
+        pickedTag="button"
+        target={mapAndRangedTarget}
+        fieldStates={[
+          { key: 'text:11:20', status: 'ready' },
+          { key: 'map-text:1:title', status: 'ready' },
+        ]}
+        ancestors={[]}
+        elementSnapshot={snapshot}
+        busy={false}
+        message={null}
+        palette={palette}
+        onApply={onApply}
+        onPreview={onPreview}
+        onSelectAncestor={vi.fn()}
+      />,
+    );
+
+    const textareas = container.querySelectorAll<HTMLTextAreaElement>('textarea');
+    expect(textareas).toHaveLength(2);
+    if (!textareas[0] || !textareas[1]) throw new Error('Missing expected textareas');
+    await setInputValue(textareas[0], 'Publish');
+    await setInputValue(textareas[1], 'Second Updated');
+
+    expect(onPreview).toHaveBeenLastCalledWith({
+      styles: {},
+      attributes: {},
+      texts: {
+        'text:11:20': 'Publish',
+        'map-text:1:title': 'Second Updated',
+      },
+    });
+
+    await act(async () => buttonWithText('inspector.element.apply')?.click());
+    expect(onApply).toHaveBeenCalledWith([
+      { kind: 'set-text', textId: '11:20', value: 'Publish' },
+      { kind: 'set-map-item-text', itemIndex: 1, fieldKey: 'title', value: 'Second Updated' },
     ]);
   });
 });

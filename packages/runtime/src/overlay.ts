@@ -21,7 +21,11 @@ import {
   SourceEditElementSnapshot,
   SourceEditStyleProperty,
 } from '@open-codesign/shared';
-import { bindSourceEditFields } from './source-edit-binding';
+import {
+  bindSourceEditFields,
+  SOURCE_EDIT_NUMERIC_PIXEL_RE,
+  SOURCE_EDIT_UNITLESS_STYLE_KEYS,
+} from './source-edit-binding';
 import {
   isSourceEditRevision,
   isSourceEditSelection,
@@ -43,6 +47,8 @@ export function isSourceEditElementSnapshot(value: unknown): value is SourceEdit
 
 export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): string {
   const styleKeysJson = JSON.stringify(SourceEditStyleProperty.options);
+  const unitlessStyleKeysJson = JSON.stringify(SOURCE_EDIT_UNITLESS_STYLE_KEYS);
+  const numericPixelReSource = SOURCE_EDIT_NUMERIC_PIXEL_RE.toString();
   const attrKeysJson = JSON.stringify(SourceEditAttributeName.options);
   return `(function() {
   'use strict';
@@ -76,7 +82,8 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
 
   var SNAPSHOT_STYLE_KEYS = ${styleKeysJson};
   var PREVIEW_STYLE_KEYS = SNAPSHOT_STYLE_KEYS;
-  var UNITLESS_STYLE_KEYS = ['color', 'background', 'backgroundColor', 'borderColor', 'opacity', 'fontWeight', 'lineHeight'];
+  var UNITLESS_STYLE_KEYS = ${unitlessStyleKeysJson};
+  var NUMERIC_PIXEL_STYLE_RE = ${numericPixelReSource};
   var PREVIEW_ATTRIBUTE_KEYS = ${attrKeysJson};
   var TYPOGRAPHY_KEYS = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'textAlign', 'color'];
 
@@ -225,6 +232,17 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
   var pendingRestoreSelector = null;
   var pendingRestoreAttempts = 0;
 
+  function isPreviewHidingElement(el) {
+    if (!el || !previewState || previewState.el !== el || !previewState.request) return false;
+    var req = previewState.request;
+    if (req.hidden === true) return true;
+    var styles = req.styles;
+    if (styles && typeof styles.display === 'string' && styles.display.trim().toLowerCase() === 'none') {
+      return true;
+    }
+    return false;
+  }
+
   function revertPreview() {
     if (!previewState) return;
     var state = previewState;
@@ -306,7 +324,7 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
           if (/[;{}<>\\\\\\r\\n]|\\/\\*|\\*\\//.test(value)) continue;
           var trimmed = value.trim();
           if (!trimmed) continue;
-          if (UNITLESS_STYLE_KEYS.indexOf(key) === -1 && /^(?:\\d+(?:\\.\\d+)?|\\.\\d+)$/.test(trimmed)) {
+          if (UNITLESS_STYLE_KEYS.indexOf(key) === -1 && NUMERIC_PIXEL_STYLE_RE.test(trimmed)) {
             trimmed += 'px';
           }
           decls.push(cssPropertyName(key) + ': ' + trimmed + ' !important;');
@@ -710,7 +728,8 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       } catch (_) {}
     }
 
-    if (pinned && pinned.isConnected !== false && pinned.getBoundingClientRect) {
+    var pinnedHasLayout = pinned && pinned.isConnected !== false && (!pinned.getClientRects || pinned.getClientRects().length > 0) && !isPreviewHidingElement(pinned);
+    if (pinnedHasLayout && pinned.getBoundingClientRect) {
       try {
         var pr = pinned.getBoundingClientRect();
         if (pr && pr.width >= 0 && pr.height >= 0) {
@@ -789,7 +808,11 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
 
   function measureAndPostRects() {
     rectsFrameHandle = 0;
-    if (pinned && (pinned.isConnected === false || (pinned.getClientRects && !pinned.getClientRects().length))) {
+    if (
+      pinned &&
+      (pinned.isConnected === false ||
+        (pinned.getClientRects && !pinned.getClientRects().length && !isPreviewHidingElement(pinned)))
+    ) {
       clearHover();
       clearPinned();
       try {
@@ -958,6 +981,52 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       parent = parent.parentElement;
     }
     return result;
+  }
+
+  function findAuthorizedRelatedTarget(el, selector) {
+    if (!el || el.isConnected === false || !sourceEditContext) return null;
+    var prefix = sourceEditContext.previewRevision + ':';
+    var parent = el.parentElement;
+    var ancestorCount = 0;
+    while (parent && parent !== document.body && ancestorCount < 16) {
+      if (!isOverlayNode(parent)) {
+        var pMarker = parent.getAttribute && parent.getAttribute('${SOURCE_EDIT_ATTRIBUTE}');
+        if (pMarker && pMarker.indexOf(prefix) === 0 && Object.prototype.hasOwnProperty.call(sourceEditContext.targets, pMarker.slice(prefix.length))) {
+          ancestorCount++;
+          if (getXPath(parent) === selector) {
+            if (parent.isConnected === false) return null;
+            var resolvedAncestor = resolveSelector(selector);
+            if (resolvedAncestor && resolvedAncestor !== parent) return null;
+            return parent;
+          }
+        }
+      }
+      parent = parent.parentElement;
+    }
+    if (el.children && typeof el.children.length === 'number') {
+      var childCount = 0;
+      for (var c = 0; c < el.children.length && childCount < 24; c++) {
+        var ch = el.children[c];
+        if (!ch || isOverlayNode(ch) || (ch.nodeType !== undefined && ch.nodeType !== 1)) continue;
+        var cTag = String(ch.tagName || '').toLowerCase();
+        if (!/^[a-z][A-Za-z0-9-]{0,127}$/.test(cTag)) continue;
+        var cSel = getXPath(ch);
+        if (!cSel || cSel.length > 4000) continue;
+        childCount++;
+        if (cSel !== selector) continue;
+        if (ch.parentElement && ch.parentElement !== el) return null;
+        if (ch.isConnected === false) return null;
+        var cMarker = ch.getAttribute && ch.getAttribute('${SOURCE_EDIT_ATTRIBUTE}');
+        if (typeof cMarker !== 'string' || cMarker.indexOf(prefix) !== 0) return null;
+        var cTargetId = cMarker.slice(prefix.length);
+        if (!/^\\d{1,10}:\\d{1,10}$/.test(cTargetId) || !Object.prototype.hasOwnProperty.call(sourceEditContext.targets, cTargetId)) return null;
+        if (cTag !== String(sourceEditContext.targets[cTargetId]).toLowerCase()) return null;
+        var resolvedChild = resolveSelector(selector);
+        if (resolvedChild && resolvedChild !== ch) return null;
+        return ch;
+      }
+    }
+    return null;
   }
 
   function findItemIndex(el) {
@@ -1662,10 +1731,8 @@ export function buildOverlayScript(sourceEdit?: SourceEditOverlayContext): strin
       if (currentMode !== 'source-edit' || !sourceEditContext || data.sourceHash !== sourceEditContext.sourceHash || data.previewRevision !== sourceEditContext.previewRevision) return;
       if (data.type === 'SOURCE_EDIT_SELECT') {
         if (typeof data.selector !== 'string' || data.selector.length > 4000 || !pinned) return;
-        var ancestors = sourceAncestors(pinned);
-        if (!ancestors.some(function(item) { return item.selector === data.selector; })) return;
-        var ancestor = resolveSelector(data.selector);
-        if (ancestor) emitSourceSelection(ancestor);
+        var related = findAuthorizedRelatedTarget(pinned, data.selector);
+        if (related) emitSourceSelection(related);
       } else if (typeof data.requestId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(data.requestId) && typeof data.fieldKey === 'string' && data.fieldKey.length < 100) {
         var validated = pinned && pinned.isConnected ? sourceEditSelection(pinned) : null;
         if (!validated || validated.targetId !== data.targetId) validated = null;

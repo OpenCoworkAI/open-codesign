@@ -398,6 +398,33 @@ function title(value: string): string {
     throw new Error('Name must contain 1–160 characters');
   return value.trim();
 }
+function safeDecodeUriComponent(value: string): string {
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, (sequence) => {
+    try {
+      return decodeURIComponent(sequence);
+    } catch {
+      // Decode any valid single-byte ASCII escapes inside an invalid UTF-8 run
+      // so traversal or scheme smuggling cannot hide behind malformed bytes.
+      return sequence.replace(/%[0-9a-f]{2}/gi, (pair) => {
+        try {
+          return decodeURIComponent(pair);
+        } catch {
+          return pair;
+        }
+      });
+    }
+  });
+}
+
+function isExternalOrAbsoluteAssetRef(ref: string): boolean {
+  return (
+    path.isAbsolute(ref) ||
+    ref.startsWith('/') ||
+    ref.startsWith('\\') ||
+    /^[a-z][\w+.-]*:/i.test(ref)
+  );
+}
+
 function assets(raw: string): string[] {
   const refs = [
     ...raw.matchAll(
@@ -406,11 +433,19 @@ function assets(raw: string): string[] {
   ];
   const found = new Set<string>();
   for (const match of refs) {
-    const ref = decodeURIComponent(match[1] ?? match[2] ?? match[3] ?? '');
-    if (/^(https?:|data:|#)/i.test(ref)) continue;
-    if (path.isAbsolute(ref) || ref.startsWith('/') || /^[a-z][\w+.-]*:/i.test(ref))
+    const rawRef = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (!rawRef || /^(?:https?:|data:|blob:|#)/i.test(rawRef)) continue;
+    if (isExternalOrAbsoluteAssetRef(rawRef)) {
+      throw new Error(`External local asset path: ${rawRef}`);
+    }
+    const ref = safeDecodeUriComponent(rawRef);
+    if (isExternalOrAbsoluteAssetRef(ref)) {
       throw new Error(`External local asset path: ${ref}`);
+    }
     const clean = ref.split(/[?#]/)[0]?.replaceAll('\\', '/') ?? '';
+    if (clean.startsWith('/')) {
+      throw new Error(`External local asset path: ${ref}`);
+    }
     const segments = clean.split('/').filter((s) => s !== '.');
     if (
       segments.some((s) => s === '..' || s.startsWith('.')) ||

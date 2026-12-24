@@ -156,11 +156,16 @@ describe('inspector element-model', () => {
   it('builds live preview drafts for styles, removedStyles, attributes, texts, className, and visibility', () => {
     const textOp = operationWithValue({ kind: 'set-text', value: 'Old' }, 'New');
     const namedTextOp = operationWithValue({ kind: 'set-text', textId: '1:5', value: 'A' }, 'B');
+    const mapTextOp = operationWithValue(
+      { kind: 'set-map-item-text', itemIndex: 1, fieldKey: 'title', value: 'First' },
+      'Second',
+    );
     expect(textOp).toEqual({ kind: 'set-text', value: 'New' });
     expect(
       previewDraftFor([
         textOp,
         namedTextOp,
+        mapTextOp,
         { kind: 'set-style', property: 'color', value: '#ff0000' },
         { kind: 'remove-style', property: 'gap' },
         { kind: 'set-attribute', name: 'placeholder', value: 'Search…' },
@@ -171,9 +176,14 @@ describe('inspector element-model', () => {
       styles: { color: '#ff0000' },
       removedStyles: ['gap'],
       attributes: { placeholder: 'Search…' },
-      texts: { only: 'New', '1:5': 'B' },
+      texts: { 'text:only': 'New', 'text:1:5': 'B', 'map-text:1:title': 'Second' },
       className: 'btn primary',
       hidden: true,
+    });
+    expect(previewDraftFor([mapTextOp], { mapFieldTextKeys: { title: 'custom-key' } })).toEqual({
+      styles: {},
+      attributes: {},
+      texts: { 'custom-key': 'Second' },
     });
   });
 

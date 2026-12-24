@@ -150,6 +150,9 @@ export interface CodesignState {
    *  PreviewPane renders one (display:none) iframe per entry so switching back
    *  to a recently visited design is instant — no IPC, no srcDoc reparse. */
   previewSourceByDesign: Record<string, string>;
+  /** Monotonic per-design revision bumped whenever live preview source changes,
+   *  so delayed cold/warm snapshot hydrations never overwrite newer content. */
+  previewSourceRevisionByDesign: Record<string, number>;
   /** Most-recent-first list of design ids in the preview pool. */
   recentDesignIds: string[];
   generationByDesign: Record<
@@ -212,6 +215,8 @@ export interface CodesignState {
 
   inputFiles: LocalInputFile[];
   referenceUrl: string;
+  inputFilesByDesign: Record<string, LocalInputFile[]>;
+  referenceUrlByDesign: Record<string, string>;
   lastPromptInput: {
     prompt: string;
     attachments: LocalInputFile[];
@@ -252,6 +257,7 @@ export interface CodesignState {
   // Workstream G — canvas file tabs
   canvasTabs: CanvasTab[];
   activeCanvasTab: number;
+  canvasTabsRevision: number;
 
   // PR4 — diagnostics slice. Pull-based: Diagnostics panel + error UI call
   // `refreshDiagnosticEvents` on mount / when a failure surfaces. No polling.
@@ -348,8 +354,9 @@ export interface CodesignState {
     files?: WorkspaceImportFileInput[];
     blobs?: WorkspaceImportBlobInput[];
     attach?: boolean;
+    designId?: string;
   }) => Promise<WorkspaceImportResult[]>;
-  attachImportedFiles: (files: WorkspaceImportResult[]) => void;
+  attachImportedFiles: (files: WorkspaceImportResult[], targetDesignId?: string | null) => void;
   useImportedFileInPrompt: (path: string) => void;
   removeInputFile: (path: string) => void;
   clearInputFiles: () => void;
@@ -499,364 +506,498 @@ export interface CodesignState {
   resetCanvasTabs: () => void;
 }
 
-export const useCodesignStore = create<CodesignState>((set, get) => ({
-  // ---- initial state ----
-  composerDrafts: {},
-  activeMessagesByDesign: {},
-  activeMessageSendingByDesign: {},
-  previewSource: null,
-  previewSourceByDesign: {},
-  recentDesignIds: [],
-  generationByDesign: {},
-  settledGenerationIds: new Set(),
-  isGenerating: false,
-  activeGenerationId: null,
-  generatingDesignId: null,
-  generationStage: 'idle' as GenerationStage,
-  streamingAssistantText: null,
-  streamingAssistantTextByDesign: {},
-  pendingToolCalls: [],
-  usageRefreshVersion: 0,
-  errorMessage: null,
-  lastError: null,
-  config: null,
-  configLoaded: false,
-  toastMessage: null,
-  autoPolishEnabled: false,
-  autoPolishFired: new Set<string>(),
-  cancelledGenerationIds: new Set<string>(),
-
-  triggerDecompose: (designId, locale) => {
-    const s = get();
-    // Branch 1: a generation is in flight — block & tell the user
-    if (s.isGenerating) {
-      get().pushToast({
-        variant: 'info',
-        title: tr('sidebar.decomposeBusyTitle'),
-        description: tr('sidebar.decomposeBusyDescription'),
-      });
-      return;
-    }
-    // Branch 2: no artifact yet — decompose has nothing to operate on
-    const designMessages = s.chatMessages.filter((m) => m.designId === designId);
-    if (!designMessages.some((m) => m.kind === 'assistant_text')) {
-      get().pushToast({
-        variant: 'info',
-        title: tr('sidebar.decomposeUnavailableTitle'),
-        description: tr('sidebar.decomposeToUiKitDisabled'),
-      });
-      return;
-    }
-    // Branch 3: fire the structured prompt + tell the user something is happening
-    get().pushToast({
-      variant: 'info',
-      title: tr('sidebar.decomposeStartedTitle'),
-      description: tr('sidebar.decomposeStartedDescription'),
-    });
-    void import('./hooks/decomposePrompt').then(({ pickDecomposePrompt }) => {
-      const prompt = pickDecomposePrompt(locale);
-      void get().sendPrompt({ prompt, silent: true });
-    });
-  },
-
-  theme: readInitialTheme(),
-  view: 'hub' as AppView,
-  previousView: 'hub' as AppView,
-  settingsTab: null as SettingsTab | null,
-  hubTab: 'recent' as HubTab,
-  previewViewport: 'desktop' as PreviewViewport,
-  toasts: [],
-  iframeErrors: [],
-
-  designs: [],
-  currentDesignId: null,
-  designsLoaded: false,
-  designsViewOpen: false,
-  newDesignDialogOpen: false,
-  selectedLibrarySystemId: null,
-  designToDelete: null,
-  designToRename: null,
-  workspaceRebindPending: null,
-
-  inputFiles: [],
-  referenceUrl: '',
-  lastPromptInput: null,
-  selectedElement: null,
-  previewZoom: 100,
-  previewZoomMode: 'fit' as PreviewZoomMode,
-  previewFullscreen: false,
-  interactionMode: 'default' as InteractionMode,
-  chatMessages: [],
-  chatViewEpoch: 0,
-  chatLoaded: false,
-  sidebarCollapsed: false,
-
-  comments: [],
-  commentsLoaded: false,
-  queuedCommentIds: [],
-  commentBubble: null,
-  astContextByAnchorKey: {},
-  currentSnapshotId: null,
-  liveRects: {},
-
-  canvasTabs: DEFAULT_CANVAS_TABS,
-  activeCanvasTab: 0,
-
-  recentEvents: [],
-  unreadErrorCount: 0,
-  lastReadTs: 0,
-  diagnosticsPrefsHydrated: false,
-  reportableErrors: [],
-  activeReportLocalId: null,
-
-  // ---- slice-owned actions ----
-  ...makeActiveMessagesSlice(set, get),
-  ...makeDiagnosticsSlice(set, get),
-  ...makeGenerationSlice(set, get),
-  ...makeDesignsSlice(set, get),
-  ...makeChatSlice(set, get),
-  ...makeCommentsSlice(set, get),
-
-  // ---- inline simple actions ----
-  clearIframeErrors() {
-    set({ iframeErrors: [] });
-  },
-
-  pushIframeError(message) {
-    set((s) => {
-      const last = s.iframeErrors[s.iframeErrors.length - 1];
-      if (last === message) return {};
-      const next = [...s.iframeErrors, message];
-      return { iframeErrors: next.length > 50 ? next.slice(1) : next };
-    });
-  },
-
-  async loadConfig() {
-    if (!window.codesign) {
-      set({
-        configLoaded: true,
-        errorMessage: tr('errors.rendererDisconnected'),
-      });
-      return;
-    }
-    const state = await window.codesign.onboarding.getState();
-    set({ config: state, configLoaded: true });
-    if (state.hasKey) {
-      await get().ensureCurrentDesign();
-    }
-  },
-
-  completeOnboarding(next: OnboardingState) {
-    recordAction({ type: 'onboarding.complete' });
-    set({ config: next });
-  },
-
-  async pickInputFiles() {
-    if (!window.codesign) return;
-    const files = await window.codesign.pickInputFiles();
-    if (files.length === 0) return;
-    await get().importFilesToWorkspace({ source: 'composer', files, attach: true });
-  },
-
-  async importFilesToWorkspace(input) {
-    if (!window.codesign?.files?.importToWorkspace) return [];
-    const designId = get().currentDesignId;
-    if (!designId) return [];
-    const imported = await window.codesign.files.importToWorkspace({
-      designId,
-      source: input.source,
-      ...(input.files !== undefined ? { files: input.files } : {}),
-      ...(input.blobs !== undefined ? { blobs: input.blobs } : {}),
-      timestamp: new Date().toISOString(),
-    });
-    if (input.attach) get().attachImportedFiles(imported);
-    get().pushToast({
-      variant: 'success',
-      title: `Imported ${imported.length} file${imported.length === 1 ? '' : 's'} to workspace`,
-    });
-    return imported;
-  },
-
-  attachImportedFiles(files) {
-    const next = files.map((file) => ({
-      path: file.path,
-      name: file.name,
-      size: file.size,
-    }));
-    set((s) => ({ inputFiles: uniqueFiles([...s.inputFiles, ...next]) }));
-  },
-
-  useImportedFileInPrompt(path) {
-    const designId = get().currentDesignId;
-    const design = designId === null ? null : get().designs.find((item) => item.id === designId);
-    const workspacePath = design?.workspacePath;
-    if (!workspacePath) return;
-    const normalizedWorkspace = workspacePath.replace(/[\\/]+$/, '');
-    const normalizedPath = path.replace(/^[/\\]+/, '');
-    const absolutePath = `${normalizedWorkspace}/${normalizedPath}`;
-    get().attachImportedFiles([
-      {
-        path: normalizedPath,
-        absolutePath,
-        name: normalizedPath.split(/[\\/]/).pop() || normalizedPath,
-        size: 0,
-        mediaType: 'application/octet-stream',
-        kind: 'reference',
-        source: 'workspace',
-      },
-    ]);
-  },
-
-  removeInputFile(path) {
-    set((s) => ({ inputFiles: s.inputFiles.filter((file) => file.path !== path) }));
-  },
-
-  clearInputFiles() {
-    set({ inputFiles: [] });
-  },
-
-  setReferenceUrl(value) {
-    set({ referenceUrl: value });
-  },
-
-  clearError() {
-    set({ errorMessage: null });
-  },
-
-  selectCanvasElement(selection) {
-    set({ selectedElement: selection });
-  },
-
-  clearCanvasElement() {
-    set({ selectedElement: null, commentBubble: null, liveRects: {} });
-  },
-
-  setPreviewZoom(zoom) {
-    set({ previewZoom: zoom, previewZoomMode: 'manual' });
-  },
-
-  setPreviewZoomFit(zoom) {
-    set({ previewZoom: zoom, previewZoomMode: 'fit' });
-  },
-
-  setPreviewZoomMode(mode) {
-    set({ previewZoomMode: mode });
-  },
-
-  setPreviewFullscreen(previewFullscreen) {
-    set({ previewFullscreen });
-  },
-
-  setInteractionMode(mode: InteractionMode) {
-    if (mode === 'default') {
-      set({ interactionMode: mode, selectedElement: null, commentBubble: null });
-    } else {
-      set({ interactionMode: mode });
-    }
-  },
-
-  setTheme(theme) {
-    applyThemeClass(theme);
-    persistTheme(theme);
-    set({ theme });
-  },
-
-  toggleTheme() {
-    const next: Theme = get().theme === 'dark' ? 'light' : 'dark';
-    get().setTheme(next);
-  },
-
-  setView(view: AppView) {
-    const prev = get().view;
-    set({
-      view,
-      previousView: prev === view ? get().previousView : prev,
-      ...(view !== 'workspace'
-        ? {
-            previewFullscreen: false,
-            interactionMode: 'default' as const,
-            selectedElement: null,
-            commentBubble: null,
+export const useCodesignStore = create<CodesignState>((set, get) => {
+  const setWithPreviewRevision = (
+    updater: ((state: CodesignState) => Partial<CodesignState> | object) | Partial<CodesignState>,
+  ) => {
+    set((state) => {
+      const patch = typeof updater === 'function' ? updater(state) : updater;
+      if (!patch || typeof patch !== 'object') return patch;
+      const record = patch as Partial<CodesignState>;
+      if (!('previewSource' in record) && !('previewSourceByDesign' in record)) {
+        return patch;
+      }
+      const nextRevs = { ...state.previewSourceRevisionByDesign };
+      let bumped = false;
+      if (record.previewSourceByDesign) {
+        for (const [designId, content] of Object.entries(record.previewSourceByDesign)) {
+          if (state.previewSourceByDesign[designId] !== content) {
+            nextRevs[designId] = (nextRevs[designId] ?? 0) + 1;
+            bumped = true;
           }
-        : {}),
+        }
+      }
+      if (
+        'previewSource' in record &&
+        state.currentDesignId !== null &&
+        record.previewSource !== state.previewSource &&
+        !bumped
+      ) {
+        nextRevs[state.currentDesignId] = (nextRevs[state.currentDesignId] ?? 0) + 1;
+        bumped = true;
+      }
+      return bumped ? { ...record, previewSourceRevisionByDesign: nextRevs } : patch;
     });
-  },
+  };
 
-  openSettingsTab(tab: SettingsTab) {
-    const prev = get().view;
-    set({
-      view: 'settings',
-      previousView: prev === 'settings' ? get().previousView : prev,
-      settingsTab: tab,
-      previewFullscreen: false,
-      interactionMode: 'default',
-      selectedElement: null,
-      commentBubble: null,
-    });
-  },
+  const chatSlice = makeChatSlice(setWithPreviewRevision, get);
 
-  clearSettingsTab() {
-    set({ settingsTab: null });
-  },
+  return {
+    // ---- initial state ----
+    composerDrafts: {},
+    activeMessagesByDesign: {},
+    activeMessageSendingByDesign: {},
+    previewSource: null,
+    previewSourceByDesign: {},
+    previewSourceRevisionByDesign: {},
+    recentDesignIds: [],
+    generationByDesign: {},
+    settledGenerationIds: new Set(),
+    isGenerating: false,
+    activeGenerationId: null,
+    generatingDesignId: null,
+    generationStage: 'idle' as GenerationStage,
+    streamingAssistantText: null,
+    streamingAssistantTextByDesign: {},
+    pendingToolCalls: [],
+    usageRefreshVersion: 0,
+    errorMessage: null,
+    lastError: null,
+    config: null,
+    configLoaded: false,
+    toastMessage: null,
+    autoPolishEnabled: false,
+    autoPolishFired: new Set<string>(),
+    cancelledGenerationIds: new Set<string>(),
 
-  setHubTab(tab: HubTab) {
-    set({ hubTab: tab });
-  },
+    triggerDecompose: (designId, locale) => {
+      const s = get();
+      // Branch 1: a generation is in flight — block & tell the user
+      if (s.isGenerating) {
+        get().pushToast({
+          variant: 'info',
+          title: tr('sidebar.decomposeBusyTitle'),
+          description: tr('sidebar.decomposeBusyDescription'),
+        });
+        return;
+      }
+      // Branch 2: no artifact yet — decompose has nothing to operate on
+      const designMessages = s.chatMessages.filter((m) => m.designId === designId);
+      if (!designMessages.some((m) => m.kind === 'assistant_text')) {
+        get().pushToast({
+          variant: 'info',
+          title: tr('sidebar.decomposeUnavailableTitle'),
+          description: tr('sidebar.decomposeToUiKitDisabled'),
+        });
+        return;
+      }
+      // Branch 3: fire the structured prompt + tell the user something is happening
+      get().pushToast({
+        variant: 'info',
+        title: tr('sidebar.decomposeStartedTitle'),
+        description: tr('sidebar.decomposeStartedDescription'),
+      });
+      void import('./hooks/decomposePrompt').then(({ pickDecomposePrompt }) => {
+        const prompt = pickDecomposePrompt(locale);
+        void get().sendPrompt({ prompt, silent: true });
+      });
+    },
 
-  setPreviewViewport(viewport: PreviewViewport) {
-    set({ previewViewport: viewport });
-  },
+    theme: readInitialTheme(),
+    view: 'hub' as AppView,
+    previousView: 'hub' as AppView,
+    settingsTab: null as SettingsTab | null,
+    hubTab: 'recent' as HubTab,
+    previewViewport: 'desktop' as PreviewViewport,
+    toasts: [],
+    iframeErrors: [],
 
-  setSidebarCollapsed(collapsed: boolean) {
-    set({ sidebarCollapsed: collapsed });
-  },
+    designs: [],
+    currentDesignId: null,
+    designsLoaded: false,
+    designsViewOpen: false,
+    newDesignDialogOpen: false,
+    selectedLibrarySystemId: null,
+    designToDelete: null,
+    designToRename: null,
+    workspaceRebindPending: null,
 
-  openCanvasFileTab(path: string) {
-    set((s) => {
-      const result = openFileTab(s.canvasTabs, path);
-      return {
-        canvasTabs: result.tabs,
-        activeCanvasTab: result.index,
-        ...(result.index !== s.activeCanvasTab
-          ? { previewFullscreen: false, selectedElement: null, commentBubble: null, liveRects: {} }
+    inputFiles: [],
+    referenceUrl: '',
+    inputFilesByDesign: {},
+    referenceUrlByDesign: {},
+    lastPromptInput: null,
+    selectedElement: null,
+    previewZoom: 100,
+    previewZoomMode: 'fit' as PreviewZoomMode,
+    previewFullscreen: false,
+    interactionMode: 'default' as InteractionMode,
+    chatMessages: [],
+    chatViewEpoch: 0,
+    chatLoaded: false,
+    sidebarCollapsed: false,
+
+    comments: [],
+    commentsLoaded: false,
+    queuedCommentIds: [],
+    commentBubble: null,
+    astContextByAnchorKey: {},
+    currentSnapshotId: null,
+    liveRects: {},
+
+    canvasTabs: DEFAULT_CANVAS_TABS,
+    activeCanvasTab: 0,
+    canvasTabsRevision: 0,
+
+    recentEvents: [],
+    unreadErrorCount: 0,
+    lastReadTs: 0,
+    diagnosticsPrefsHydrated: false,
+    reportableErrors: [],
+    activeReportLocalId: null,
+
+    // ---- slice-owned actions ----
+    ...makeActiveMessagesSlice(set, get),
+    ...makeDiagnosticsSlice(set, get),
+    ...makeGenerationSlice(set, get),
+    ...makeDesignsSlice(set, get),
+    ...chatSlice,
+    setPreviewSourceFromAgent(input) {
+      chatSlice.setPreviewSourceFromAgent(input);
+      set((s) => ({
+        previewSourceRevisionByDesign: {
+          ...s.previewSourceRevisionByDesign,
+          [input.designId]: (s.previewSourceRevisionByDesign[input.designId] ?? 0) + 1,
+        },
+      }));
+    },
+    setPreviewSource(content) {
+      chatSlice.setPreviewSource(content);
+      const designId = get().currentDesignId;
+      if (designId !== null) {
+        set((s) => ({
+          previewSourceRevisionByDesign: {
+            ...s.previewSourceRevisionByDesign,
+            [designId]: (s.previewSourceRevisionByDesign[designId] ?? 0) + 1,
+          },
+        }));
+      }
+    },
+    ...makeCommentsSlice(set, get),
+
+    // ---- inline simple actions ----
+    clearIframeErrors() {
+      set({ iframeErrors: [] });
+    },
+
+    pushIframeError(message) {
+      set((s) => {
+        const last = s.iframeErrors[s.iframeErrors.length - 1];
+        if (last === message) return {};
+        const next = [...s.iframeErrors, message];
+        return { iframeErrors: next.length > 50 ? next.slice(1) : next };
+      });
+    },
+
+    async loadConfig() {
+      if (!window.codesign) {
+        set({
+          configLoaded: true,
+          errorMessage: tr('errors.rendererDisconnected'),
+        });
+        return;
+      }
+      const state = await window.codesign.onboarding.getState();
+      set({ config: state, configLoaded: true });
+      if (state.hasKey) {
+        await get().ensureCurrentDesign();
+      }
+    },
+
+    completeOnboarding(next: OnboardingState) {
+      recordAction({ type: 'onboarding.complete' });
+      set({ config: next });
+    },
+
+    async pickInputFiles() {
+      if (!window.codesign) return;
+      const originDesignId = get().currentDesignId;
+      if (!originDesignId) return;
+      const files = await window.codesign.pickInputFiles();
+      if (files.length === 0) return;
+      await get().importFilesToWorkspace({
+        source: 'composer',
+        files,
+        attach: true,
+        designId: originDesignId,
+      });
+    },
+
+    async importFilesToWorkspace(input) {
+      if (!window.codesign?.files?.importToWorkspace) return [];
+      const designId = input.designId ?? get().currentDesignId;
+      if (!designId) return [];
+      const imported = await window.codesign.files.importToWorkspace({
+        designId,
+        source: input.source,
+        ...(input.files !== undefined ? { files: input.files } : {}),
+        ...(input.blobs !== undefined ? { blobs: input.blobs } : {}),
+        timestamp: new Date().toISOString(),
+      });
+      if (input.attach) get().attachImportedFiles(imported, designId);
+      get().pushToast({
+        variant: 'success',
+        title: `Imported ${imported.length} file${imported.length === 1 ? '' : 's'} to workspace`,
+      });
+      return imported;
+    },
+
+    attachImportedFiles(files, targetDesignId) {
+      const next = files.map((file) => ({
+        path: file.path,
+        name: file.name,
+        size: file.size,
+      }));
+      set((s) => {
+        const ownerId = targetDesignId !== undefined ? targetDesignId : s.currentDesignId;
+        if (ownerId === null) {
+          return { inputFiles: uniqueFiles([...s.inputFiles, ...next]) };
+        }
+        if (
+          s.currentDesignId !== ownerId &&
+          s.designs.length > 0 &&
+          !s.designs.some((design) => design.id === ownerId)
+        ) {
+          return {};
+        }
+        const baseFiles =
+          s.currentDesignId === ownerId ? s.inputFiles : (s.inputFilesByDesign[ownerId] ?? []);
+        const merged = uniqueFiles([...baseFiles, ...next]);
+        return {
+          inputFilesByDesign: { ...s.inputFilesByDesign, [ownerId]: merged },
+          ...(s.currentDesignId === ownerId ? { inputFiles: merged } : {}),
+        };
+      });
+    },
+
+    useImportedFileInPrompt(path) {
+      const designId = get().currentDesignId;
+      const design = designId === null ? null : get().designs.find((item) => item.id === designId);
+      const workspacePath = design?.workspacePath;
+      if (!workspacePath) return;
+      const normalizedWorkspace = workspacePath.replace(/[\\/]+$/, '');
+      const normalizedPath = path.replace(/^[/\\]+/, '');
+      const absolutePath = `${normalizedWorkspace}/${normalizedPath}`;
+      get().attachImportedFiles(
+        [
+          {
+            path: normalizedPath,
+            absolutePath,
+            name: normalizedPath.split(/[\\/]/).pop() || normalizedPath,
+            size: 0,
+            mediaType: 'application/octet-stream',
+            kind: 'reference',
+            source: 'workspace',
+          },
+        ],
+        designId,
+      );
+    },
+
+    removeInputFile(path) {
+      set((s) => {
+        const remaining = s.inputFiles.filter((file) => file.path !== path);
+        if (s.currentDesignId === null) return { inputFiles: remaining };
+        const nextByDesign = { ...s.inputFilesByDesign };
+        if (remaining.length > 0) {
+          nextByDesign[s.currentDesignId] = remaining;
+        } else {
+          delete nextByDesign[s.currentDesignId];
+        }
+        return { inputFiles: remaining, inputFilesByDesign: nextByDesign };
+      });
+    },
+
+    clearInputFiles() {
+      set((s) => {
+        if (s.currentDesignId === null) return { inputFiles: [] };
+        const nextByDesign = { ...s.inputFilesByDesign };
+        delete nextByDesign[s.currentDesignId];
+        return { inputFiles: [], inputFilesByDesign: nextByDesign };
+      });
+    },
+
+    setReferenceUrl(value) {
+      set((s) => {
+        if (s.currentDesignId === null) return { referenceUrl: value };
+        const nextByDesign = { ...s.referenceUrlByDesign };
+        if (value.length > 0) {
+          nextByDesign[s.currentDesignId] = value;
+        } else {
+          delete nextByDesign[s.currentDesignId];
+        }
+        return { referenceUrl: value, referenceUrlByDesign: nextByDesign };
+      });
+    },
+
+    clearError() {
+      set({ errorMessage: null });
+    },
+
+    selectCanvasElement(selection) {
+      set({ selectedElement: selection });
+    },
+
+    clearCanvasElement() {
+      set({ selectedElement: null, commentBubble: null, liveRects: {} });
+    },
+
+    setPreviewZoom(zoom) {
+      set({ previewZoom: zoom, previewZoomMode: 'manual' });
+    },
+
+    setPreviewZoomFit(zoom) {
+      set({ previewZoom: zoom, previewZoomMode: 'fit' });
+    },
+
+    setPreviewZoomMode(mode) {
+      set({ previewZoomMode: mode });
+    },
+
+    setPreviewFullscreen(previewFullscreen) {
+      set({ previewFullscreen });
+    },
+
+    setInteractionMode(mode: InteractionMode) {
+      if (mode === 'default') {
+        set({ interactionMode: mode, selectedElement: null, commentBubble: null });
+      } else {
+        set({ interactionMode: mode });
+      }
+    },
+
+    setTheme(theme) {
+      applyThemeClass(theme);
+      persistTheme(theme);
+      set({ theme });
+    },
+
+    toggleTheme() {
+      const next: Theme = get().theme === 'dark' ? 'light' : 'dark';
+      get().setTheme(next);
+    },
+
+    setView(view: AppView) {
+      const prev = get().view;
+      set({
+        view,
+        previousView: prev === view ? get().previousView : prev,
+        ...(view !== 'workspace'
+          ? {
+              previewFullscreen: false,
+              interactionMode: 'default' as const,
+              selectedElement: null,
+              commentBubble: null,
+            }
           : {}),
-      };
-    });
-  },
+      });
+    },
 
-  closeCanvasTab(index: number) {
-    set((s) => {
-      const result = closeTabAt(s.canvasTabs, s.activeCanvasTab, index);
-      return {
-        canvasTabs: result.tabs,
-        activeCanvasTab: result.activeIndex,
-        ...(index === s.activeCanvasTab
-          ? { previewFullscreen: false, selectedElement: null, commentBubble: null, liveRects: {} }
-          : {}),
-      };
-    });
-  },
+    openSettingsTab(tab: SettingsTab) {
+      const prev = get().view;
+      set({
+        view: 'settings',
+        previousView: prev === 'settings' ? get().previousView : prev,
+        settingsTab: tab,
+        previewFullscreen: false,
+        interactionMode: 'default',
+        selectedElement: null,
+        commentBubble: null,
+      });
+    },
 
-  setActiveCanvasTab(index: number) {
-    set((s) => {
-      if (index < 0 || index >= s.canvasTabs.length) return {};
-      return {
-        activeCanvasTab: index,
-        ...(index !== s.activeCanvasTab
-          ? { previewFullscreen: false, selectedElement: null, commentBubble: null, liveRects: {} }
-          : {}),
-      };
-    });
-  },
+    clearSettingsTab() {
+      set({ settingsTab: null });
+    },
 
-  resetCanvasTabs() {
-    set({
-      previewFullscreen: false,
-      canvasTabs: DEFAULT_CANVAS_TABS,
-      activeCanvasTab: 0,
-      selectedElement: null,
-      commentBubble: null,
-      liveRects: {},
-    });
-  },
-}));
+    setHubTab(tab: HubTab) {
+      set({ hubTab: tab });
+    },
+
+    setPreviewViewport(viewport: PreviewViewport) {
+      set({ previewViewport: viewport });
+    },
+
+    setSidebarCollapsed(collapsed: boolean) {
+      set({ sidebarCollapsed: collapsed });
+    },
+
+    openCanvasFileTab(path: string) {
+      set((s) => {
+        const result = openFileTab(s.canvasTabs, path);
+        return {
+          canvasTabs: result.tabs,
+          activeCanvasTab: result.index,
+          canvasTabsRevision: s.canvasTabsRevision + 1,
+          ...(result.index !== s.activeCanvasTab
+            ? {
+                previewFullscreen: false,
+                selectedElement: null,
+                commentBubble: null,
+                liveRects: {},
+              }
+            : {}),
+        };
+      });
+    },
+
+    closeCanvasTab(index: number) {
+      set((s) => {
+        const result = closeTabAt(s.canvasTabs, s.activeCanvasTab, index);
+        return {
+          canvasTabs: result.tabs,
+          activeCanvasTab: result.activeIndex,
+          canvasTabsRevision: s.canvasTabsRevision + 1,
+          ...(index === s.activeCanvasTab
+            ? {
+                previewFullscreen: false,
+                selectedElement: null,
+                commentBubble: null,
+                liveRects: {},
+              }
+            : {}),
+        };
+      });
+    },
+
+    setActiveCanvasTab(index: number) {
+      set((s) => {
+        if (index < 0 || index >= s.canvasTabs.length) return {};
+        return {
+          activeCanvasTab: index,
+          canvasTabsRevision: s.canvasTabsRevision + 1,
+          ...(index !== s.activeCanvasTab
+            ? {
+                previewFullscreen: false,
+                selectedElement: null,
+                commentBubble: null,
+                liveRects: {},
+              }
+            : {}),
+        };
+      });
+    },
+
+    resetCanvasTabs() {
+      set((s) => ({
+        previewFullscreen: false,
+        canvasTabs: DEFAULT_CANVAS_TABS,
+        activeCanvasTab: 0,
+        canvasTabsRevision: s.canvasTabsRevision + 1,
+        selectedElement: null,
+        commentBubble: null,
+        liveRects: {},
+      }));
+    },
+  };
+});

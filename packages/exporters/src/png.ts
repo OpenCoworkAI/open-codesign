@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
@@ -7,6 +7,7 @@ import { settleMotionPosterFrames, snapshotCanvasesForClone } from './motion-set
 import {
   type BrowserRenderOptions,
   buildExportHtmlDocument,
+  cleanupExportBrowser,
   setExportPageContent,
 } from './rendered-html';
 import { DETECT_ACTIVE_SLIDE_MARKS_HELPER_SRC } from './slide-deck';
@@ -51,10 +52,8 @@ export async function exportPng(
     if (opts.settleMs && opts.settleMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, opts.settleMs));
     }
-    const settledStages = await settleMotionPosterFrames(page);
-    if (settledStages.length > 0) {
-      await snapshotCanvasesForClone(page);
-    }
+    await settleMotionPosterFrames(page);
+    await snapshotCanvasesForClone(page);
     await page.evaluate(EXPAND_DECK_SCRIPT);
     const png = await page.screenshot({ type: 'png', fullPage: true });
     await writeFile(destinationPath, png);
@@ -67,18 +66,7 @@ export async function exportPng(
       { cause: err },
     );
   } finally {
-    // Cleanup must not replace the export result or the original error. When
-    // close() rejects, puppeteer has already fallen back to killing Chrome.
-    try {
-      await browser?.close();
-    } catch {
-      /* noop */
-    }
-    try {
-      await rm(userDataDir, { recursive: true, force: true });
-    } catch {
-      /* noop */
-    }
+    await cleanupExportBrowser(browser, userDataDir);
   }
 }
 

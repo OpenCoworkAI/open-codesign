@@ -1124,10 +1124,10 @@ export function previewDraftFor(
     } else if (operation.kind === 'set-attribute') {
       attributes[operation.name] = operation.value;
     } else if (operation.kind === 'set-text') {
-      texts[operation.textId ?? 'only'] = operation.value;
+      texts[sourceEditFieldKey(operation)] = operation.value;
     } else if (operation.kind === 'set-map-item-text') {
       const mapped = draftMeta?.mapFieldTextKeys?.[operation.fieldKey];
-      if (mapped) texts[mapped] = operation.value;
+      texts[mapped ?? sourceEditFieldKey(operation)] = operation.value;
     } else if (operation.kind === 'set-class-name') {
       className = operation.value;
     } else if (operation.kind === 'toggle-visibility') {

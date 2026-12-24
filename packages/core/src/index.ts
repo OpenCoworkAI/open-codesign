@@ -2,6 +2,7 @@ import {
   CompletionLengthError,
   completeWithRetry,
   type GenerateResult,
+  inferReasoning,
   type RetryReason,
   requiredReasoningDefault,
 } from '@open-codesign/providers';
@@ -535,9 +536,9 @@ const _MAX_OUTPUT_TOKENS = 32000;
 
 /** Match Anthropic's Claude 4.x family, which supports extended thinking. */
 const CLAUDE_4_MODEL_RE = /claude-(?:opus|sonnet)-4/i;
-/** OpenAI reasoning families (o-series and gpt-5). Anchored to the start of
+/** OpenAI reasoning families (o-series and gpt-5/6). Anchored to the start of
  *  the modelId so a tenant prefix or pass-through path can't sneak through. */
-const OPENAI_REASONING_MODEL_RE = /^(?:o1|o3|o4|gpt-5)(?:[-.].*)?$/i;
+const OPENAI_REASONING_MODEL_RE = /^(?:o1|o3|o4|gpt-[56])(?:[-.].*)?$/i;
 /** OpenRouter reasoning-mandatory model ids. These endpoints reject requests
  *  that do not declare a reasoning level (HTTP 400), so we MUST send one.
  *  Patterns are anchored to the org-prefix slugs OpenRouter uses; the explicit
@@ -546,7 +547,7 @@ const OPENROUTER_REASONING_MODEL_RE = new RegExp(
   [
     ':thinking$',
     '^anthropic/claude-(?:opus|sonnet)-4',
-    '^openai/(?:o1|o3|o4|gpt-5)(?:[-.].*)?$',
+    '^openai/(?:o1|o3|o4|gpt-[56])(?:[-.].*)?$',
     '^minimax/minimax-m\\d',
     '^deepseek/deepseek-r\\d',
     '^qwen/qwq',
@@ -583,6 +584,11 @@ export function reasoningForModel(
       // reasoning level is declared. Use 'medium' (not 'high') as the default
       // — pi-ai may translate the knob differently across upstreams, and
       // 'medium' is a safer landing zone for unknown reasoning back-ends.
+      // Respect explicit non-reasoning baseUrl overrides so defaults stay aligned
+      // with what the target openai-chat endpoint can actually transmit.
+      if (baseUrl !== undefined && !inferReasoning('openai-chat', model.modelId, baseUrl)) {
+        return undefined;
+      }
       return OPENROUTER_REASONING_MODEL_RE.test(model.modelId) ? 'medium' : undefined;
     case 'claude-code-imported':
       // Claude Code proxy endpoints gate reasoning tiers by plan — the

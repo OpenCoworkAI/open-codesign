@@ -11,7 +11,8 @@ import {
   usageCacheHitRate,
 } from '@open-codesign/shared';
 import { FileText } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCodesignStore } from '../../store';
 import { AssistantText } from './AssistantText';
 import { ErrorDetails } from './ErrorDetails';
 import { UserMessage } from './UserMessage';
@@ -20,6 +21,7 @@ import { PreparingActivity, WorkingCard } from './WorkingCard';
 interface ChatMessageListProps {
   messages: ChatMessageRow[];
   loading: boolean;
+  designId?: string | null;
   isGenerating?: boolean;
   activeGenerationId?: string | null;
   liveUsage?: UsageTotals | null;
@@ -119,6 +121,7 @@ function TurnUsageLine({ usage, testId }: { usage: UsageTotals; testId: string }
 export function ChatMessageList({
   messages,
   loading,
+  designId,
   isGenerating,
   activeGenerationId,
   liveUsage,
@@ -127,27 +130,45 @@ export function ChatMessageList({
   pendingToolCalls,
 }: ChatMessageListProps) {
   const t = useT();
+  const storeDesignId = useCodesignStore((s) => s.currentDesignId);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const [scrollContainer, setScrollContainer] = useState<HTMLElement | null>(null);
 
-  useEffect(() => {
-    const el = scrollRef.current?.parentElement;
-    if (!el) return;
-    function onScroll(): void {
-      if (!el) return;
-      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      stickToBottomRef.current = distanceFromBottom < 48;
-    }
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
+  const setScrollContentRef = useCallback((node: HTMLDivElement | null) => {
+    setScrollContainer(node?.parentElement ?? null);
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally re-scrolls on new messages or streaming text
+  const explicitDesignId = designId !== undefined ? designId : storeDesignId;
+  const messageDesignId = messages[0]?.designId ?? null;
+  const effectiveDesignId = explicitDesignId ?? messageDesignId;
+  const prevDesignIdRef = useRef<string | null>(effectiveDesignId);
+
+  useEffect(() => {
+    const prev = prevDesignIdRef.current;
+    prevDesignIdRef.current = effectiveDesignId;
+    if (prev === effectiveDesignId) return;
+    if (explicitDesignId === null && prev === null) return;
+    stickToBottomRef.current = true;
+  }, [effectiveDesignId, explicitDesignId]);
+
+  useEffect(() => {
+    if (!scrollContainer) return;
+    function onScroll(): void {
+      if (!scrollContainer) return;
+      const distanceFromBottom =
+        scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight;
+      stickToBottomRef.current = distanceFromBottom <= 48;
+    }
+    scrollContainer.addEventListener('scroll', onScroll, { passive: true });
+    return () => scrollContainer.removeEventListener('scroll', onScroll);
+  }, [scrollContainer]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally re-scrolls on new messages, streaming text, or design switch
   useEffect(() => {
     if (!stickToBottomRef.current) return;
     bottomRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length, streamingText]);
+  }, [messages.length, streamingText, effectiveDesignId, pendingToolCalls?.length]);
 
   if (loading && messages.length === 0 && !streamingText) {
     return (
@@ -294,7 +315,7 @@ export function ChatMessageList({
     activeLiveUsage !== null && !hasActiveEphemeralBlock && activeRunLastItemIndex !== undefined;
 
   return (
-    <div ref={scrollRef} className="space-y-[var(--space-5)]">
+    <div ref={setScrollContentRef} className="space-y-[var(--space-5)]">
       {items.map((item, index) => {
         const isActiveRun = Boolean(
           isGenerating && activeGenerationId && item.runId === activeGenerationId,

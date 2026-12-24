@@ -1,12 +1,26 @@
 import { useT } from '@open-codesign/i18n';
 import { ChevronDown, Loader2, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ProviderRow } from '../../../preload/index';
 import { recordAction } from '../lib/action-timeline';
 import { useCodesignStore } from '../store';
 
 interface ModelSwitcherProps {
   variant: 'topbar' | 'sidebar';
+}
+
+interface DiscoveryState {
+  key: string;
+  models: string[] | null;
+  loading: boolean;
+  hintKey: string | null;
+}
+
+export function buildModelDiscoveryKey(
+  config: { provider?: string | null; baseUrl?: string | null; hasKey?: boolean } | null,
+): string | null {
+  if (!config?.provider) return null;
+  return `${config.provider}\0${config.baseUrl ?? ''}\0${config.hasKey ? '1' : '0'}`;
 }
 
 // Below this threshold the search input just adds UI chrome for no real win —
@@ -83,16 +97,24 @@ export function ModelSwitcher({ variant }: ModelSwitcherProps) {
   const reportableErrorToast = useCodesignStore((s) => s.reportableErrorToast);
 
   const [open, setOpen] = useState(false);
-  const [models, setModels] = useState<string[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [discoveryHintKey, setDiscoveryHintKey] = useState<string | null>(null);
+  const [discovery, setDiscovery] = useState<DiscoveryState | null>(null);
   const [providerRows, setProviderRows] = useState<ProviderRow[] | null>(null);
   const [query, setQuery] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const discoveryRef = useRef<DiscoveryState | null>(null);
+  const discoveryRequestIdRef = useRef(0);
 
   const provider = config?.provider ?? null;
   const currentModel = config?.modelPrimary ?? null;
+  const discoveryKey = buildModelDiscoveryKey(config);
+  const activeKeyRef = useRef<string | null>(discoveryKey);
+  activeKeyRef.current = discoveryKey;
+
+  const updateDiscovery = useCallback((next: DiscoveryState | null): void => {
+    discoveryRef.current = next;
+    setDiscovery(next);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -117,35 +139,110 @@ export function ModelSwitcher({ variant }: ModelSwitcherProps) {
     if (!open) setQuery('');
   }, [open]);
 
-  // Load provider rows once — used to display the active provider's friendly label
+  // Invalidate cached discovery, errors, search query, and in-flight requests
+  // whenever the active provider or endpoint configuration changes.
   useEffect(() => {
-    if (providerRows !== null || !window.codesign?.settings?.listProviders) return;
+    discoveryRequestIdRef.current += 1;
+    setQuery('');
+    if (discoveryRef.current !== null && discoveryRef.current.key !== discoveryKey) {
+      updateDiscovery(null);
+    }
+  }, [discoveryKey, updateDiscovery]);
+
+  // Load provider rows initially and refresh whenever the active provider changes
+  useEffect(() => {
+    if (!provider || !window.codesign?.settings?.listProviders) return;
+    let cancelled = false;
     void window.codesign.settings
       .listProviders()
-      .then((rows) => setProviderRows(rows))
-      .catch(() => setProviderRows([]));
-  }, [providerRows]);
+      .then((rows) => {
+        if (!cancelled) setProviderRows(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setProviderRows((prev) => prev ?? []);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [provider]);
 
   useEffect(() => {
-    if (!open || models !== null || !window.codesign?.models?.listForProvider || !provider) return;
-    setLoading(true);
+    if (!open || !discoveryKey || !provider || !window.codesign?.models?.listForProvider) return;
+    const current = discoveryRef.current;
+    if (
+      current !== null &&
+      current.key === discoveryKey &&
+      !current.loading &&
+      current.models !== null
+    ) {
+      return;
+    }
+    const requestId = ++discoveryRequestIdRef.current;
+    const requestedKey = discoveryKey;
+    let cancelled = false;
+    updateDiscovery({ key: requestedKey, models: null, loading: true, hintKey: null });
     void window.codesign.models
       .listForProvider(provider)
       .then((res) => {
+        if (
+          cancelled ||
+          discoveryRequestIdRef.current !== requestId ||
+          activeKeyRef.current !== requestedKey
+        ) {
+          return;
+        }
         if (res.ok) {
-          setModels(res.models);
-          setDiscoveryHintKey(null);
+          updateDiscovery({
+            key: requestedKey,
+            models: res.models,
+            loading: false,
+            hintKey: null,
+          });
         } else {
-          setModels([]);
-          setDiscoveryHintKey(res.hintKey ?? null);
+          updateDiscovery({
+            key: requestedKey,
+            models: [],
+            loading: false,
+            hintKey: res.hintKey ?? null,
+          });
         }
       })
       .catch(() => {
-        setModels([]);
-        setDiscoveryHintKey(null);
-      })
-      .finally(() => setLoading(false));
-  }, [open, models, provider]);
+        if (
+          cancelled ||
+          discoveryRequestIdRef.current !== requestId ||
+          activeKeyRef.current !== requestedKey
+        ) {
+          return;
+        }
+        updateDiscovery({ key: requestedKey, models: [], loading: false, hintKey: null });
+      });
+    return () => {
+      cancelled = true;
+      if (discoveryRequestIdRef.current === requestId) {
+        discoveryRequestIdRef.current += 1;
+      }
+      if (discoveryRef.current?.key === requestedKey && discoveryRef.current.loading) {
+        updateDiscovery(null);
+      }
+    };
+  }, [open, discoveryKey, provider, updateDiscovery]);
+
+  const hasDiscoveryApi = Boolean(
+    typeof window !== 'undefined' && window.codesign?.models?.listForProvider,
+  );
+  const activeDiscovery =
+    discoveryKey !== null && discovery !== null && discovery.key === discoveryKey
+      ? discovery
+      : null;
+  const models = activeDiscovery?.models ?? null;
+  const discoveryHintKey = activeDiscovery?.hintKey ?? null;
+  const loading = Boolean(
+    open &&
+      discoveryKey !== null &&
+      hasDiscoveryApi &&
+      (activeDiscovery === null || activeDiscovery.loading),
+  );
 
   const showSearch = (models?.length ?? 0) > SEARCH_VISIBILITY_THRESHOLD;
 
@@ -170,8 +267,15 @@ export function ModelSwitcher({ variant }: ModelSwitcherProps) {
   const modelLabel = formatModelLabel(currentModel);
   const compactModelLabel = formatCompactModelLabel(providerLabel, modelLabel);
 
-  async function switchModel(model: string) {
-    if (!window.codesign || !provider || model === currentModel) {
+  async function switchModel(model: string, sourceKey: string) {
+    if (
+      !window.codesign ||
+      !provider ||
+      !discoveryKey ||
+      sourceKey !== discoveryKey ||
+      activeKeyRef.current !== discoveryKey ||
+      model === currentModel
+    ) {
       setOpen(false);
       return;
     }
@@ -193,7 +297,8 @@ export function ModelSwitcher({ variant }: ModelSwitcherProps) {
       });
     } finally {
       setOpen(false);
-      setModels(null);
+      discoveryRequestIdRef.current += 1;
+      updateDiscovery(null);
     }
   }
 
@@ -295,7 +400,7 @@ export function ModelSwitcher({ variant }: ModelSwitcherProps) {
               <div className="flex items-center justify-center py-[var(--space-3)]">
                 <Loader2 className="w-4 h-4 animate-spin text-[var(--color-text-muted)]" />
               </div>
-            ) : filteredModels && filteredModels.length > 0 ? (
+            ) : activeDiscovery && filteredModels && filteredModels.length > 0 ? (
               filteredModels.map((m) => {
                 const isActive = m === currentModel;
                 return (
@@ -304,7 +409,7 @@ export function ModelSwitcher({ variant }: ModelSwitcherProps) {
                     type="button"
                     role="option"
                     aria-selected={isActive}
-                    onClick={() => void switchModel(m)}
+                    onClick={() => void switchModel(m, activeDiscovery.key)}
                     className={`relative w-full text-left px-[var(--space-3)] py-[var(--space-1_5)] text-[12px] [overflow-wrap:anywhere] transition-colors ${
                       isActive
                         ? 'bg-[var(--color-surface-hover)] font-medium text-[var(--color-text-primary)]'

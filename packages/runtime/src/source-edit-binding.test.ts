@@ -220,4 +220,65 @@ describe('field-level source-definition DOM binding', () => {
       { key: 'structure:delete:0', status: 'ready' },
     ]);
   });
+
+  it('binds negative numeric pixel styles while preserving explicit units and unitless properties', () => {
+    function cssomStyle(initial: Record<string, string> = {}) {
+      const store = { ...initial };
+      return {
+        getPropertyValue: (name: string) => store[name] ?? '',
+        setProperty: (name: string, value: string) => {
+          // Real CSSOM rejects bare nonzero lengths without a unit for pixel properties.
+          const isLengthProp =
+            name === 'letter-spacing' || name === 'margin' || name === 'padding' || name === 'gap';
+          if (isLengthProp && /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) && Number(value) !== 0) {
+            return;
+          }
+          if (name === 'padding' && value.startsWith('-')) return;
+          store[name] = value;
+        },
+      };
+    }
+
+    const customHost = {
+      childNodes: [{ nodeType: 3, textContent: 'Heading' }],
+      getAttribute: () => null,
+      style: cssomStyle({
+        'letter-spacing': '-0.3px',
+        margin: '-8px',
+        'font-size': '14px',
+        'line-height': '1.25',
+        opacity: '0.8',
+      }),
+      ownerDocument: { createElement: () => ({ style: cssomStyle() }) },
+    } as unknown as Element;
+
+    const result = bindSourceEditFields(
+      customHost,
+      {
+        textLayout: [text('Heading')],
+        editableFields: [
+          { kind: 'set-style', property: 'letterSpacing', value: '-0.3' },
+          { kind: 'set-style', property: 'margin', value: '-8' },
+          { kind: 'set-style', property: 'fontSize', value: '14px' },
+          { kind: 'set-style', property: 'lineHeight', value: '1.25' },
+          { kind: 'set-style', property: 'opacity', value: '0.8' },
+          { kind: 'set-style', property: 'padding', value: '-4' },
+        ],
+      },
+      'rev',
+    );
+
+    expect(result).toEqual([
+      { key: 'style:letterSpacing', status: 'ready' },
+      { key: 'style:margin', status: 'ready' },
+      { key: 'style:fontSize', status: 'ready' },
+      { key: 'style:lineHeight', status: 'ready' },
+      { key: 'style:opacity', status: 'ready' },
+      {
+        key: 'style:padding',
+        status: 'changed',
+        message: 'The displayed field no longer matches its source definition.',
+      },
+    ]);
+  });
 });

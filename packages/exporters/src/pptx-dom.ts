@@ -908,8 +908,23 @@ export function extractNativeSlide(
       if (!el.complete || el.naturalWidth === 0)
         throw new Error(`PPTX image failed to load: ${el.getAttribute('src') ?? '(missing src)'}`);
       const crop = insetCrop(s.clipPath, rect);
+      const rawDataSrc = el.currentSrc || el.src;
+      const normalizedDataSrc = (() => {
+        const match = /^data:image\/(png|jpe?g);base64,([\s\S]*)$/i.exec(rawDataSrc);
+        if (!match?.[1] || match[2] === undefined) return null;
+        const payload = match[2].replace(/[ \t\r\n\f]+/g, '');
+        if (
+          payload.length === 0 ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(payload) ||
+          payload.length % 4 === 1 ||
+          (payload.includes('=') && payload.length % 4 !== 0)
+        ) {
+          return null;
+        }
+        return `data:image/${match[1].toLowerCase()};base64,${payload}`;
+      })();
       if (
-        /^data:image\/(png|jpe?g);base64,/i.test(el.currentSrc || el.src) &&
+        normalizedDataSrc !== null &&
         (s.objectFit === 'fill' || (s.objectFit === 'cover' && s.objectPosition === '50% 50%')) &&
         (s.clipPath === 'none' || crop) &&
         !decorationReason(s) &&
@@ -921,7 +936,7 @@ export function extractNativeSlide(
         elements.push({
           type: 'image',
           ...box(rect),
-          data: el.currentSrc || el.src,
+          data: normalizedDataSrc,
           ...(crop ? { crop } : {}),
           ...(s.objectFit === 'cover'
             ? {

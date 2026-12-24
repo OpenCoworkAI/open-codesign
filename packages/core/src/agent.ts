@@ -22,6 +22,7 @@
 import {
   Agent,
   type AgentEvent,
+  type AgentLoopConfig,
   type AgentMessage,
   type AgentTool,
 } from '@earendil-works/pi-agent-core';
@@ -169,6 +170,33 @@ export interface GenerateViaAgentDeps {
   disableExploreContext?: boolean | undefined;
 }
 
+interface AgentWithLoopConfig {
+  createLoopConfig?: (options?: { skipInitialSteeringPoll?: boolean }) => AgentLoopConfig;
+}
+
+/**
+ * Wires pi-agent-core's native `shouldStopAfterTurn` loop hook onto an `Agent`
+ * instance so turn-boundary halts (cancellation, repair cap, tool-loop guard)
+ * terminate cleanly without throwing inside a `subscribe()` listener — which
+ * would otherwise trigger `Agent.handleRunFailure()` and emit a synthetic empty
+ * error assistant message plus a duplicate `turn_end` event.
+ */
+function attachShouldStopAfterTurn(
+  agent: Agent,
+  shouldStopAfterTurn: NonNullable<AgentLoopConfig['shouldStopAfterTurn']>,
+): void {
+  const target = agent as unknown as AgentWithLoopConfig;
+  const original = target.createLoopConfig;
+  if (typeof original !== 'function') return;
+  target.createLoopConfig = function createLoopConfigWithStop(options) {
+    const config = original.call(this, options);
+    return {
+      ...config,
+      shouldStopAfterTurn,
+    };
+  };
+}
+
 /**
  * Route a generate request through pi-agent-core's Agent and the v0.2 design
  * tool surface. Events are emitted so the desktop shell can stream progress,
@@ -275,28 +303,31 @@ async function generateViaAgentInternal(
     costUsd: 0,
   };
   let capturedGetApiKeyError: unknown = null;
-  const resolveRuntimeApiKey = input.getApiKey
-    ? async () => {
-        try {
-          assertNotCancelled();
-          const key = await input.getApiKey?.();
-          assertNotCancelled();
-          const trimmedKey = key?.trim() ?? '';
-          if (trimmedKey.length > 0) return trimmedKey;
-          if (input.allowKeyless === true) return initialApiKey || 'open-codesign-keyless';
-          throw new CodesignError(
-            `No API key returned for provider "${input.model.provider}".`,
-            ERROR_CODES.PROVIDER_AUTH_MISSING,
-          );
-        } catch (err) {
-          capturedGetApiKeyError = err;
-          throw err;
+  const resolveApiKey = (captureError: boolean) =>
+    input.getApiKey
+      ? async () => {
+          try {
+            assertNotCancelled();
+            const key = await input.getApiKey?.();
+            assertNotCancelled();
+            const trimmedKey = key?.trim() ?? '';
+            if (trimmedKey.length > 0) return trimmedKey;
+            if (input.allowKeyless === true) return initialApiKey || 'open-codesign-keyless';
+            throw new CodesignError(
+              `No API key returned for provider "${input.model.provider}".`,
+              ERROR_CODES.PROVIDER_AUTH_MISSING,
+            );
+          } catch (err) {
+            if (captureError) capturedGetApiKeyError = err;
+            throw err;
+          }
         }
-      }
-    : () => {
-        assertNotCancelled();
-        return initialApiKey || 'open-codesign-keyless';
-      };
+      : () => {
+          assertNotCancelled();
+          return initialApiKey || 'open-codesign-keyless';
+        };
+  const resolveRuntimeApiKey = resolveApiKey(true);
+  const resolveSubagentApiKey = resolveApiKey(false);
   const canExploreContext =
     deps.disableExploreContext !== true &&
     (trackedFs !== undefined ||
@@ -324,7 +355,7 @@ async function generateViaAgentInternal(
       ? {
           exploreContext: {
             piModel,
-            getApiKey: resolveRuntimeApiKey,
+            getApiKey: resolveSubagentApiKey,
             fs: trackedFs,
             inspectWorkspace: input.inspectWorkspace,
             research: deps.research,
@@ -468,16 +499,6 @@ async function generateViaAgentInternal(
 
   // Build the Agent. convertToLlm narrows AgentMessage (may include custom
   // types) to the LLM-visible Message subset.
-  //
-  // `capturedGetApiKeyError` preserves structured errors thrown by the
-  // per-turn async getter (e.g. `CodesignError(PROVIDER_AUTH_MISSING)` when
-  // the user signs out mid-run). pi-agent-core flattens thrown errors into a
-  // plain `errorMessage: string` on the failure AgentMessage, which would
-  // otherwise cause us to re-wrap as `PROVIDER_ERROR` below. Stashing the
-  // original lets the post-agent branch rethrow it as-is, so the renderer
-  // sees the same code the initial IPC-level resolution would emit.
-  let turnBoundaryHalt: CodesignError | null = null;
-  const agentsWithEndEvent = new WeakSet<Agent>();
   const forwardAgentEvent = (event: AgentEvent): void => {
     deps.activeMessages?.handleEvent(event, () => {
       resourceState.lastDone = null;
@@ -563,27 +584,17 @@ async function generateViaAgentInternal(
           }
         : {}),
     });
+    const shouldStopRun = (): boolean => Boolean(input.signal?.aborted) || runHalted();
+    attachShouldStopAfterTurn(retryAgent, () => {
+      if (!shouldStopRun()) return false;
+      retryAgent.clearAllQueues();
+      return true;
+    });
     retryAgent.subscribe((event) => {
-      if (event.type === 'agent_end') agentsWithEndEvent.add(retryAgent);
       forwardAgentEvent(event);
-      if (event.type === 'turn_end') {
-        assertNotCancelled();
-        // Agent does not expose the low-level shouldStopAfterTurn hook. Fail the
-        // settled batch at its native event boundary, before pi drains queues.
-        if (repairLimitReached()) {
-          turnBoundaryHalt = new CodesignError(
-            'Done repair limit reached',
-            ERROR_CODES.GENERATION_INCOMPLETE,
-          );
-          throw turnBoundaryHalt;
-        }
-        if (toolLoop.halt !== null) {
-          turnBoundaryHalt = new CodesignError(
-            formatToolLoopIncomplete(toolLoop.halt),
-            ERROR_CODES.GENERATION_INCOMPLETE,
-          );
-          throw turnBoundaryHalt;
-        }
+      if (event.type === 'turn_end' && shouldStopRun()) {
+        retryAgent.clearAllQueues();
+        if (input.signal?.aborted) retryAgent.abort();
       }
     });
     deps.activeMessages?.bind(retryAgent);
@@ -593,25 +604,15 @@ async function generateViaAgentInternal(
   let agent = createRetryAgent(budgetedHistory);
   const admitRun = async (target: Agent, run: () => Promise<void>): Promise<void> => {
     assertNotCancelled();
-    const abort = () => target.abort();
+    const abort = () => {
+      target.clearAllQueues();
+      target.abort();
+    };
     input.signal?.addEventListener('abort', abort, { once: true });
-    let controlledHalt = false;
     try {
       assertNotCancelled();
-      try {
-        await run();
-      } catch (err) {
-        // pi now propagates listener exceptions. Our own turn-boundary halt
-        // still needs transcript completion before the normal incomplete result.
-        if (turnBoundaryHalt === null || err !== turnBoundaryHalt) throw err;
-        controlledHalt = true;
-      }
+      await run();
       await target.waitForIdle();
-      if (controlledHalt && !agentsWithEndEvent.has(target)) {
-        // The subscriber exception also bypasses pi's native agent_end event.
-        agentsWithEndEvent.add(target);
-        forwardAgentEvent({ type: 'agent_end', messages: target.state.messages });
-      }
       assertNotCancelled();
     } finally {
       input.signal?.removeEventListener('abort', abort);

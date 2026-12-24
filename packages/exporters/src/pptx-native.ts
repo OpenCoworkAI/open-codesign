@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer-core';
@@ -16,7 +16,11 @@ import type {
 } from './pptx-browser-types';
 import { extractNativeSlide } from './pptx-dom';
 import type { NativeSlideModel } from './pptx-model';
-import { buildExportHtmlDocument, shouldRenderForStaticDom } from './rendered-html';
+import {
+  buildExportHtmlDocument,
+  cleanupExportBrowser,
+  shouldRenderForStaticDom,
+} from './rendered-html';
 
 type Element = BrowserElement;
 type HTMLElement = BrowserHtmlElement;
@@ -581,11 +585,7 @@ export async function renderNativeSlides(
     }
     return models;
   } finally {
-    try {
-      await browser?.close();
-    } finally {
-      await rm(userDataDir, { recursive: true, force: true });
-    }
+    await cleanupExportBrowser(browser, userDataDir);
   }
 }
 

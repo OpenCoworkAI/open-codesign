@@ -531,6 +531,14 @@ function applyGenerateSuccess(
         : {}),
       previewSourceByDesign: pool.cache,
       recentDesignIds: pool.recent,
+      ...(firstArtifact?.content !== undefined
+        ? {
+            previewSourceRevisionByDesign: {
+              ...state.previewSourceRevisionByDesign,
+              [designId]: (state.previewSourceRevisionByDesign[designId] ?? 0) + 1,
+            },
+          }
+        : {}),
       generationByDesign,
       ...projectedGenerationFields(
         state,
@@ -1038,7 +1046,24 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
           },
         });
         if (request.attachments.length > 0) {
-          set((s) => (s.currentDesignId === designIdAtStart ? { inputFiles: [] } : {}));
+          const submittedPaths = new Set(request.attachments.map((file) => file.path));
+          set((s) => {
+            const currentForOrigin =
+              s.currentDesignId === designIdAtStart
+                ? s.inputFiles
+                : (s.inputFilesByDesign[designIdAtStart] ?? []);
+            const remaining = currentForOrigin.filter((file) => !submittedPaths.has(file.path));
+            const nextInputFilesByDesign = { ...s.inputFilesByDesign };
+            if (remaining.length > 0) {
+              nextInputFilesByDesign[designIdAtStart] = remaining;
+            } else {
+              delete nextInputFilesByDesign[designIdAtStart];
+            }
+            return {
+              inputFilesByDesign: nextInputFilesByDesign,
+              ...(s.currentDesignId === designIdAtStart ? { inputFiles: remaining } : {}),
+            };
+          });
         }
       }
 
@@ -1331,11 +1356,15 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
             designId,
             artifactSource,
           );
-          set({
+          set((s) => ({
             previewSource: artifactSource,
             previewSourceByDesign: pool.cache,
             recentDesignIds: pool.recent,
-          });
+            previewSourceRevisionByDesign: {
+              ...s.previewSourceRevisionByDesign,
+              [designId]: (s.previewSourceRevisionByDesign[designId] ?? 0) + 1,
+            },
+          }));
         }
         const activeDesign =
           designId === null

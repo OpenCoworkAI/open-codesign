@@ -141,33 +141,47 @@ export async function settleMotionPosterFrames(
 }
 
 /**
- * Snapshot visible `<canvas>` elements inside deck/slide layouts into static
- * `<img>` replacements before `cloneNode(true)` deck expansion so canvas pixels
- * are never lost when PNG/PDF exporters clone slides.
+ * Snapshot `<canvas>` elements inside deck/slide layouts into static `<img>`
+ * replacements before `cloneNode(true)` deck expansion so canvas pixels are
+ * never lost when PNG/PDF exporters clone slides (including non-motion decks
+ * with Chart.js or custom 2D/WebGL charts).
  */
 export async function snapshotCanvasesForClone(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const doc = (
-      globalThis as unknown as {
-        document?: {
-          querySelectorAll(sel: string): Iterable<{
-            width: number;
-            height: number;
-            className: string;
-            getAttribute(name: string): string | null;
-            toDataURL(type?: string): string;
-            parentNode?: { replaceChild(next: unknown, prev: unknown): void } | null;
-          }>;
-          createElement(tag: string): {
-            src?: string;
-            className?: string;
-            setAttribute(name: string, value: string): void;
-          };
+  await page.evaluate(async () => {
+    const g = globalThis as unknown as {
+      document?: {
+        querySelectorAll(sel: string): Iterable<{
+          id?: string;
+          width: number;
+          height: number;
+          className: string;
+          getAttribute(name: string): string | null;
+          getBoundingClientRect?: () => { width: number; height: number };
+          toDataURL(type?: string): string;
+          parentNode?: { replaceChild(next: unknown, prev: unknown): void } | null;
+        }>;
+        createElement(tag: string): {
+          id?: string;
+          src?: string;
+          className?: string;
+          width?: number;
+          height?: number;
+          style?: { width?: string; height?: string; display?: string };
+          decode?: () => Promise<void>;
+          setAttribute(name: string, value: string): void;
         };
-      }
-    ).document;
+      };
+      getComputedStyle?: (el: unknown) => {
+        width?: string;
+        height?: string;
+        display?: string;
+      };
+    };
+    const doc = g.document;
     if (!doc) return;
     const canvases = Array.from(doc.querySelectorAll('canvas'));
+    if (canvases.length === 0) return;
+    const replaced: Array<{ decode?: () => Promise<void> }> = [];
     for (const canvas of canvases) {
       if (canvas.width <= 0 || canvas.height <= 0 || !canvas.parentNode) continue;
       try {
@@ -175,14 +189,44 @@ export async function snapshotCanvasesForClone(page: Page): Promise<void> {
         if (!dataUrl.startsWith('data:image/png')) continue;
         const img = doc.createElement('img');
         img.src = dataUrl;
+        if (canvas.id) img.id = canvas.id;
         if (canvas.className) img.className = canvas.className;
         const inlineStyle = canvas.getAttribute('style');
         if (inlineStyle) img.setAttribute('style', inlineStyle);
+        const rect = canvas.getBoundingClientRect?.();
+        const computed = g.getComputedStyle?.(canvas);
+        if (img.style) {
+          if (!img.style.width) {
+            if (rect && rect.width > 0) img.style.width = `${rect.width}px`;
+            else if (computed?.width && computed.width !== 'auto' && computed.width !== '0px') {
+              img.style.width = computed.width;
+            }
+          }
+          if (!img.style.height) {
+            if (rect && rect.height > 0) img.style.height = `${rect.height}px`;
+            else if (computed?.height && computed.height !== 'auto' && computed.height !== '0px') {
+              img.style.height = computed.height;
+            }
+          }
+          if (!img.style.display && computed?.display && computed.display !== 'none') {
+            img.style.display = computed.display;
+          }
+        }
+        img.setAttribute('width', String(canvas.width));
+        img.setAttribute('height', String(canvas.height));
         img.setAttribute('data-codesign-canvas-snapshot', 'true');
         canvas.parentNode.replaceChild(img, canvas);
+        replaced.push(img);
       } catch {
         /* ignore tainted canvas */
       }
+    }
+    if (replaced.length > 0) {
+      await Promise.all(
+        replaced.map((img) =>
+          typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve(),
+        ),
+      );
     }
   });
 }

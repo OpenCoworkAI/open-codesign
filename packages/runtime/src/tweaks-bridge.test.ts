@@ -5,6 +5,7 @@ import {
   TWEAKS_BRIDGE_LISTENER,
   TWEAKS_BRIDGE_SETUP,
 } from './tweaks-bridge';
+import { VIDEO_BRIDGE_SETUP, type VideoStageEntry } from './video-bridge';
 
 type MessageListener = (event: { data: unknown }) => void;
 
@@ -198,5 +199,187 @@ describe('tweaks bridge', () => {
     expect(secondRun).toHaveBeenCalledOnce();
     expect(bridge.render.mock.calls.at(-1)?.[0]?.type).toBe(secondComp);
     expect(bridge.window.parent.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('preserves paused MotionStage frames, unnamed stage IDs, and surviving root across compatibility replay', () => {
+    vi.useFakeTimers();
+    const listeners = new Map<
+      string,
+      Array<(event: { source?: unknown; data: unknown }) => void>
+    >();
+    const setProperty = vi.fn();
+    const postMessage = vi.fn();
+    const cleanups: Array<() => void> = [];
+    const rafCallbacks = new Map<number, (ts: number) => void>();
+    let nextRafId = 1;
+    let mountedRefs: Array<{ current: unknown }> = [];
+    let currentRefIdx = 0;
+
+    const fakeWindow: Record<string, unknown> = {
+      location: { search: '' },
+      innerWidth: 1280,
+      innerHeight: 720,
+      parent: { postMessage },
+      React: {
+        createContext: (defaultValue: unknown) => ({
+          Provider: 'CtxProvider',
+          _currentValue: defaultValue,
+        }),
+        useRef: (init: unknown) => {
+          const idx = currentRefIdx++;
+          if (!mountedRefs[idx]) mountedRefs[idx] = { current: init };
+          return mountedRefs[idx];
+        },
+        useMemo: vi.fn((factory: () => unknown) => factory()),
+        useCallback: vi.fn((cb: () => unknown) => cb),
+        useLayoutEffect: (fn: () => undefined | (() => void)) => {
+          const cleanup = fn();
+          if (typeof cleanup === 'function') cleanups.push(cleanup);
+        },
+        useEffect: (fn: () => undefined | (() => void)) => {
+          const cleanup = fn();
+          if (typeof cleanup === 'function') cleanups.push(cleanup);
+        },
+        useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
+        useContext: (ctx: { _currentValue: unknown }) => ctx._currentValue,
+        isValidElement: (value: unknown) => typeof value === 'object' && value !== null,
+        cloneElement: vi.fn((element: object) => ({ ...element })),
+        createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({
+          type,
+          props,
+          children,
+        }),
+      },
+      ReactDOM: {
+        flushSync: vi.fn((fn: () => void) => fn()),
+        createRoot: vi.fn(() => ({
+          render: (element: { type: () => void }) => {
+            while (cleanups.length > 0) cleanups.shift()?.();
+            mountedRefs = [];
+            currentRefIdx = 0;
+            if (typeof element?.type === 'function') element.type();
+          },
+        })),
+      },
+      addEventListener: vi.fn(
+        (type: string, listener: (event: { source?: unknown; data: unknown }) => void) => {
+          const list = listeners.get(type) ?? [];
+          list.push(listener);
+          listeners.set(type, list);
+        },
+      ),
+      requestAnimationFrame: vi.fn((cb: (ts: number) => void) => {
+        const id = nextRafId++;
+        rafCallbacks.set(id, cb);
+        return id;
+      }),
+      cancelAnimationFrame: vi.fn((id: number) => {
+        rafCallbacks.delete(id);
+      }),
+    };
+
+    const fakeDocument = {
+      readyState: 'complete',
+      documentElement: { style: { setProperty } },
+      body: { style: {} },
+      getElementById: vi.fn(() => ({ style: {} })),
+      getAnimations: vi.fn(() => []),
+      addEventListener: vi.fn(),
+    };
+
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+
+    new Function(TWEAKS_BRIDGE_SETUP)();
+    new Function(VIDEO_BRIDGE_SETUP)();
+    new Function(TWEAKS_BRIDGE_LISTENER)();
+    vi.runAllTimers();
+
+    const tweaks = fakeWindow['__codesign_tweaks__'] as {
+      applyInitial: (source: string) => void;
+      runModule: (run: () => void) => void;
+      tokens: Record<string, string>;
+    };
+    const video = fakeWindow['__codesign_video__'] as {
+      configure: (cfg: Record<string, unknown>) => void;
+      seek: (frame: number, stageId?: string) => number;
+      pause: (stageId?: string) => void;
+      getStages: () => VideoStageEntry[];
+      getStageEntry: (id: string) => VideoStageEntry | null;
+    };
+    const MotionStage = fakeWindow['MotionStage'] as (props: Record<string, unknown>) => unknown;
+    const React = fakeWindow['React'] as {
+      useMemo: (fn: () => unknown, deps: unknown[]) => unknown;
+    };
+    const ReactDOM = fakeWindow['ReactDOM'] as {
+      createRoot: () => { render: (el: unknown) => void };
+    };
+
+    // Surviving full-stage root configured outside module replay
+    video.configure({ width: 1280, height: 720, fps: 30, durationInFrames: 300 });
+    video.seek(55, 'root');
+    video.pause('root');
+
+    tweaks.applyInitial('/*EDITMODE-BEGIN*/{"accent":"#111"}/*EDITMODE-END*/');
+    const makeEl = () => ({
+      clientWidth: 480,
+      clientHeight: 320,
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      getAnimations: vi.fn(() => []),
+    });
+
+    const run = vi.fn(() => {
+      const root = ReactDOM.createRoot();
+      const App = () => {
+        React.useMemo(() => tweaks.tokens['accent'], []);
+        mountedRefs[currentRefIdx + 1] = { current: makeEl() };
+        MotionStage({ id: 'hero', fps: 30, durationInFrames: 180 });
+        mountedRefs[currentRefIdx + 1] = { current: makeEl() };
+        MotionStage({ fps: 30, durationInFrames: 120 });
+      };
+      root.render({ type: App, props: {} });
+    });
+    tweaks.runModule(run);
+
+    // Pause both embedded stages at non-zero frames in default mode (defaultAutoplay=true)
+    video.seek(83, 'hero');
+    video.pause('hero');
+    video.seek(42, 'stage-1');
+    video.pause('stage-1');
+    expect(video.getStageEntry('hero')?.state).toMatchObject({ frame: 83, playing: false });
+    expect(video.getStageEntry('stage-1')?.state).toMatchObject({ frame: 42, playing: false });
+
+    const flushRaf = (ts = 16) => {
+      const pending = Array.from(rafCallbacks.entries());
+      rafCallbacks.clear();
+      for (const [, cb] of pending) cb(ts);
+    };
+
+    const dispatchMessage = (data: unknown) => {
+      for (const listener of listeners.get('message') ?? []) {
+        listener({ source: fakeWindow['parent'], data });
+      }
+    };
+
+    // Rapid tweak updates trigger compatibility replay while preserving paused state, frames, unnamed IDs, and surviving root
+    dispatchMessage({ type: 'codesign:tweaks:update', tokens: { accent: '#222' } });
+    flushRaf(100);
+    dispatchMessage({ type: 'codesign:tweaks:update', tokens: { accent: '#333' } });
+    flushRaf(150);
+    // An extra animation frame must not advance paused stages (no autoplay regression)
+    flushRaf(200);
+
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(video.getStageEntry('hero')?.state).toMatchObject({ frame: 83, playing: false });
+    expect(video.getStageEntry('stage-1')?.state).toMatchObject({ frame: 42, playing: false });
+    expect(video.getStageEntry('root')?.state).toMatchObject({ frame: 55, playing: false });
+    expect(video.getStages().map((s) => s.meta.stageId)).toEqual(['root', 'hero', 'stage-1']);
+
+    const compatNotices = postMessage.mock.calls
+      .map((call) => call[0])
+      .filter((msg) => isTweakCompatibilityNotice(msg));
+    expect(compatNotices).toHaveLength(1);
+    vi.useRealTimers();
   });
 });

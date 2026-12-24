@@ -1579,6 +1579,337 @@ describe('live source-edit preview and deferred selection restore', () => {
     expect(button.childNodes[0]?.textContent).toBe('Save');
   });
 
+  it('keeps a connected element selected when display: none or hidden draft removes layout boxes, while still clearing on disconnect or non-draft hide', () => {
+    const { h, button, control, clickTarget } = setup(true);
+    let externallyHidden = false;
+    Object.assign(button, {
+      getClientRects: () => {
+        const css = h.getPreviewStyleEl()?.textContent ?? '';
+        if (externallyHidden || css.includes('display: none !important;')) return [];
+        return [{ top: 1, left: 2, width: 80, height: 32 }];
+      },
+    });
+
+    clickTarget();
+    h.runRaf();
+    const hudLayer = h.getHudHost()?.shadowRoot?.children[1];
+    expect(hudLayer?.children.some((node) => node.className === 'box pinned')).toBe(true);
+
+    // Setting display: none via live preview hides HUD geometry without clearing selection or reverting draft.
+    control('SOURCE_EDIT_PREVIEW', { styles: { display: 'none' }, attributes: {} });
+    h.runRaf();
+    h.runTick();
+    expect(h.getPreviewStyleEl()?.textContent).toContain('display: none !important;');
+    expect(
+      h.postedToParent.some(
+        (msg) => (msg as { type?: string }).type === 'ELEMENT_SELECTION_CLEARED',
+      ),
+    ).toBe(false);
+    expect(hudLayer?.children.some((node) => node.className === 'box pinned')).toBe(false);
+    expect(hudLayer?.children.some((node) => node.className === 'pill')).toBe(false);
+
+    control('SOURCE_EDIT_VALIDATE', {
+      requestId: 'validate-hidden-draft',
+      targetId: '10:50',
+      fieldKey: 'style:display',
+    });
+    expect(h.postedToParent.at(-1)).toMatchObject({
+      type: 'SOURCE_EDIT_VALIDATED',
+      requestId: 'validate-hidden-draft',
+      sourceEdit: { targetId: '10:50' },
+    });
+
+    // Discarding restores visibility and HUD geometry.
+    control('SOURCE_EDIT_PREVIEW', { styles: {}, attributes: {} });
+    h.runRaf();
+    expect(h.getPreviewStyleEl()?.textContent).toBe('');
+    expect(hudLayer?.children.some((node) => node.className === 'box pinned')).toBe(true);
+
+    // hidden: true draft also retains selection across frames, but disconnecting still clears it.
+    control('SOURCE_EDIT_PREVIEW', { styles: {}, attributes: {}, hidden: true });
+    h.runRaf();
+    expect(
+      h.postedToParent.some(
+        (msg) => (msg as { type?: string }).type === 'ELEMENT_SELECTION_CLEARED',
+      ),
+    ).toBe(false);
+    button.isConnected = false;
+    h.windowListeners.get('scroll')?.({});
+    h.runRaf();
+    expect(h.postedToParent.at(-1)).toEqual({
+      __codesign: true,
+      type: 'ELEMENT_SELECTION_CLEARED',
+    });
+    expect(h.getPreviewStyleEl()?.textContent).toBe('');
+
+    // Re-selecting and hiding externally (without a hiding draft) still clears selection.
+    button.isConnected = true;
+    clickTarget();
+    h.runRaf();
+    externallyHidden = true;
+    h.windowListeners.get('scroll')?.({});
+    h.runRaf();
+    expect(h.postedToParent.at(-1)).toEqual({
+      __codesign: true,
+      type: 'ELEMENT_SELECTION_CLEARED',
+    });
+  });
+
+  it('live-previews negative numeric pixel styles and sidebar-keyed ranged and map texts, then restores cleanly', () => {
+    const h = runOverlayWithHarness(
+      buildOverlayScript({
+        sourceHash,
+        previewRevision,
+        targets: { '10:50': 'button', '60:90': 'li' },
+        fieldPlans: {
+          '10:50': {
+            textLayout: [
+              { kind: 'text', textId: '11:20', value: 'Save' },
+              { kind: 'dynamic' },
+              { kind: 'text', textId: '30:40', value: ' now' },
+            ],
+            editableFields: [
+              { kind: 'set-text', textId: '11:20', value: 'Save' },
+              { kind: 'set-text', textId: '30:40', value: ' now' },
+            ],
+          },
+        },
+        mapSources: {
+          '60:90': {
+            arrayName: 'cards',
+            itemCount: 2,
+            fields: [{ key: 'title', values: ['First', 'Second'] }],
+          },
+        },
+      }),
+    );
+    const control = (type: string, extra: Record<string, unknown> = {}) => {
+      h.windowListeners.get('message')?.({
+        source: h.parent,
+        data: { __codesign: true, type, sourceHash, previewRevision, ...extra },
+      });
+    };
+    const multiTextBtn = {
+      ...createStylableElement(h),
+      childNodes: [
+        { nodeType: 3, textContent: 'Save' },
+        { nodeType: 3, textContent: ' (2)' },
+        { nodeType: 3, textContent: ' now' },
+      ],
+    };
+    const mapLi = {
+      nodeType: 1,
+      tagName: 'LI',
+      id: 'card-2',
+      parentElement: h.body,
+      style: createStyleStore(),
+      isConnected: true,
+      outerHTML: '<li id="card-2">Second</li>',
+      childNodes: [{ nodeType: 3, textContent: 'Second' }],
+      ownerDocument: { createElement: () => ({ style: createStyleStore() }) },
+      getAttribute: (name: string) =>
+        name === 'data-codesign-source-id'
+          ? `${previewRevision}:60:90`
+          : name === 'data-codesign-item-index'
+            ? '1'
+            : null,
+      setAttribute: () => {},
+      removeAttribute: () => {},
+      getBoundingClientRect: () => ({ top: 40, left: 2, width: 120, height: 32 }),
+    };
+
+    control('SET_MODE', { mode: 'source-edit' });
+    h.setHitTarget(multiTextBtn);
+    h.documentListeners.get('pointerdown')?.({
+      type: 'pointerdown',
+      clientX: 10,
+      clientY: 10,
+      preventDefault: () => {},
+      stopImmediatePropagation: () => {},
+      target: h.hitLayer,
+    });
+
+    control('SOURCE_EDIT_PREVIEW', {
+      styles: {
+        letterSpacing: '-0.3',
+        margin: '-8',
+        borderRadius: '-.5',
+        fontSize: '14px',
+        lineHeight: '1.4',
+      },
+      attributes: {},
+      texts: { 'text:11:20': 'Publish', 'text:30:40': ' today' },
+    });
+    const cssText = h.getPreviewStyleEl()?.textContent ?? '';
+    expect(cssText).toContain('letter-spacing: -0.3px !important;');
+    expect(cssText).toContain('margin: -8px !important;');
+    expect(cssText).toContain('border-radius: -.5px !important;');
+    expect(cssText).toContain('font-size: 14px !important;');
+    expect(cssText).toContain('line-height: 1.4 !important;');
+    expect(multiTextBtn.childNodes[0]?.textContent).toBe('Publish');
+    expect(multiTextBtn.childNodes[1]?.textContent).toBe(' (2)');
+    expect(multiTextBtn.childNodes[2]?.textContent).toBe(' today');
+
+    control('SOURCE_EDIT_PREVIEW', { styles: {}, attributes: {} });
+    expect(multiTextBtn.childNodes[0]?.textContent).toBe('Save');
+    expect(multiTextBtn.childNodes[2]?.textContent).toBe(' now');
+
+    // Map item text live preview + restore using map-text:<itemIndex>:<fieldKey>
+    h.setHitTarget(mapLi);
+    h.documentListeners.get('pointerdown')?.({
+      type: 'pointerdown',
+      clientX: 10,
+      clientY: 45,
+      preventDefault: () => {},
+      stopImmediatePropagation: () => {},
+      target: h.hitLayer,
+    });
+    control('SOURCE_EDIT_PREVIEW', {
+      styles: {},
+      attributes: {},
+      texts: { 'map-text:1:title': 'Updated Second' },
+    });
+    expect(mapLi.childNodes[0]?.textContent).toBe('Updated Second');
+    control('SOURCE_EDIT_PREVIEW', { styles: {}, attributes: {} });
+    expect(mapLi.childNodes[0]?.textContent).toBe('Second');
+  });
+
+  it('selects authorized editable direct children via SOURCE_EDIT_SELECT while rejecting non-editable children, grandchildren, and stale revisions', () => {
+    const h = runOverlayWithHarness(
+      buildOverlayScript({
+        sourceHash,
+        previewRevision,
+        targets: { '10:50': 'section', '20:40': 'button', '42:48': 'em' },
+      }),
+    );
+    const control = (
+      type: string,
+      extra: Record<string, unknown> = {},
+      source: unknown = h.parent,
+    ) => {
+      h.windowListeners.get('message')?.({
+        source,
+        data: { __codesign: true, type, sourceHash, previewRevision, ...extra },
+      });
+    };
+
+    const parentSection: Record<string, unknown> = {
+      nodeType: 1,
+      tagName: 'SECTION',
+      id: 'hero-card',
+      parentElement: h.body,
+      children: [] as unknown[],
+      style: createStyleStore(),
+      isConnected: true,
+      outerHTML:
+        '<section id="hero-card"><button id="hero-cta">Go</button><span id="plain">Note</span></section>',
+      childNodes: [],
+      getAttribute: (name: string) =>
+        name === 'data-codesign-source-id' ? `${previewRevision}:10:50` : null,
+      getBoundingClientRect: () => ({ top: 0, left: 0, width: 320, height: 140 }),
+    };
+
+    const grandchild: Record<string, unknown> = {
+      nodeType: 1,
+      tagName: 'EM',
+      id: 'grandchild',
+      parentElement: null,
+      children: [],
+      style: createStyleStore(),
+      isConnected: true,
+      outerHTML: '<em id="grandchild">Deep</em>',
+      childNodes: [{ nodeType: 3, textContent: 'Deep' }],
+      getAttribute: (name: string) =>
+        name === 'data-codesign-source-id' ? `${previewRevision}:42:48` : null,
+      getBoundingClientRect: () => ({ top: 12, left: 12, width: 40, height: 16 }),
+    };
+
+    const editableChild: Record<string, unknown> = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      id: 'hero-cta',
+      parentElement: parentSection,
+      previousElementSibling: null,
+      children: [grandchild],
+      style: createStyleStore(),
+      isConnected: true,
+      outerHTML: '<button id="hero-cta">Go</button>',
+      textContent: 'Go',
+      childNodes: [{ nodeType: 3, textContent: 'Go' }],
+      getAttribute: (name: string) =>
+        name === 'data-codesign-source-id' ? `${previewRevision}:20:40` : null,
+      getBoundingClientRect: () => ({ top: 10, left: 10, width: 100, height: 32 }),
+    };
+    grandchild['parentElement'] = editableChild;
+
+    const uneditableChild: Record<string, unknown> = {
+      nodeType: 1,
+      tagName: 'SPAN',
+      id: 'plain',
+      parentElement: parentSection,
+      previousElementSibling: editableChild,
+      children: [],
+      style: createStyleStore(),
+      isConnected: true,
+      outerHTML: '<span id="plain">Note</span>',
+      textContent: 'Note',
+      childNodes: [{ nodeType: 3, textContent: 'Note' }],
+      getAttribute: () => null,
+      getBoundingClientRect: () => ({ top: 50, left: 10, width: 60, height: 20 }),
+    };
+
+    parentSection['children'] = [editableChild, uneditableChild];
+    h.selectorMatches.set('#hero-card', [parentSection]);
+    h.selectorMatches.set('#hero-cta', [editableChild]);
+    h.selectorMatches.set('#plain', [uneditableChild]);
+    h.selectorMatches.set('#grandchild', [grandchild]);
+    h.setHitTarget(parentSection);
+
+    control('SET_MODE', { mode: 'source-edit' });
+    h.documentListeners.get('pointerdown')?.({
+      type: 'pointerdown',
+      clientX: 15,
+      clientY: 15,
+      preventDefault: () => {},
+      stopImmediatePropagation: () => {},
+      target: h.hitLayer,
+    });
+
+    const parentSelected = h.postedToParent.at(-1) as Record<string, unknown>;
+    expect(parentSelected).toMatchObject({
+      type: 'ELEMENT_SELECTED',
+      selector: '#hero-card',
+      sourceEdit: { targetId: '10:50' },
+      elementSnapshot: {
+        children: [
+          { selector: '#hero-cta', tagName: 'button', textPreview: 'Go', targetId: '20:40' },
+          { selector: '#plain', tagName: 'span', textPreview: 'Note' },
+        ],
+      },
+    });
+    expect(
+      (parentSelected['elementSnapshot'] as { children: Array<Record<string, unknown>> })
+        .children[1],
+    ).not.toHaveProperty('targetId');
+
+    const countBeforeRejected = h.postedToParent.length;
+    // Reject non-editable direct child, grandchild, stale revision, and untrusted source.
+    control('SOURCE_EDIT_SELECT', { selector: '#plain' });
+    control('SOURCE_EDIT_SELECT', { selector: '#grandchild' });
+    control('SOURCE_EDIT_SELECT', { selector: '#hero-cta', previewRevision: 'stale-rev' });
+    control('SOURCE_EDIT_SELECT', { selector: '#hero-cta' }, {});
+    expect(h.postedToParent).toHaveLength(countBeforeRejected);
+
+    // Selecting the authorized editable direct child succeeds and switches selection.
+    control('SOURCE_EDIT_SELECT', { selector: '#hero-cta' });
+    expect(h.postedToParent.at(-1)).toMatchObject({
+      type: 'ELEMENT_SELECTED',
+      selector: '#hero-cta',
+      tag: 'button',
+      sourceEdit: { targetId: '20:40', sourceHash, previewRevision },
+    });
+  });
+
   it('restores selection immediately or waits across reattach ticks for async React mounts', () => {
     // Immediate restore.
     const immediate = setup(true);

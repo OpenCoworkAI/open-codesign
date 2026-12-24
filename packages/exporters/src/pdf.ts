@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
@@ -7,6 +7,7 @@ import { settleMotionPosterFrames, snapshotCanvasesForClone } from './motion-set
 import {
   type BrowserWaitUntil,
   buildExportHtmlDocument,
+  cleanupExportBrowser,
   setExportPageContent,
 } from './rendered-html';
 import { DETECT_ACTIVE_SLIDE_MARKS_HELPER_SRC } from './slide-deck';
@@ -103,10 +104,8 @@ export async function exportPdf(
     if (opts.settleMs && opts.settleMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, opts.settleMs));
     }
-    const settledStages = await settleMotionPosterFrames(page);
-    if (settledStages.length > 0) {
-      await snapshotCanvasesForClone(page);
-    }
+    await settleMotionPosterFrames(page);
+    await snapshotCanvasesForClone(page);
 
     const format = opts.format ?? 'Letter';
     const displayHeaderFooter =
@@ -156,12 +155,7 @@ export async function exportPdf(
       { cause: err },
     );
   } finally {
-    if (browser) await browser.close();
-    try {
-      await rm(userDataDir, { recursive: true, force: true });
-    } catch {
-      /* noop */
-    }
+    await cleanupExportBrowser(browser, userDataDir);
   }
 }
 

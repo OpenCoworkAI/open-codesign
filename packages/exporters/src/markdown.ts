@@ -2,6 +2,7 @@ import {
   collapseWhitespace,
   decodeHtmlEntities,
   extractHtmlElementInner,
+  getHtmlAttribute,
   removeHtmlComments,
   removeHtmlElementBlocks,
   stripHtmlTags,
@@ -53,10 +54,8 @@ export async function exportMarkdown(
 export function htmlToMarkdown(html: string, meta: MarkdownMeta): string {
   const frontmatter = renderFrontmatter(meta);
   const body = convertBody(html ?? '');
-  return `${frontmatter}\n${body}`
-    .replace(/\n{3,}/g, '\n\n')
-    .trimEnd()
-    .concat('\n');
+  const combined = body ? `${frontmatter}\n${body}` : frontmatter;
+  return `${combined.trimEnd()}\n`;
 }
 
 function renderFrontmatter(meta: MarkdownMeta): string {
@@ -92,6 +91,69 @@ function deriveTitle(html: string): string {
   return 'open-codesign export';
 }
 
+function convertInlineEmphasis(html: string): string {
+  let out = html;
+  out = out.replace(
+    /<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi,
+    (_m, _t, inner: string) => `**${stripTags(inner).trim()}**`,
+  );
+  out = out.replace(
+    /<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi,
+    (_m, _t, inner: string) => `*${stripTags(inner).trim()}*`,
+  );
+  return out;
+}
+
+function stripCodeHtmlTags(input: string): string {
+  let out = '';
+  let inTag = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === '<') {
+      const next = input[i + 1] ?? '';
+      const code = next.toLowerCase().charCodeAt(0);
+      const startsTag = next === '/' || next === '!' || next === '?' || (code >= 97 && code <= 122);
+      if (!startsTag) {
+        out += ch;
+        continue;
+      }
+      inTag = true;
+      continue;
+    }
+    if (ch === '>' && inTag) {
+      inTag = false;
+      continue;
+    }
+    if (!inTag) out += ch;
+  }
+  return out;
+}
+
+function formatFencedCode(code: string): string {
+  const normalized = code.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+  const runs = normalized.match(/`+/g);
+  const maxRun = runs ? Math.max(...runs.map((run) => run.length)) : 0;
+  const fence = '`'.repeat(Math.max(3, maxRun + 1));
+  return `${fence}\n${normalized}\n${fence}`;
+}
+
+function formatInlineCode(code: string): string {
+  const normalized = code.replace(/\r?\n/g, ' ').trim();
+  if (!normalized) return '``';
+  const runs = normalized.match(/`+/g);
+  const maxRun = runs ? Math.max(...runs.map((run) => run.length)) : 0;
+  const fence = '`'.repeat(maxRun + 1);
+  const needsPadding = normalized.startsWith('`') || normalized.endsWith('`');
+  return needsPadding ? `${fence} ${normalized} ${fence}` : `${fence}${normalized}${fence}`;
+}
+
+function formatMarkdownDestination(url: string): string {
+  return url.replace(
+    /[\s()<>]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+  );
+}
+
 function convertBody(html: string): string {
   let out = html;
   out = removeHtmlElementBlocks(out, 'head');
@@ -99,73 +161,90 @@ function convertBody(html: string): string {
   out = removeHtmlElementBlocks(out, 'style');
   out = removeHtmlComments(out);
 
-  out = out.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner: string) => {
-    const text = decodeEntities(stripTags(inner));
-    return `\n\n\`\`\`\n${text.trim()}\n\`\`\`\n\n`;
+  let sentinel = 'CODESIGNMDPLACEHOLDER';
+  while (out.includes(sentinel)) sentinel += 'X';
+  const placeholders: Array<{ token: string; value: string }> = [];
+  const stash = (value: string): string => {
+    const token = `${sentinel}${placeholders.length}END`;
+    placeholders.push({ token, value });
+    return token;
+  };
+  const restore = (text: string): string => {
+    let restored = text;
+    for (let i = placeholders.length - 1; i >= 0; i -= 1) {
+      const entry = placeholders[i];
+      if (!entry) continue;
+      restored = restored.split(entry.token).join(entry.value);
+    }
+    return restored;
+  };
+
+  out = out.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner: string) => {
+    const text = decodeEntities(stripCodeHtmlTags(inner));
+    return `\n\n${stash(formatFencedCode(text))}\n\n`;
   });
-  out = out.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner: string) => {
-    return `\`${decodeEntities(stripTags(inner)).trim()}\``;
+  out = out.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner: string) => {
+    const text = decodeEntities(stripCodeHtmlTags(inner));
+    return stash(formatInlineCode(text));
   });
 
-  out = out.replace(
-    /<(strong|b)[^>]*>([\s\S]*?)<\/\1>/gi,
-    (_m, _t, inner: string) => `**${decodeEntities(stripTags(inner)).trim()}**`,
-  );
-  out = out.replace(
-    /<(em|i)[^>]*>([\s\S]*?)<\/\1>/gi,
-    (_m, _t, inner: string) => `*${decodeEntities(stripTags(inner)).trim()}*`,
-  );
-
-  out = out.replace(
-    /<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
-    (_m, href: string, inner: string) => {
-      const safeHref = sanitizeUrl(href, 'link');
-      const text = decodeEntities(stripTags(inner)).trim();
-      if (!safeHref) return text;
-      return `[${text || safeHref}](${safeHref})`;
-    },
-  );
-
-  out = out.replace(/<img\b[^>]*>/gi, (tag) => {
-    const src = /src=["']([^"']+)["']/i.exec(tag)?.[1] ?? '';
-    const alt = /alt=["']([^"']*)["']/i.exec(tag)?.[1] ?? '';
+  out = out.replace(/<img\b([^>]*)>/gi, (_m, attrs: string) => {
+    const src = getHtmlAttribute(attrs, 'src') ?? '';
+    const alt = decodeEntities(getHtmlAttribute(attrs, 'alt') ?? '');
     const safeSrc = sanitizeUrl(src, 'image');
-    return safeSrc ? `![${alt}](${safeSrc})` : '';
+    return safeSrc ? stash(`![${alt}](${formatMarkdownDestination(safeSrc)})`) : '';
+  });
+
+  out = out.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_m, attrs: string, inner: string) => {
+    const href = getHtmlAttribute(attrs, 'href');
+    const text = decodeEntities(stripTags(convertInlineEmphasis(inner))).trim();
+    if (href === null) return stash(text);
+    const safeHref = sanitizeUrl(href, 'link');
+    if (!safeHref) return stash(text);
+    return stash(`[${text || safeHref}](${formatMarkdownDestination(safeHref)})`);
   });
 
   out = out.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_m, inner: string) => {
-    return renderTable(inner);
+    const rendered = renderTable(inner, restore);
+    return rendered ? `\n\n${stash(rendered)}\n\n` : '';
   });
 
-  out = out.replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, level: string, inner: string) => {
+  out = convertInlineEmphasis(out);
+
+  out = out.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, level: string, inner: string) => {
     const hashes = '#'.repeat(Number(level));
-    return `\n\n${hashes} ${decodeEntities(stripTags(inner)).trim()}\n\n`;
+    return `\n\n${hashes} ${stripTags(inner).trim()}\n\n`;
   });
 
-  out = out.replace(/<ul[^>]*>([\s\S]*?)<\/ul>/gi, (_m, inner: string) => renderList(inner, false));
-  out = out.replace(/<ol[^>]*>([\s\S]*?)<\/ol>/gi, (_m, inner: string) => renderList(inner, true));
+  out = out.replace(/<ul\b[^>]*>([\s\S]*?)<\/ul>/gi, (_m, inner: string) =>
+    renderList(inner, false),
+  );
+  out = out.replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_m, inner: string) =>
+    renderList(inner, true),
+  );
 
   out = out.replace(/<br\s*\/?>(\s*)/gi, '  \n');
   out = out.replace(
-    /<p[^>]*>([\s\S]*?)<\/p>/gi,
-    (_m, inner: string) => `\n\n${decodeEntities(stripTags(inner)).trim()}\n\n`,
+    /<p\b[^>]*>([\s\S]*?)<\/p>/gi,
+    (_m, inner: string) => `\n\n${stripTags(inner).trim()}\n\n`,
   );
 
   out = stripTags(out);
   out = decodeEntities(out);
-  return out
+  out = out
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  return restore(out);
 }
 
 function renderList(inner: string, ordered: boolean): string {
   const items: string[] = [];
-  const re = /<li[^>]*>([\s\S]*?)<\/li>/gi;
+  const re = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
   let m: RegExpExecArray | null = re.exec(inner);
   let i = 1;
   while (m !== null) {
-    const text = decodeEntities(stripTags(m[1] ?? ''))
+    const text = stripTags(m[1] ?? '')
       .trim()
       .split('\n')
       .map((line) => collapseWhitespace(line).trim())
@@ -178,7 +257,7 @@ function renderList(inner: string, ordered: boolean): string {
   return `\n\n${items.join('\n')}\n\n`;
 }
 
-function renderTable(inner: string): string {
+function renderTable(inner: string, restore: (value: string) => string): string {
   const rows: string[][] = [];
   const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
   let rowMatch: RegExpExecArray | null = trRe.exec(inner);
@@ -187,9 +266,8 @@ function renderTable(inner: string): string {
     const cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
     let cellMatch: RegExpExecArray | null = cellRe.exec(rowMatch[1] ?? '');
     while (cellMatch !== null) {
-      const cell = escapeMarkdownTableCell(
-        collapseWhitespace(decodeEntities(stripTags(cellMatch[1] ?? ''))).trim(),
-      );
+      const decodedProse = decodeEntities(stripTags(convertInlineEmphasis(cellMatch[1] ?? '')));
+      const cell = escapeMarkdownTableCell(collapseWhitespace(restore(decodedProse)).trim());
       cells.push(cell);
       cellMatch = cellRe.exec(rowMatch[1] ?? '');
     }
@@ -206,7 +284,7 @@ function renderTable(inner: string): string {
   const header = padded[0] ?? [];
   const separator = Array.from({ length: width }, () => '---');
   const body = padded.slice(1);
-  return `\n\n${[header, separator, ...body].map((row) => `| ${row.join(' | ')} |`).join('\n')}\n\n`;
+  return [header, separator, ...body].map((row) => `| ${row.join(' | ')} |`).join('\n');
 }
 
 function escapeMarkdownTableCell(value: string): string {
@@ -223,27 +301,27 @@ function stripTags(input: string): string {
  * drop the link wrapper. Inline `data:image/*` is permitted for images only.
  */
 export function sanitizeUrl(raw: string, kind: 'link' | 'image'): string | null {
-  const output = stripControlChars(raw).trim();
+  const decoded = decodeHtmlEntities(raw);
+  const output = stripControlChars(decoded).trim();
   if (!output) return null;
 
-  let probe = decodeUrlEntitiesForScheme(output);
   let encodedScheme: string | null = null;
-  const colonIdx = probe.indexOf(':');
+  const colonIdx = output.indexOf(':');
   if (colonIdx > 0) {
-    const schemePart = probe.slice(0, colonIdx);
+    const schemePart = output.slice(0, colonIdx);
     if (hasPercentEncodedByte(schemePart)) {
       try {
-        encodedScheme = urlScheme(`${decodeURIComponent(schemePart)}:`);
+        const decodedScheme = stripControlChars(decodeURIComponent(schemePart)).trim();
+        encodedScheme = urlScheme(`${decodedScheme}:`);
       } catch {
         // Leave probe untouched; the scheme parser below catches unsafe forms.
       }
     }
   }
-  probe = stripControlChars(probe).trim();
 
-  const scheme = urlScheme(probe) ?? encodedScheme;
+  const scheme = urlScheme(output) ?? encodedScheme;
   if (scheme === 'http' || scheme === 'https' || scheme === 'mailto') return output;
-  if (kind === 'image' && isAllowedImageDataUrl(probe)) {
+  if (kind === 'image' && isAllowedImageDataUrl(output)) {
     return output;
   }
   if (scheme !== null) return null;
@@ -290,10 +368,6 @@ function isAllowedImageDataUrl(value: string): boolean {
   if (semi < 0) return false;
   const mime = lower.slice('data:image/'.length, semi);
   return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg+xml', 'avif', 'bmp'].includes(mime);
-}
-
-function decodeUrlEntitiesForScheme(input: string): string {
-  return decodeHtmlEntities(input);
 }
 
 function decodeEntities(input: string): string {
