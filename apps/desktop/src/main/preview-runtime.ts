@@ -187,26 +187,42 @@ export async function runPreview(opts: RunPreviewOptions): Promise<PreviewResult
         }
         await page.setRequestInterception(true);
         page.on('request', (req: HTTPRequest) => {
-          if (guardNavigation && req.isNavigationRequest()) {
-            if (!initialNavigation || req.url() !== previewUrl) {
-              if (disableRemoteFonts && isExternalRequestUrl(req.url())) {
-                externalRequestsAttempted += 1;
+          void (async () => {
+            if (guardNavigation && req.isNavigationRequest()) {
+              const isMainFrame = req.frame() === page.mainFrame();
+              if (isMainFrame) {
+                if (!initialNavigation || req.url() !== previewUrl) {
+                  if (disableRemoteFonts && isExternalRequestUrl(req.url())) {
+                    externalRequestsAttempted += 1;
+                  }
+                  navigationFailure =
+                    'Navigation outside the current preview document is not allowed';
+                  // ERR_ABORTED keeps the source document instead of displaying Chrome's error page.
+                  await req.abort('aborted').catch((error: unknown) => {
+                    navigationFailure = `Navigation blocked: ${String(error)}`;
+                  });
+                  return;
+                }
+                initialNavigation = false;
+              } else if (!(await isAllowedPreviewSubframeNavigationUrl(req.url(), absWorkspace))) {
+                if (disableRemoteFonts && isExternalRequestUrl(req.url())) {
+                  externalRequestsAttempted += 1;
+                }
+                navigationFailure =
+                  'Navigation outside the current preview document is not allowed';
+                await req.abort('aborted').catch((error: unknown) => {
+                  navigationFailure = `Navigation blocked: ${String(error)}`;
+                });
+                return;
               }
-              navigationFailure = 'Navigation outside the current preview document is not allowed';
-              // ERR_ABORTED keeps the source document instead of displaying Chrome's error page.
-              void req.abort('aborted').catch((error: unknown) => {
-                navigationFailure = `Navigation blocked: ${String(error)}`;
-              });
+            }
+            if (disableRemoteFonts && isExternalRequestUrl(req.url())) {
+              externalRequestsAttempted += 1;
+              await req.abort('blockedbyclient').catch(() => {});
               return;
             }
-            initialNavigation = false;
-          }
-          if (disableRemoteFonts && isExternalRequestUrl(req.url())) {
-            externalRequestsAttempted += 1;
-            void req.abort('blockedbyclient').catch(() => {});
-            return;
-          }
-          void handlePreviewRequest(req, absWorkspace, previewFilePath, html);
+            await handlePreviewRequest(req, absWorkspace, previewFilePath, html);
+          })();
         });
         await boundedPreview(
           page.goto(previewUrl, {
@@ -857,6 +873,52 @@ export async function respondWithHarnessDocument(req: HTTPRequest, html: string)
   await req.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
 }
 
+export async function resolveAllowedWorkspaceSubframeHtmlPath(
+  rawUrl: string,
+  absWorkspace: string,
+): Promise<string | null> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'file:') return null;
+  let filePath: string;
+  try {
+    filePath = fileURLToPath(url);
+  } catch {
+    return null;
+  }
+  const relPath = relative(absWorkspace, filePath);
+  if (relPath.length === 0 || relPath.startsWith('..') || resolve(relPath) === relPath) {
+    return null;
+  }
+  if (!isHtmlPreviewPath(relPath)) return null;
+  try {
+    return await resolveSafeWorkspaceChildPath(absWorkspace, relPath);
+  } catch {
+    return null;
+  }
+}
+
+export async function isAllowedPreviewSubframeNavigationUrl(
+  rawUrl: string,
+  absWorkspace: string,
+): Promise<boolean> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'about:') {
+    const pathname = url.pathname.toLowerCase();
+    return pathname === 'blank' || pathname === 'srcdoc';
+  }
+  return (await resolveAllowedWorkspaceSubframeHtmlPath(rawUrl, absWorkspace)) !== null;
+}
+
 async function handlePreviewRequest(
   req: HTTPRequest,
   absWorkspace: string,
@@ -866,6 +928,14 @@ async function handlePreviewRequest(
   try {
     if (isHarnessDocumentRequest(req.url(), previewFilePath)) {
       await respondWithHarnessDocument(req, html);
+      return;
+    }
+    const subframeHtmlPath = req.isNavigationRequest()
+      ? await resolveAllowedWorkspaceSubframeHtmlPath(req.url(), absWorkspace)
+      : null;
+    if (subframeHtmlPath !== null) {
+      const subframeHtml = await readFile(subframeHtmlPath, 'utf8');
+      await respondWithHarnessDocument(req, subframeHtml);
       return;
     }
     if (!(await isPreviewFileUrlAllowed(req.url(), absWorkspace, previewFilePath))) {
