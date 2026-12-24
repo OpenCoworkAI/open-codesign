@@ -178,15 +178,39 @@ function objectBox(node: NativeSlideElement, transform: ReturnType<typeof slideT
 
 function imageDataUrl(data: unknown): string {
   const match =
-    typeof data === 'string'
-      ? /^data:image\/(png|jpe?g|gif);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(data)
-      : null;
-  if (!match?.[1] || !match[2]) {
+    typeof data === 'string' ? /^data:image\/(png|jpe?g|gif);base64,([\s\S]*)$/i.exec(data) : null;
+  if (!match?.[1] || match[2] === undefined) {
+    throw new Error('image.data must be an embedded PNG, JPEG or GIF base64 data URL.');
+  }
+  // Allow ASCII whitespace inside the base64 payload (RFC 2397 / WHATWG forgiving-base64)
+  // while keeping header syntax and base64 alphabet/padding validation strict.
+  const payload = match[2].replace(/[ \t\r\n\f]+/g, '');
+  if (
+    payload.length === 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(payload) ||
+    payload.length % 4 === 1 ||
+    (payload.includes('=') && payload.length % 4 !== 0)
+  ) {
     throw new Error('image.data must be an embedded PNG, JPEG or GIF base64 data URL.');
   }
   const mime = match[1].toLowerCase();
   // PptxGenJS uses this header verbatim as the media extension; never lowercase image bytes.
-  return `data:image/${mime === 'jpg' ? 'jpeg' : mime};base64,${match[2]}`;
+  return `data:image/${mime === 'jpg' ? 'jpeg' : mime};base64,${payload}`;
+}
+
+function resolveScaledFontSizePt(
+  fontSize: number,
+  scale: number,
+  field: string,
+): { fontSizePt: number; clamped: boolean } {
+  checkNumber(fontSize, field, Number.MIN_VALUE, Number.MAX_VALUE);
+  const scaledPt = fontSize * scale * 72;
+  const hundredths = Math.round(scaledPt * 100);
+  checkNumber(hundredths, `${field} (hundredths of a point)`, 0, 400000);
+  if (scaledPt < 1) {
+    return { fontSizePt: 1, clamped: true };
+  }
+  return { fontSizePt: scaledPt, clamped: false };
 }
 
 function checkElement(node: NativeSlideElement, scale: number): void {
@@ -240,7 +264,7 @@ function checkElement(node: NativeSlideElement, scale: number): void {
           !cell.fontFace.trim()
         )
           throw new Error('table cell text and fontFace must be strings.');
-        checkNumber(cell.fontSize * scale * 72, 'table cell fontSize', 1, 4000);
+        resolveScaledFontSizePt(cell.fontSize, scale, 'table cell fontSize');
         checkColor(cell.color, 'table cell color');
         checkColor(cell.fill, 'table cell fill');
         if (cell.borders && cell.borders.length !== 4)
@@ -347,13 +371,7 @@ function checkElement(node: NativeSlideElement, scale: number): void {
       if (typeof run.text !== 'string') throw new Error(`${field}.text must be a string.`);
       if (typeof run.fontFace !== 'string' || !run.fontFace.trim())
         throw new Error(`${field}.fontFace must not be empty.`);
-      checkNumber(run.fontSize, `${field}.fontSize`, Number.MIN_VALUE, Number.MAX_VALUE);
-      checkNumber(
-        Math.round(run.fontSize * scale * 7200),
-        `${field}.scaled fontSize (hundredths of a point)`,
-        100,
-        400000,
-      );
+      resolveScaledFontSizePt(run.fontSize, scale, `${field}.fontSize`);
       checkColor(run.color, `${field}.color`);
       for (const property of ['bold', 'italic', 'underline'] as const) {
         if (typeof run[property] !== 'boolean')
@@ -510,45 +528,57 @@ export function addNativeSlides(pres: PptxGenJS, models: NativeSlideModel[]): st
       } else if (node.type === 'table') {
         slide.addTable(
           node.rows.map((row) =>
-            row.map((cell) => ({
-              text: cleanXml(cell.text, 'cell.text', `Slide ${index + 1}, table`, warnings),
-              options: {
-                fontFace: cleanXml(
-                  cell.fontFace,
-                  'cell.fontFace',
-                  `Slide ${index + 1}, table`,
-                  warnings,
-                ),
-                fontSize: cell.fontSize * scale * 72,
-                color: cell.color.hex,
-                bold: cell.bold,
-                align: cell.align,
-                fill: { color: cell.fill.hex, transparency: (1 - cell.fill.opacity) * 100 },
-                ...(cell.borders
-                  ? {
-                      border: cell.borders.map((border) => ({
-                        type: border.width > 0 ? ('solid' as const) : ('none' as const),
-                        color: border.color.hex,
-                        pt: border.width * scale * 72,
-                      })) as [
-                        PptxGenJS.BorderProps,
-                        PptxGenJS.BorderProps,
-                        PptxGenJS.BorderProps,
-                        PptxGenJS.BorderProps,
-                      ],
-                    }
-                  : cell.border
+            row.map((cell) => {
+              const { fontSizePt, clamped } = resolveScaledFontSizePt(
+                cell.fontSize,
+                scale,
+                'table cell fontSize',
+              );
+              if (clamped) {
+                warnings.add(
+                  `Slide ${index + 1}: Scaled text smaller than 1pt was clamped to 1pt to satisfy PPTX font limits.`,
+                );
+              }
+              return {
+                text: cleanXml(cell.text, 'cell.text', `Slide ${index + 1}, table`, warnings),
+                options: {
+                  fontFace: cleanXml(
+                    cell.fontFace,
+                    'cell.fontFace',
+                    `Slide ${index + 1}, table`,
+                    warnings,
+                  ),
+                  fontSize: fontSizePt,
+                  color: cell.color.hex,
+                  bold: cell.bold,
+                  align: cell.align,
+                  fill: { color: cell.fill.hex, transparency: (1 - cell.fill.opacity) * 100 },
+                  ...(cell.borders
                     ? {
-                        border: {
-                          type: 'solid' as const,
-                          color: cell.border.color.hex,
-                          pt: cell.border.width * scale * 72,
-                        },
+                        border: cell.borders.map((border) => ({
+                          type: border.width > 0 ? ('solid' as const) : ('none' as const),
+                          color: border.color.hex,
+                          pt: border.width * scale * 72,
+                        })) as [
+                          PptxGenJS.BorderProps,
+                          PptxGenJS.BorderProps,
+                          PptxGenJS.BorderProps,
+                          PptxGenJS.BorderProps,
+                        ],
                       }
-                    : {}),
-                margin: 0,
-              },
-            })),
+                    : cell.border
+                      ? {
+                          border: {
+                            type: 'solid' as const,
+                            color: cell.border.color.hex,
+                            pt: cell.border.width * scale * 72,
+                          },
+                        }
+                      : {}),
+                  margin: 0,
+                },
+              };
+            }),
           ),
           {
             ...box,
@@ -607,21 +637,33 @@ export function addNativeSlides(pres: PptxGenJS, models: NativeSlideModel[]): st
       } else {
         const context = `Slide ${index + 1}, object ${objectIndex + 1} (text)`;
         slide.addText(
-          node.runs.map((run, runIndex) => ({
-            text: cleanXml(run.text, `run ${runIndex + 1}.text`, context, warnings),
-            options: {
-              fontFace: cleanXml(run.fontFace, `run ${runIndex + 1}.fontFace`, context, warnings),
-              fontSize: run.fontSize * scale * 72,
-              ...(run.charSpacing !== undefined
-                ? { charSpacing: run.charSpacing * scale * 72 }
-                : {}),
-              color: run.color.hex,
-              transparency: (1 - run.color.opacity) * 100,
-              bold: run.bold,
-              italic: run.italic,
-              underline: run.underline ? { style: 'sng' as const } : { style: 'none' as const },
-            },
-          })),
+          node.runs.map((run, runIndex) => {
+            const { fontSizePt, clamped } = resolveScaledFontSizePt(
+              run.fontSize,
+              scale,
+              `run ${runIndex + 1}.fontSize`,
+            );
+            if (clamped) {
+              warnings.add(
+                `Slide ${index + 1}: Scaled text smaller than 1pt was clamped to 1pt to satisfy PPTX font limits.`,
+              );
+            }
+            return {
+              text: cleanXml(run.text, `run ${runIndex + 1}.text`, context, warnings),
+              options: {
+                fontFace: cleanXml(run.fontFace, `run ${runIndex + 1}.fontFace`, context, warnings),
+                fontSize: fontSizePt,
+                ...(run.charSpacing !== undefined
+                  ? { charSpacing: run.charSpacing * scale * 72 }
+                  : {}),
+                color: run.color.hex,
+                transparency: (1 - run.color.opacity) * 100,
+                bold: run.bold,
+                italic: run.italic,
+                underline: run.underline ? { style: 'sng' as const } : { style: 'none' as const },
+              },
+            };
+          }),
           {
             ...box,
             margin: 0,

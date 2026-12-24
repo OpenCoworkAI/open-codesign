@@ -6,11 +6,14 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getModel, getProviders } from '@earendil-works/pi-ai';
 import {
+  type CatalogModelLike,
   claudeCodeIdentityHeaders,
   expandThinkingLevelMap,
   inferReasoning,
   looksLikeClaudeOAuthToken,
+  lookupMatchingCatalogCapabilities,
   normalizeGeminiModelId,
+  type PiModelCompat,
   shouldForceClaudeCodeIdentity,
 } from '@open-codesign/providers';
 import {
@@ -68,13 +71,7 @@ export interface PiModel {
   baseUrl: string;
   reasoning: boolean;
   thinkingLevelMap?: Partial<Record<ReasoningLevel, string | null>>;
-  compat?: {
-    supportsDeveloperRole?: boolean;
-    supportsReasoningEffort?: boolean;
-    supportsStore?: boolean;
-    supportsStrictMode?: boolean;
-    maxTokensField?: 'max_completion_tokens' | 'max_tokens';
-  };
+  compat?: PiModelCompat;
   input: ('text' | 'image')[];
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow: number;
@@ -252,13 +249,33 @@ export function buildPiModel(
   // — pi-ai's codex wire appends `/codex/responses` from the bare base itself.
   const canonicalBase = wire ? canonicalBaseUrl(resolvedBaseUrl, wire) : resolvedBaseUrl;
   const effectiveModelId = normalizeGeminiModelId(model.modelId, canonicalBase);
+  const api = apiForWire(wire);
+  const catalogCaps = lookupMatchingCatalogCapabilities(
+    (provider, id): CatalogModelLike | undefined => {
+      const providers = getProviders() as readonly string[];
+      if (!Array.isArray(providers) || !providers.includes(provider)) return undefined;
+      return getModel(provider as never, id as never) as unknown as CatalogModelLike | undefined;
+    },
+    {
+      provider: model.provider,
+      modelId: effectiveModelId,
+      api,
+      baseUrl: canonicalBase,
+      wire,
+    },
+  );
+  const endpointCompat = openAIChatCompatForBaseUrl(wire, canonicalBase);
+  const mergedCompat =
+    catalogCaps.compat !== undefined && endpointCompat !== undefined
+      ? { ...catalogCaps.compat, ...endpointCompat }
+      : (endpointCompat ?? catalogCaps.compat);
   const out: PiModel = {
     id: effectiveModelId,
     name: effectiveModelId,
-    api: apiForWire(wire),
+    api,
     provider: model.provider,
     baseUrl: canonicalBase,
-    reasoning: inferReasoning(wire, effectiveModelId, canonicalBase),
+    reasoning: catalogCaps.reasoning ?? inferReasoning(wire, effectiveModelId, canonicalBase),
     input: supportsImageInput(model.provider, wire, effectiveModelId)
       ? ['text', 'image']
       : ['text'],
@@ -266,13 +283,15 @@ export function buildPiModel(
     contextWindow: resolveContextWindow(model, canonicalBase, contextWindow),
     maxTokens: 32000,
   };
-  const compat = openAIChatCompatForBaseUrl(wire, canonicalBase);
-  if (compat !== undefined) out.compat = compat;
-  // Explicit config beats the id heuristic, exactly like the non-agent path in
-  // @open-codesign/providers.
+  if (mergedCompat !== undefined) out.compat = mergedCompat;
+  // Explicit config beats both catalog defaults and the id heuristic, exactly
+  // like the non-agent path in @open-codesign/providers. Keep sparse catalog
+  // maps distinct from user-configured whitelists.
   if (thinkingLevelMap !== undefined) {
     out.reasoning = true;
     out.thinkingLevelMap = expandThinkingLevelMap(thinkingLevelMap);
+  } else if (catalogCaps.thinkingLevelMap !== undefined) {
+    out.thinkingLevelMap = catalogCaps.thinkingLevelMap;
   }
   if (httpHeaders !== undefined) out.headers = httpHeaders;
 

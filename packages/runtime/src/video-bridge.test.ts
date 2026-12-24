@@ -654,4 +654,162 @@ describe('video bridge host protocol & document injection', () => {
     expect(ctrl.getStages()[0]?.state.playing).toBe(false);
     vi.useRealTimers();
   });
+
+  it('preserves unnamed MotionStage identity, frames, and comment anchors across hot swaps with collision checks', () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, MessageListener>();
+    const postMessage = vi.fn();
+    const flushSync = vi.fn((fn: () => void) => fn());
+    const cleanups: Array<() => void> = [];
+    let mountedRefs: Array<{ current: unknown }> = [];
+    let currentRefIdx = 0;
+
+    const fakeWindow: Record<string, unknown> = {
+      location: { search: '?autoplay=0' },
+      innerWidth: 1280,
+      innerHeight: 720,
+      parent: { postMessage },
+      React: {
+        createContext: (defaultValue: unknown) => ({
+          Provider: 'CtxProvider',
+          _currentValue: defaultValue,
+        }),
+        useRef: (init: unknown) => {
+          const idx = currentRefIdx++;
+          if (!mountedRefs[idx]) mountedRefs[idx] = { current: init };
+          return mountedRefs[idx];
+        },
+        useLayoutEffect: (fn: () => undefined | (() => void)) => {
+          const cleanup = fn();
+          if (typeof cleanup === 'function') cleanups.push(cleanup);
+        },
+        useEffect: (fn: () => undefined | (() => void)) => {
+          const cleanup = fn();
+          if (typeof cleanup === 'function') cleanups.push(cleanup);
+        },
+        useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
+        useContext: (ctx: { _currentValue: unknown }) => ctx._currentValue,
+        createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({
+          type,
+          props,
+          children,
+        }),
+      },
+      ReactDOM: { flushSync },
+      addEventListener: vi.fn((type: string, listener: MessageListener) => {
+        listeners.set(type, listener);
+      }),
+      requestAnimationFrame: vi.fn(() => 1),
+      cancelAnimationFrame: vi.fn(),
+    };
+
+    const fakeDocument = {
+      readyState: 'complete',
+      body: { style: {} },
+      getElementById: vi.fn(() => null),
+      getAnimations: vi.fn(() => []),
+      addEventListener: vi.fn(),
+    };
+
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+
+    new Function(VIDEO_BRIDGE_SETUP)();
+    vi.runAllTimers();
+
+    const ctrl = fakeWindow['__codesign_video__'] as {
+      getStages: () => VideoStageEntry[];
+      getStageEntry: (id: string) => VideoStageEntry | null;
+      seek: (frame: number, stageId?: string) => number;
+      pause: (stageId?: string) => void;
+      prepareHotSwap: (opts?: { preserveRoot?: boolean }) => void;
+    };
+    const MotionStage = fakeWindow['MotionStage'] as (props: Record<string, unknown>) => {
+      props: Record<string, unknown>;
+    };
+
+    const makeEl = () => {
+      const attrs = new Map<string, string>();
+      return {
+        clientWidth: 400,
+        clientHeight: 240,
+        attrs,
+        setAttribute: vi.fn((k: string, v: string) => {
+          attrs.set(k, v);
+        }),
+        removeAttribute: vi.fn((k: string) => {
+          attrs.delete(k);
+        }),
+        getAnimations: vi.fn(() => []),
+      };
+    };
+
+    const mountTree = (specs: Array<Record<string, unknown>>) => {
+      mountedRefs = [];
+      currentRefIdx = 0;
+      const elements: Array<ReturnType<typeof makeEl>> = [];
+      for (const spec of specs) {
+        const el = makeEl();
+        elements.push(el);
+        mountedRefs[currentRefIdx + 1] = { current: el };
+        MotionStage(spec);
+      }
+      return elements;
+    };
+
+    // Initial mount: unnamed #1, explicit hero (must not advance anonymous counter), unnamed #2
+    const initialEls = mountTree([
+      { fps: 30, durationInFrames: 180 },
+      { id: 'hero', fps: 30, durationInFrames: 240 },
+      { fps: 30, durationInFrames: 150 },
+    ]);
+    expect(ctrl.getStages().map((s) => s.meta.stageId)).toEqual(['stage-1', 'hero', 'stage-2']);
+    expect(initialEls[0]?.attrs.get('data-codesign-motion-stage')).toBe('stage-1');
+    expect(initialEls[1]?.attrs.get('data-codesign-motion-stage')).toBe('hero');
+    expect(initialEls[2]?.attrs.get('data-codesign-motion-stage')).toBe('stage-2');
+
+    // Seek and pause each stage
+    ctrl.seek(88, 'stage-1');
+    ctrl.pause('stage-1');
+    ctrl.seek(123, 'hero');
+    ctrl.pause('hero');
+    ctrl.seek(42, 'stage-2');
+    ctrl.pause('stage-2');
+
+    // Hot swap: insert a new named stage at the top and remount the tree
+    ctrl.prepareHotSwap();
+    while (cleanups.length > 0) cleanups.shift()?.();
+    const swappedEls = mountTree([
+      { id: 'intro', fps: 30, durationInFrames: 120 },
+      { fps: 30, durationInFrames: 180 },
+      { id: 'hero', fps: 30, durationInFrames: 240 },
+      { fps: 30, durationInFrames: 150 },
+    ]);
+
+    expect(ctrl.getStages().map((s) => s.meta.stageId)).toEqual([
+      'intro',
+      'stage-1',
+      'hero',
+      'stage-2',
+    ]);
+    expect(ctrl.getStageEntry('stage-1')?.state).toMatchObject({ frame: 88, playing: false });
+    expect(ctrl.getStageEntry('hero')?.state).toMatchObject({ frame: 123, playing: false });
+    expect(ctrl.getStageEntry('stage-2')?.state).toMatchObject({ frame: 42, playing: false });
+    expect(ctrl.getStageEntry('intro')?.state).toMatchObject({ frame: 0, playing: false });
+    expect(swappedEls[1]?.attrs.get('data-codesign-motion-stage')).toBe('stage-1');
+    expect(swappedEls[3]?.attrs.get('data-codesign-motion-stage')).toBe('stage-2');
+
+    // Collision check: explicit id="stage-1" alongside a newly colliding unnamed stage
+    ctrl.prepareHotSwap();
+    while (cleanups.length > 0) cleanups.shift()?.();
+    mountTree([
+      { id: 'stage-1', fps: 30, durationInFrames: 180 },
+      { fps: 30, durationInFrames: 180 },
+    ]);
+    expect(ctrl.getStages().map((s) => s.meta.stageId)).toEqual(['stage-1', 'stage-1-2']);
+    // Explicit stage-1 retains frame 88; newly colliding unnamed stage gets clean default frame 0
+    expect(ctrl.getStageEntry('stage-1')?.state.frame).toBe(88);
+    expect(ctrl.getStageEntry('stage-1-2')?.state.frame).toBe(0);
+    vi.useRealTimers();
+  });
 });

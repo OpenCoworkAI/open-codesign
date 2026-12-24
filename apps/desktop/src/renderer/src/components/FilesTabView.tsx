@@ -3188,12 +3188,15 @@ export function WorkspaceFilePreview({
                 }}
                 onAskAi={askAi}
                 onSelectAncestor={(selector) => {
-                  if (
-                    !sourceEdit.inspection ||
-                    sourceEdit.busy ||
-                    !sourceEdit.ancestors.some((item) => item.selector === selector)
-                  )
-                    return;
+                  if (!sourceEdit.inspection || sourceEdit.busy) return;
+                  const isAllowedAncestor = sourceEdit.ancestors.some(
+                    (item) => item.selector === selector,
+                  );
+                  const isAllowedChild =
+                    sourceEdit.elementSnapshot?.children?.some(
+                      (child) => child.selector === selector && Boolean(child.targetId),
+                    ) ?? false;
+                  if (!isAllowedAncestor && !isAllowedChild) return;
                   postSourceEditAncestorToPreviewWindow(
                     iframeRef.current?.contentWindow,
                     selector,

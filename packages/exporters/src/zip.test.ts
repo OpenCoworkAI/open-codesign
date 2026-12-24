@@ -340,4 +340,74 @@ describe('exportZip', () => {
       }),
     ).rejects.toMatchObject({ code: 'EXPORTER_ZIP_UNSAFE_PATH' });
   });
+
+  it('preserves generated index.html, README.md, and manifest.json and disambiguates colliding collected assets (#11)', async () => {
+    const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'codesign-zip-collision-')));
+    try {
+      writeFileSync(join(workspace, 'index.html'), '<html><body>WORKSPACE_INDEX</body></html>');
+      writeFileSync(join(workspace, 'README.md'), 'WORKSPACE_README');
+      writeFileSync(join(workspace, 'manifest.json'), '{"name":"workspace-pwa-manifest"}');
+
+      const source = [
+        '<link rel="manifest" href="manifest.json">',
+        '<a href="README.md">Workspace Guide</a>',
+        '<a href="index.html">Original Index</a>',
+        '<main>GENERATED_BODY</main>',
+      ].join('');
+      const dest = join(tempDir, 'collision.zip');
+      await exportZip(source, dest, {
+        assetBasePath: workspace,
+        assetRootPath: workspace,
+        readmeTitle: 'Generated Export Title',
+        assets: [
+          { path: 'INDEX.HTML', content: 'CALLER_OVERRIDE_INDEX' },
+          { path: 'readme.md', content: 'CALLER_OVERRIDE_README' },
+          { path: 'Manifest.JSON', content: '{"override":true}' },
+          { path: 'assets/logo.svg', content: '<svg id="first"/>' },
+          { path: 'assets/LOGO.svg', content: '<svg id="second"/>' },
+        ],
+      });
+
+      // Inspect raw central directory entries via Unzip.onEntry to prove zero duplicates.
+      const { Unzip } = await import('zip-lib');
+      const seenEntries: string[] = [];
+      const extractDir = join(tempDir, 'collision-extracted');
+      await new Unzip({
+        onEntry: (entry) => {
+          seenEntries.push(entry.entryName);
+        },
+      }).extract(dest, extractDir);
+
+      const lowerEntries = seenEntries.map((name) => name.toLowerCase());
+      expect(new Set(lowerEntries).size).toBe(seenEntries.length);
+
+      const exportedIndex = readFileSync(join(extractDir, 'index.html'), 'utf8');
+      expect(exportedIndex).toContain('GENERATED_BODY');
+      expect(exportedIndex).toContain('href="manifest-1.json"');
+      expect(exportedIndex).toContain('href="README-1.md"');
+      expect(exportedIndex).toContain('href="index-1.html"');
+
+      const exportedReadme = readFileSync(join(extractDir, 'README.md'), 'utf8');
+      expect(exportedReadme).toContain('Generated Export Title');
+      expect(exportedReadme).not.toContain('WORKSPACE_README');
+      expect(exportedReadme).not.toContain('CALLER_OVERRIDE_README');
+
+      const exportedManifest = JSON.parse(
+        readFileSync(join(extractDir, 'manifest.json'), 'utf8'),
+      ) as { schemaVersion: number; files: string[] };
+      expect(exportedManifest.schemaVersion).toBe(1);
+      expect(exportedManifest.files).toEqual([...seenEntries].sort((a, b) => a.localeCompare(b)));
+
+      expect(readFileSync(join(extractDir, 'manifest-1.json'), 'utf8')).toBe(
+        '{"name":"workspace-pwa-manifest"}',
+      );
+      expect(readFileSync(join(extractDir, 'README-1.md'), 'utf8')).toBe('WORKSPACE_README');
+      expect(readFileSync(join(extractDir, 'index-1.html'), 'utf8')).toContain('WORKSPACE_INDEX');
+      expect(readFileSync(join(extractDir, 'assets', 'logo.svg'), 'utf8')).toBe(
+        '<svg id="first"/>',
+      );
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
 });

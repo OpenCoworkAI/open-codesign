@@ -48,6 +48,76 @@ interface DesignsSliceActions {
   confirmWorkspaceRebind: CodesignState['confirmWorkspaceRebind'];
 }
 
+function isVisibleDesign(design: CodesignState['designs'][number]): boolean {
+  return !design.designSystemId;
+}
+
+function buildComposerTransitionState(
+  state: CodesignState,
+  nextDesignId: string | null,
+  options?: { clearIncoming?: boolean },
+): Pick<
+  CodesignState,
+  'inputFiles' | 'referenceUrl' | 'inputFilesByDesign' | 'referenceUrlByDesign'
+> {
+  const nextInputFilesByDesign = { ...state.inputFilesByDesign };
+  const nextReferenceUrlByDesign = { ...state.referenceUrlByDesign };
+
+  const outgoingId = state.currentDesignId;
+  if (outgoingId !== null && outgoingId !== nextDesignId) {
+    if (state.inputFiles.length > 0) {
+      nextInputFilesByDesign[outgoingId] = state.inputFiles;
+    } else {
+      delete nextInputFilesByDesign[outgoingId];
+    }
+    if (state.referenceUrl.length > 0) {
+      nextReferenceUrlByDesign[outgoingId] = state.referenceUrl;
+    } else {
+      delete nextReferenceUrlByDesign[outgoingId];
+    }
+  }
+
+  if (nextDesignId !== null && options?.clearIncoming) {
+    delete nextInputFilesByDesign[nextDesignId];
+    delete nextReferenceUrlByDesign[nextDesignId];
+  }
+
+  return {
+    inputFiles:
+      nextDesignId !== null && !options?.clearIncoming
+        ? (nextInputFilesByDesign[nextDesignId] ?? [])
+        : [],
+    referenceUrl:
+      nextDesignId !== null && !options?.clearIncoming
+        ? (nextReferenceUrlByDesign[nextDesignId] ?? '')
+        : '',
+    inputFilesByDesign: nextInputFilesByDesign,
+    referenceUrlByDesign: nextReferenceUrlByDesign,
+  };
+}
+
+function evictDeletedDesignState(state: CodesignState, id: string): Partial<CodesignState> {
+  const previewSourceByDesign = { ...state.previewSourceByDesign };
+  delete previewSourceByDesign[id];
+  const previewSourceRevisionByDesign = { ...state.previewSourceRevisionByDesign };
+  delete previewSourceRevisionByDesign[id];
+  const inputFilesByDesign = { ...state.inputFilesByDesign };
+  delete inputFilesByDesign[id];
+  const referenceUrlByDesign = { ...state.referenceUrlByDesign };
+  delete referenceUrlByDesign[id];
+  const composerDrafts = { ...state.composerDrafts };
+  delete composerDrafts[id];
+  const recentDesignIds = state.recentDesignIds.filter((recentId) => recentId !== id);
+  return {
+    previewSourceByDesign,
+    previewSourceRevisionByDesign,
+    recentDesignIds,
+    inputFilesByDesign,
+    referenceUrlByDesign,
+    composerDrafts,
+  };
+}
+
 function buildSelectedDesignState(
   state: CodesignState,
   input: {
@@ -60,6 +130,7 @@ function buildSelectedDesignState(
   return {
     currentDesignId: input.designId,
     ...projectGenerationForDesign(state, input.designId),
+    ...buildComposerTransitionState(state, input.designId),
     previewSource: input.previewSource,
     previewSourceByDesign: input.pool.cache,
     recentDesignIds: input.pool.recent,
@@ -82,6 +153,7 @@ function buildSelectedDesignState(
         ? [...DEFAULT_CANVAS_TABS, { kind: 'file', path: input.sourcePath }]
         : DEFAULT_CANVAS_TABS,
     activeCanvasTab: 0,
+    canvasTabsRevision: state.canvasTabsRevision + 1,
   };
 }
 
@@ -96,6 +168,7 @@ function buildFreshDesignState(state: CodesignState, designId: string): Partial<
   return {
     currentDesignId: designId,
     ...projectGenerationForDesign(state, designId),
+    ...buildComposerTransitionState(state, designId, { clearIncoming: true }),
     previewSource: null,
     errorMessage: null,
     iframeErrors: [],
@@ -113,6 +186,7 @@ function buildFreshDesignState(state: CodesignState, designId: string): Partial<
     currentSnapshotId: null,
     canvasTabs: DEFAULT_CANVAS_TABS,
     activeCanvasTab: 0,
+    canvasTabsRevision: state.canvasTabsRevision + 1,
   };
 }
 
@@ -125,7 +199,7 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
 
   async function initializeCurrentDesign(): Promise<void> {
     await get().loadDesigns();
-    const designs = get().designs.filter((d) => !d.designSystemId);
+    const designs = get().designs.filter(isVisibleDesign);
     if (get().currentDesignId !== null) return;
 
     if (designs.length > 0) {
@@ -215,6 +289,8 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
       const epoch = ++selectionEpoch;
       const state = get();
       if (state.currentDesignId === id) {
+        const sourceRevAtStart = state.previewSourceRevisionByDesign[id] ?? 0;
+        const sourceAtStart = state.previewSource;
         set({ designsViewOpen: false });
         void (async () => {
           try {
@@ -227,10 +303,14 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
               Boolean(get().designs.find((d) => d.id === id)?.designSystemId),
             );
             if (!isCurrentSelection(epoch, id)) return;
-            if (fresh !== null && fresh.content !== get().previewSource) {
+            const current = get();
+            const sourceFresh =
+              (current.previewSourceRevisionByDesign[id] ?? 0) === sourceRevAtStart &&
+              current.previewSource === sourceAtStart;
+            if (sourceFresh && fresh !== null && fresh.content !== current.previewSource) {
               const refreshed = recordPreviewSourceInPool(
-                get().previewSourceByDesign,
-                get().recentDesignIds,
+                current.previewSourceByDesign,
+                current.recentDesignIds,
                 id,
                 fresh.content,
               );
@@ -287,6 +367,12 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
         );
         void get().loadChatForCurrentDesign();
         void get().loadCommentsForCurrentDesign();
+        const afterWarmSelect = get();
+        const sourceRevAtStart = afterWarmSelect.previewSourceRevisionByDesign[id] ?? 0;
+        const sourceAtStart = afterWarmSelect.previewSource;
+        const tabsRevAtStart = afterWarmSelect.canvasTabsRevision;
+        const tabsAtStart = afterWarmSelect.canvasTabs;
+        const activeTabAtStart = afterWarmSelect.activeCanvasTab;
         void (async () => {
           try {
             const snapshots = await window.codesign?.snapshots.list(id);
@@ -299,9 +385,19 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
             );
             if (!isCurrentSelection(epoch, id)) return;
             if (fresh !== null) {
-              const contentChanged = fresh.content !== get().previewSource;
-              const currentTabs = get().canvasTabs;
+              const current = get();
+              const sourceFresh =
+                (current.previewSourceRevisionByDesign[id] ?? 0) === sourceRevAtStart &&
+                current.previewSource === sourceAtStart;
+              const tabsFresh =
+                current.canvasTabsRevision === tabsRevAtStart &&
+                current.canvasTabs === tabsAtStart &&
+                current.activeCanvasTab === activeTabAtStart;
+              const contentChanged = sourceFresh && fresh.content !== current.previewSource;
+              const currentTabs = current.canvasTabs;
               const needsTabPathFix =
+                sourceFresh &&
+                tabsFresh &&
                 currentTabs.length === 2 &&
                 currentTabs[0]?.kind === 'files' &&
                 currentTabs[1]?.kind === 'file' &&
@@ -310,8 +406,8 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
               if (contentChanged || needsTabPathFix) {
                 const refreshed = contentChanged
                   ? recordPreviewSourceInPool(
-                      get().previewSourceByDesign,
-                      get().recentDesignIds,
+                      current.previewSourceByDesign,
+                      current.recentDesignIds,
                       id,
                       fresh.content,
                     )
@@ -355,6 +451,12 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
       );
       void get().loadChatForCurrentDesign();
       void get().loadCommentsForCurrentDesign();
+      const afterColdSelect = get();
+      const sourceRevAtStart = afterColdSelect.previewSourceRevisionByDesign[id] ?? 0;
+      const sourceAtStart = afterColdSelect.previewSource;
+      const tabsRevAtStart = afterColdSelect.canvasTabsRevision;
+      const tabsAtStart = afterColdSelect.canvasTabs;
+      const activeTabAtStart = afterColdSelect.activeCanvasTab;
       void (async () => {
         try {
           const snapshots = await window.codesign?.snapshots.list(id);
@@ -366,9 +468,18 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
             Boolean(get().designs.find((d) => d.id === id)?.designSystemId),
           );
           if (!isCurrentSelection(epoch, id)) return;
+          const current = get();
+          const sourceFresh =
+            (current.previewSourceRevisionByDesign[id] ?? 0) === sourceRevAtStart &&
+            current.previewSource === sourceAtStart;
+          const tabsFresh =
+            current.canvasTabsRevision === tabsRevAtStart &&
+            current.canvasTabs === tabsAtStart &&
+            current.activeCanvasTab === activeTabAtStart;
+          if (!sourceFresh) return;
           const refreshed = recordPreviewSourceInPool(
-            get().previewSourceByDesign,
-            get().recentDesignIds,
+            current.previewSourceByDesign,
+            current.recentDesignIds,
             id,
             source?.content ?? null,
           );
@@ -376,10 +487,14 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
             previewSource: source?.content ?? null,
             previewSourceByDesign: refreshed.cache,
             recentDesignIds: refreshed.recent,
-            canvasTabs: source
-              ? [...DEFAULT_CANVAS_TABS, { kind: 'file', path: source.path }]
-              : DEFAULT_CANVAS_TABS,
-            activeCanvasTab: 0,
+            ...(tabsFresh
+              ? {
+                  canvasTabs: source
+                    ? [...DEFAULT_CANVAS_TABS, { kind: 'file', path: source.path }]
+                    : DEFAULT_CANVAS_TABS,
+                  activeCanvasTab: 0,
+                }
+              : {}),
           });
         } catch (err) {
           if (!isCurrentSelection(epoch, id)) return;
@@ -474,24 +589,31 @@ export function makeDesignsSlice(set: SetState, get: GetState): DesignsSliceActi
           nextFired.delete(id);
           set({ autoPolishFired: nextFired });
         }
-        const wasCurrent = get().currentDesignId === id;
+        set((s) => evictDeletedDesignState(s, id));
         await get().loadDesigns();
-        if (wasCurrent) {
+        set((s) => evictDeletedDesignState(s, id));
+        if (get().currentDesignId === id) {
           selectionEpoch += 1;
-          const remaining = get().designs;
-          set({
+          const remaining = get().designs.filter((d) => d.id !== id && isVisibleDesign(d));
+          set((s) => ({
+            ...evictDeletedDesignState(s, id),
             currentDesignId: null,
             previewSource: null,
+            inputFiles: [],
+            referenceUrl: '',
             canvasTabs: DEFAULT_CANVAS_TABS,
             activeCanvasTab: 0,
-          });
+            canvasTabsRevision: s.canvasTabsRevision + 1,
+          }));
           if (remaining.length > 0 && remaining[0]) {
             await get().switchDesign(remaining[0].id);
           } else {
             await get().createNewDesign();
           }
         }
-        set({ designToDelete: null });
+        set((s) => ({
+          designToDelete: s.designToDelete?.id === id ? null : s.designToDelete,
+        }));
         get().pushToast({ variant: 'info', title: tr('projects.notifications.deleted') });
       } catch (err) {
         const msg = err instanceof Error ? err.message : tr('errors.unknown');

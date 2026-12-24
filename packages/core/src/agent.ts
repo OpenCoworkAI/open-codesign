@@ -22,6 +22,7 @@
 import {
   Agent,
   type AgentEvent,
+  type AgentLoopConfig,
   type AgentMessage,
   type AgentTool,
 } from '@earendil-works/pi-agent-core';
@@ -164,6 +165,33 @@ export interface GenerateViaAgentDeps {
   onAggressivePrune?: (() => void) | undefined;
   /** Called after the agent finishes with the full conversation messages. */
   onComplete?: ((messages: AgentMessage[]) => void) | undefined;
+}
+
+interface AgentWithLoopConfig {
+  createLoopConfig?: (options?: { skipInitialSteeringPoll?: boolean }) => AgentLoopConfig;
+}
+
+/**
+ * Wires pi-agent-core's native `shouldStopAfterTurn` loop hook onto an `Agent`
+ * instance so turn-boundary halts (cancellation, repair cap, tool-loop guard)
+ * terminate cleanly without throwing inside a `subscribe()` listener — which
+ * would otherwise trigger `Agent.handleRunFailure()` and emit a synthetic empty
+ * error assistant message plus a duplicate `turn_end` event.
+ */
+function attachShouldStopAfterTurn(
+  agent: Agent,
+  shouldStopAfterTurn: NonNullable<AgentLoopConfig['shouldStopAfterTurn']>,
+): void {
+  const target = agent as unknown as AgentWithLoopConfig;
+  const original = target.createLoopConfig;
+  if (typeof original !== 'function') return;
+  target.createLoopConfig = function createLoopConfigWithStop(options) {
+    const config = original.call(this, options);
+    return {
+      ...config,
+      shouldStopAfterTurn,
+    };
+  };
 }
 
 /**
@@ -416,8 +444,6 @@ async function generateViaAgentInternal(
   // original lets the post-agent branch rethrow it as-is, so the renderer
   // sees the same code the initial IPC-level resolution would emit.
   let capturedGetApiKeyError: unknown = null;
-  let turnBoundaryHalt: CodesignError | null = null;
-  const agentsWithEndEvent = new WeakSet<Agent>();
   const forwardAgentEvent = (event: AgentEvent): void => {
     deps.activeMessages?.handleEvent(event, () => {
       resourceState.lastDone = null;
@@ -524,27 +550,17 @@ async function generateViaAgentInternal(
           }
         : {}),
     });
+    const shouldStopRun = (): boolean => Boolean(input.signal?.aborted) || runHalted();
+    attachShouldStopAfterTurn(retryAgent, () => {
+      if (!shouldStopRun()) return false;
+      retryAgent.clearAllQueues();
+      return true;
+    });
     retryAgent.subscribe((event) => {
-      if (event.type === 'agent_end') agentsWithEndEvent.add(retryAgent);
       forwardAgentEvent(event);
-      if (event.type === 'turn_end') {
-        assertNotCancelled();
-        // Agent does not expose the low-level shouldStopAfterTurn hook. Fail the
-        // settled batch at its native event boundary, before pi drains queues.
-        if (repairLimitReached()) {
-          turnBoundaryHalt = new CodesignError(
-            'Done repair limit reached',
-            ERROR_CODES.GENERATION_INCOMPLETE,
-          );
-          throw turnBoundaryHalt;
-        }
-        if (toolLoop.halt !== null) {
-          turnBoundaryHalt = new CodesignError(
-            formatToolLoopIncomplete(toolLoop.halt),
-            ERROR_CODES.GENERATION_INCOMPLETE,
-          );
-          throw turnBoundaryHalt;
-        }
+      if (event.type === 'turn_end' && shouldStopRun()) {
+        retryAgent.clearAllQueues();
+        if (input.signal?.aborted) retryAgent.abort();
       }
     });
     deps.activeMessages?.bind(retryAgent);
@@ -554,25 +570,15 @@ async function generateViaAgentInternal(
   let agent = createRetryAgent(budgetedHistory);
   const admitRun = async (target: Agent, run: () => Promise<void>): Promise<void> => {
     assertNotCancelled();
-    const abort = () => target.abort();
+    const abort = () => {
+      target.clearAllQueues();
+      target.abort();
+    };
     input.signal?.addEventListener('abort', abort, { once: true });
-    let controlledHalt = false;
     try {
       assertNotCancelled();
-      try {
-        await run();
-      } catch (err) {
-        // pi now propagates listener exceptions. Our own turn-boundary halt
-        // still needs transcript completion before the normal incomplete result.
-        if (turnBoundaryHalt === null || err !== turnBoundaryHalt) throw err;
-        controlledHalt = true;
-      }
+      await run();
       await target.waitForIdle();
-      if (controlledHalt && !agentsWithEndEvent.has(target)) {
-        // The subscriber exception also bypasses pi's native agent_end event.
-        agentsWithEndEvent.add(target);
-        forwardAgentEvent({ type: 'agent_end', messages: target.state.messages });
-      }
       assertNotCancelled();
     } finally {
       input.signal?.removeEventListener('abort', abort);

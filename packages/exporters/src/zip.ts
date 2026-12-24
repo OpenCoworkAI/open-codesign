@@ -3,10 +3,12 @@ import {
   collectLocalAssetsFromHtml,
   type LocalAssetOptions,
   readCanonicalWorkspaceFile,
+  rewriteCssLocalAssetReferences,
   rewriteHtmlLocalAssetReferences,
 } from './assets';
 import { buildHtmlDocument } from './html';
 import type { ExportResult } from './index';
+import { removeTempDirBestEffort } from './rendered-html';
 
 export interface ZipAsset {
   /** Path inside the archive, e.g. `assets/logo.svg`. */
@@ -70,32 +72,30 @@ export async function exportZip(
 
   const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codesign-zip-'));
   try {
-    const collectedAssets =
-      (opts.collectLocalAssets ?? true)
-        ? await collectLocalAssetsFromHtml(artifactSource, opts)
-        : [];
-    const exportSource =
-      (opts.collectLocalAssets ?? true)
-        ? rewriteHtmlLocalAssetReferences(artifactSource, opts)
-        : artifactSource;
-    const exportHtml = buildHtmlDocument(exportSource, {
-      prettify: false,
-      sourcePath: opts.sourcePath,
-    });
+    const stagingResolved = path.resolve(stagingDir);
+    const normalizeArchivePath = (rawPath: string): string => {
+      // Normalize backslashes first: on POSIX `path.resolve` treats `\` as a
+      // literal char, so a Windows-style ZIP entry like `..\..\etc\passwd`
+      // would slip past the containment check unless rewritten to `/`.
+      const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      const localPath = path.resolve(stagingDir, normalized);
+      const rel = path.relative(stagingResolved, localPath);
+      if (!normalized || !rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new CodesignError(
+          `ZIP export rejected unsafe asset path: ${rawPath}`,
+          ERROR_CODES.EXPORTER_ZIP_UNSAFE_PATH,
+        );
+      }
+      return rel.replace(/\\/g, '/');
+    };
 
-    const indexPath = path.join(stagingDir, 'index.html');
-    await fs.writeFile(indexPath, exportHtml, 'utf8');
+    // Reserve generated root entries up front (case-insensitively) so neither
+    // collected workspace files nor caller-supplied assets can overwrite or
+    // duplicate generated `index.html`, `README.md`, or `manifest.json`.
+    const claimedKeys = new Set<string>(['index.html', 'readme.md', 'manifest.json']);
+    const plannedEntries: Array<{ path: string; content: Buffer | string }> = [];
 
-    const generatedAt = new Date().toISOString();
-    const readme = README_TEMPLATE(opts.readmeTitle ?? 'open-codesign export', generatedAt);
-    const readmePath = path.join(stagingDir, 'README.md');
-    await fs.writeFile(readmePath, readme, 'utf8');
-
-    const zip = new Zip();
-    zip.addFile(indexPath, 'index.html');
-    zip.addFile(readmePath, 'README.md');
-
-    const designMdAssets: ZipAsset[] = [];
+    let designMdBytes: Buffer | null = null;
     if (opts.assetRootPath) {
       try {
         const designMdFile = await readCanonicalWorkspaceFile(
@@ -103,7 +103,9 @@ export async function exportZip(
           opts.assetRootPath,
         );
         if (designMdFile !== null) {
-          designMdAssets.push({
+          designMdBytes = designMdFile.content;
+          claimedKeys.add('design.md');
+          plannedEntries.push({
             path: 'DESIGN.md',
             content: designMdFile.content.toString('utf8'),
           });
@@ -112,68 +114,118 @@ export async function exportZip(
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       }
     }
-    const sourceAssets: ZipAsset[] =
-      (opts.includeSource ?? true)
-        ? [
-            {
-              path: sourceArchivePath(opts.sourcePath ?? 'App.jsx'),
-              content: artifactSource,
-            },
-          ]
+
+    if (opts.includeSource ?? true) {
+      const sourcePath = sourceArchivePath(opts.sourcePath ?? 'App.jsx');
+      claimedKeys.add(sourcePath.toLowerCase());
+      plannedEntries.push({
+        path: sourcePath,
+        content: artifactSource,
+      });
+    }
+
+    const collectedAssets =
+      (opts.collectLocalAssets ?? true)
+        ? await collectLocalAssetsFromHtml(artifactSource, opts)
         : [];
-    const manifestFiles = [
-      'index.html',
-      'README.md',
-      'manifest.json',
-      ...collectedAssets.map((asset) => asset.path),
-      ...designMdAssets.map((asset) => asset.path),
-      ...sourceAssets.map((asset) => asset.path),
-      ...(opts.assets ?? []).map((asset) => asset.path.replace(/\\/g, '/').replace(/^\/+/, '')),
-    ]
-      .filter((file, index, list) => file.length > 0 && list.indexOf(file) === index)
-      .sort((a, b) => a.localeCompare(b));
-    const manifest: ZipAsset = {
-      path: 'manifest.json',
-      content: `${JSON.stringify(
-        {
-          schemaVersion: 1,
-          generatedAt,
-          sourcePath: opts.sourcePath ?? 'App.jsx',
-          files: manifestFiles,
-        },
-        null,
-        2,
-      )}\n`,
-    };
-    const assets = [
-      ...collectedAssets,
-      ...designMdAssets,
-      ...sourceAssets,
-      manifest,
-      ...(opts.assets ?? []),
-    ];
-    if (assets.length > 0) {
-      const stagingResolved = path.resolve(stagingDir);
-      const written = new Set<string>();
-      for (const asset of assets) {
-        // Normalize backslashes first: on POSIX `path.resolve` treats `\` as a
-        // literal char, so a Windows-style ZIP entry like `..\..\etc\passwd`
-        // would slip past the containment check unless rewritten to `/`.
-        const normalized = asset.path.replace(/\\/g, '/').replace(/^\/+/, '');
-        if (written.has(normalized)) continue;
-        const localPath = path.resolve(stagingDir, normalized);
-        const rel = path.relative(stagingResolved, localPath);
-        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-          throw new CodesignError(
-            `ZIP export rejected unsafe asset path: ${asset.path}`,
-            ERROR_CODES.EXPORTER_ZIP_UNSAFE_PATH,
-          );
-        }
-        await fs.mkdir(path.dirname(localPath), { recursive: true });
-        await fs.writeFile(localPath, asset.content);
-        zip.addFile(localPath, normalized);
-        written.add(normalized);
+    const pathRewrites = new Map<string, string>();
+    const plannedCollected: Array<{
+      originalPath: string;
+      archivePath: string;
+      content: Buffer;
+    }> = [];
+
+    for (const asset of collectedAssets) {
+      const normalized = normalizeArchivePath(asset.path);
+      const key = normalized.toLowerCase();
+      if (
+        key === 'design.md' &&
+        designMdBytes !== null &&
+        Buffer.compare(asset.content, designMdBytes) === 0
+      ) {
+        continue;
       }
+      if (claimedKeys.has(key)) {
+        const disambiguated = allocateUniqueArchivePath(normalized, claimedKeys);
+        claimedKeys.add(disambiguated.toLowerCase());
+        pathRewrites.set(asset.path, disambiguated);
+        plannedCollected.push({
+          originalPath: asset.path,
+          archivePath: disambiguated,
+          content: asset.content,
+        });
+      } else {
+        claimedKeys.add(key);
+        plannedCollected.push({
+          originalPath: asset.path,
+          archivePath: normalized,
+          content: asset.content,
+        });
+      }
+    }
+
+    for (const item of plannedCollected) {
+      let content: Buffer | string = item.content;
+      if (pathRewrites.size > 0 && path.extname(item.archivePath).toLowerCase() === '.css') {
+        content = rewriteCssLocalAssetReferences(
+          item.content.toString('utf8'),
+          opts,
+          item.originalPath,
+          pathRewrites,
+        );
+      }
+      plannedEntries.push({ path: item.archivePath, content });
+    }
+
+    for (const asset of opts.assets ?? []) {
+      const normalized = normalizeArchivePath(asset.path);
+      const key = normalized.toLowerCase();
+      if (claimedKeys.has(key)) continue;
+      claimedKeys.add(key);
+      plannedEntries.push({ path: normalized, content: asset.content });
+    }
+
+    const exportSource =
+      (opts.collectLocalAssets ?? true)
+        ? rewriteHtmlLocalAssetReferences(artifactSource, opts, pathRewrites)
+        : artifactSource;
+    const exportHtml = buildHtmlDocument(exportSource, {
+      prettify: false,
+      sourcePath: opts.sourcePath,
+    });
+
+    const generatedAt = new Date().toISOString();
+    const readme = README_TEMPLATE(opts.readmeTitle ?? 'open-codesign export', generatedAt);
+
+    const nonManifestEntries: Array<{ path: string; content: Buffer | string }> = [
+      { path: 'index.html', content: exportHtml },
+      { path: 'README.md', content: readme },
+      ...plannedEntries,
+    ];
+    const manifestFiles = [...nonManifestEntries.map((entry) => entry.path), 'manifest.json'].sort(
+      (a, b) => a.localeCompare(b),
+    );
+    const manifestContent = `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        generatedAt,
+        sourcePath: opts.sourcePath ?? 'App.jsx',
+        files: manifestFiles,
+      },
+      null,
+      2,
+    )}\n`;
+    const finalEntries: Array<{ path: string; content: Buffer | string }> = [
+      ...nonManifestEntries,
+      { path: 'manifest.json', content: manifestContent },
+    ];
+
+    const zip = new Zip();
+    for (const entry of finalEntries) {
+      const localPath = path.resolve(stagingDir, entry.path);
+      await fs.mkdir(path.dirname(localPath), { recursive: true });
+      await fs.writeFile(localPath, entry.content);
+      zip.addFile(localPath, entry.path);
     }
 
     await zip.archive(destinationPath);
@@ -187,8 +239,24 @@ export async function exportZip(
       { cause: err },
     );
   } finally {
-    await fs.rm(stagingDir, { recursive: true, force: true });
+    await removeTempDirBestEffort(stagingDir);
   }
+}
+
+function allocateUniqueArchivePath(candidate: string, claimedKeys: ReadonlySet<string>): string {
+  const slash = candidate.lastIndexOf('/');
+  const dir = slash >= 0 ? candidate.slice(0, slash + 1) : '';
+  const base = slash >= 0 ? candidate.slice(slash + 1) : candidate;
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const ext = dot > 0 ? base.slice(dot) : '';
+  let suffix = 1;
+  let next = `${dir}${stem}-${suffix}${ext}`;
+  while (claimedKeys.has(next.toLowerCase())) {
+    suffix += 1;
+    next = `${dir}${stem}-${suffix}${ext}`;
+  }
+  return next;
 }
 
 function sourceArchivePath(sourcePath: string): string {

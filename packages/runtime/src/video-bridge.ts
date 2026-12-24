@@ -480,6 +480,20 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     return raw.replace(/[\\r\\n\\t\\0]+/g, ' ').trim().slice(0, 120);
   }
 
+  function hasExplicitStageId(raw, reserveEmbedded) {
+    var cleaned = sanitizeStageLabel(raw);
+    if (!cleaned.length) return false;
+    if (reserveEmbedded && (cleaned === ROOT_STAGE_ID || cleaned === '*')) {
+      return false;
+    }
+    return true;
+  }
+
+  function nextAnonymousStageId() {
+    autoStageSeq += 1;
+    return 'stage-' + autoStageSeq;
+  }
+
   function sanitizeStageId(raw, fallback, reserveEmbedded) {
     var cleaned = sanitizeStageLabel(raw);
     if (cleaned.length > 0) {
@@ -933,8 +947,10 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
   }
 
   function allocateUniqueStageId(desiredId, ctrl) {
-    var fallback = ctrl && ctrl.mode === 'full' ? ROOT_STAGE_ID : 'stage-' + (++autoStageSeq);
-    var base = sanitizeStageId(desiredId, fallback, !ctrl || ctrl.mode !== 'full');
+    var isFull = ctrl && ctrl.mode === 'full';
+    var base = hasExplicitStageId(desiredId, !isFull)
+      ? sanitizeStageLabel(desiredId)
+      : (isFull ? ROOT_STAGE_ID : nextAnonymousStageId());
     if (!registry.byId[base] || registry.byId[base] === ctrl) {
       return base;
     }
@@ -954,6 +970,7 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       return ctrl.id;
     }
     var assignedId = allocateUniqueStageId(desiredId, ctrl);
+    var idChanged = ctrl.id !== assignedId;
     ctrl.id = assignedId;
     if (ctrl.meta.stageId !== assignedId) {
       ctrl.meta = Object.assign({}, ctrl.meta, { stageId: assignedId });
@@ -962,9 +979,21 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       var saved = registry.hotSwapFrames[assignedId];
       delete registry.hotSwapFrames[assignedId];
       var maxFrame = Math.max(0, ctrl.meta.durationInFrames - 1);
-      ctrl.frame = Math.min(maxFrame, Math.max(0, Math.round(saved.frame)));
+      var nextFrame = Math.min(maxFrame, Math.max(0, Math.round(saved.frame)));
+      var frameChanged = ctrl.frame !== nextFrame;
+      ctrl.frame = nextFrame;
       ctrl.playing = isEditModePaused() ? false : Boolean(saved.playing);
+      if (frameChanged) notifyStageFrame(ctrl);
       syncWebAnimationsForStage(ctrl, ctrl.frame);
+    } else if (idChanged) {
+      var resetFrame = hasInitialFrame
+        ? Math.min(Math.max(0, ctrl.meta.durationInFrames - 1), parsedInitialFrame)
+        : (headless && ctrl.meta.posterFrame !== undefined ? ctrl.meta.posterFrame : 0);
+      if (ctrl.frame !== resetFrame) {
+        ctrl.frame = resetFrame;
+        notifyStageFrame(ctrl);
+      }
+      ctrl.playing = isEditModePaused() ? false : defaultAutoplay;
     } else if (isEditModePaused()) {
       ctrl.playing = false;
     }
@@ -1259,14 +1288,16 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     });
   }
 
-  function prepareHotSwap() {
-    var saved = Object.create(null);
+  function prepareHotSwap(options) {
+    var preserveRoot = Boolean(options && options.preserveRoot);
+    var saved = Object.assign(Object.create(null), registry.hotSwapFrames);
     for (var i = 0; i < registry.stages.length; i++) {
       var st = registry.stages[i];
       if (!st || !st.id) continue;
       saved[st.id] = { frame: st.frame, playing: st.playing };
     }
     registry.hotSwapFrames = saved;
+    autoStageSeq = 0;
     if (registry.hotSwapTimer !== null) {
       clearTimeout(registry.hotSwapTimer);
       registry.hotSwapTimer = null;
@@ -1275,11 +1306,13 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
       registry.hotSwapFrames = Object.create(null);
       registry.hotSwapTimer = null;
     }, 2000);
-    if (registry.rootStage && registry.rootStage.registered) {
-      unregisterStage(registry.rootStage);
+    if (!preserveRoot) {
+      if (registry.rootStage && registry.rootStage.registered) {
+        unregisterStage(registry.rootStage);
+      }
+      registry.rootStage = null;
+      resetViewportStageFit();
     }
-    registry.rootStage = null;
-    resetViewportStageFit();
   }
 
   // --- MIT Animation Primitives ---
@@ -1517,7 +1550,9 @@ export const VIDEO_BRIDGE_SETUP = `(function() {
     var hasExplicitH = p.height !== undefined && p.height !== null && Number.isFinite(Number(p.height));
 
     if (!ctrlRef.current) {
-      var initialId = sanitizeStageId(p.id, 'stage-' + (++autoStageSeq), true);
+      var initialId = hasExplicitStageId(p.id, true)
+        ? sanitizeStageLabel(p.id)
+        : nextAnonymousStageId();
       ctrlRef.current = createStageController({
         width: hasExplicitW ? Number(p.width) : 0,
         height: hasExplicitH ? Number(p.height) : 0,

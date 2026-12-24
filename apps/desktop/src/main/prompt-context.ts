@@ -93,6 +93,7 @@ function sniffImageMimeType(buffer: Buffer): string | null {
 const MAX_ATTACHMENT_CHARS = 6_000;
 const MAX_TEXT_ATTACHMENT_BYTES = 256_000;
 const MAX_BINARY_ATTACHMENT_BYTES = 10_000_000; // 10MB - images get a full read for the data URL, Office documents a full read for their text; other binary files stay filename-only
+const ATTACHMENT_READ_CHUNK_BYTES = 64 * 1024;
 // Only MAX_ATTACHMENT_CHARS of a document reach the prompt, so these bound the work of reading it,
 // not what the model sees. They are the attachment's own numbers: the Files tab preview keeps its own.
 const DOCUMENT_ATTACHMENT_LIMITS: DocumentTextLimits = {
@@ -586,6 +587,77 @@ interface AttachmentReadResult {
   mounted?: MountedReferenceEntry | undefined;
 }
 
+interface ReadableFileHandle {
+  read: Awaited<ReturnType<typeof open>>['read'];
+}
+
+interface BoundedHandleReadResult {
+  buffer: Buffer;
+  exceededLimit: boolean;
+}
+
+async function readHandlePrefix(handle: ReadableFileHandle, maxBytes: number): Promise<Buffer> {
+  const buf = Buffer.allocUnsafe(maxBytes);
+  let total = 0;
+  while (total < maxBytes) {
+    const { bytesRead } = await handle.read(buf, total, maxBytes - total, total);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  return buf.subarray(0, total);
+}
+
+/**
+ * Read from an already-opened handle in bounded chunks up to EOF or `maxBytes + 1`
+ * bytes so short reads never truncate content and files that grow past `maxBytes`
+ * (including concurrently after `stat()`) are rejected cleanly without unbounded allocation.
+ */
+export async function readAttachmentHandleBounded(
+  handle: ReadableFileHandle,
+  maxBytes: number,
+  startOffset = 0,
+  prefix: Buffer = Buffer.alloc(0),
+): Promise<BoundedHandleReadResult> {
+  if (prefix.length > maxBytes) {
+    return { buffer: Buffer.alloc(0), exceededLimit: true };
+  }
+  const chunks: Buffer[] = prefix.length > 0 ? [prefix] : [];
+  let totalBytes = prefix.length;
+  let position = startOffset;
+  const targetBytes = maxBytes + 1;
+
+  while (totalBytes < targetBytes) {
+    const remaining = targetBytes - totalBytes;
+    const chunkSize = Math.min(ATTACHMENT_READ_CHUNK_BYTES, remaining);
+    const chunk = Buffer.allocUnsafe(chunkSize);
+    const { bytesRead } = await handle.read(chunk, 0, chunkSize, position);
+    if (bytesRead === 0) {
+      break;
+    }
+    position += bytesRead;
+    totalBytes += bytesRead;
+    if (totalBytes > maxBytes) {
+      return { buffer: Buffer.alloc(0), exceededLimit: true };
+    }
+    chunks.push(chunk.subarray(0, bytesRead));
+  }
+
+  const singleChunk = chunks.length === 1 ? chunks[0] : undefined;
+  return {
+    buffer: singleChunk !== undefined ? singleChunk : Buffer.concat(chunks, totalBytes),
+    exceededLimit: false,
+  };
+}
+
+function attachmentTooLargeError(name: string, sizeLabel: string, isText: boolean): CodesignError {
+  return new CodesignError(
+    isText
+      ? `Text attachment "${name}" is too large (${sizeLabel}). Maximum is ${MAX_TEXT_ATTACHMENT_BYTES} bytes.`
+      : `Binary attachment "${name}" is too large (${sizeLabel}). Maximum is ${MAX_BINARY_ATTACHMENT_BYTES / 1_000_000}MB.`,
+    ERROR_CODES.ATTACHMENT_TOO_LARGE,
+  );
+}
+
 async function readDocumentAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
@@ -601,14 +673,18 @@ async function readDocumentAttachment(
     promptPath = opened.promptPath;
     const { size } = await handle.stat();
     if (size > MAX_BINARY_ATTACHMENT_BYTES) {
-      throw new CodesignError(
-        `Binary attachment "${file.name}" is too large (${size} bytes). Maximum is ${MAX_BINARY_ATTACHMENT_BYTES / 1_000_000}MB.`,
-        ERROR_CODES.ATTACHMENT_TOO_LARGE,
-      );
+      throw attachmentTooLargeError(file.name, `${size} bytes`, false);
     }
-    bytes = await handle.readFile();
+    const readResult = await readAttachmentHandleBounded(handle, MAX_BINARY_ATTACHMENT_BYTES);
+    if (readResult.exceededLimit) {
+      throw attachmentTooLargeError(file.name, `>${MAX_BINARY_ATTACHMENT_BYTES} bytes`, false);
+    }
+    bytes = readResult.buffer;
   } catch (error) {
     if (error instanceof CodesignError) throw error;
+    if (handle === null && file.size > MAX_BINARY_ATTACHMENT_BYTES) {
+      throw attachmentTooLargeError(file.name, `${file.size} bytes`, false);
+    }
     throw new CodesignError(
       `Failed to read attachment "${file.path}"`,
       ERROR_CODES.ATTACHMENT_READ_FAILED,
@@ -697,14 +773,6 @@ async function readAttachment(
   const maxFileBytes = isKnownTextExtension
     ? MAX_TEXT_ATTACHMENT_BYTES
     : MAX_BINARY_ATTACHMENT_BYTES;
-  if (file.size > maxFileBytes) {
-    throw new CodesignError(
-      isKnownTextExtension
-        ? `Text attachment "${file.name}" is too large (${file.size} bytes). Maximum is ${MAX_TEXT_ATTACHMENT_BYTES} bytes.`
-        : `Binary attachment "${file.name}" is too large (${file.size} bytes). Maximum is ${MAX_BINARY_ATTACHMENT_BYTES / 1_000_000}MB.`,
-      ERROR_CODES.ATTACHMENT_TOO_LARGE,
-    );
-  }
 
   const documentFormat = DOCUMENT_FORMATS[extension];
   if (documentFormat !== undefined) {
@@ -721,51 +789,58 @@ async function readAttachment(
     promptPath = opened.promptPath;
     inWorkspace = opened.inWorkspace;
 
+    const { size: actualSize } = await handle.stat();
+    if (actualSize > maxFileBytes) {
+      throw attachmentTooLargeError(file.name, `${actualSize} bytes`, isKnownTextExtension);
+    }
+
     // Always read a small probe first to detect if it's actually text
-    const probeBytes = 512;
-    const probeBuffer = Buffer.alloc(probeBytes);
-    const { bytesRead: probeRead } = await handle.read(probeBuffer, 0, probeBytes, 0);
-    const probe = probeBuffer.subarray(0, probeRead);
+    const probe = await readHandlePrefix(handle, 512);
 
     const looksText = isProbablyText(probe, extension);
-    if (looksText && file.size > MAX_TEXT_ATTACHMENT_BYTES) {
+    if (looksText && actualSize > MAX_TEXT_ATTACHMENT_BYTES) {
       // Any file that looks like text must obey the text size limit regardless of extension
-      throw new CodesignError(
-        `Text attachment "${file.name}" is too large (${file.size} bytes). Maximum is ${MAX_TEXT_ATTACHMENT_BYTES} bytes.`,
-        ERROR_CODES.ATTACHMENT_TOO_LARGE,
-      );
+      throw attachmentTooLargeError(file.name, `${actualSize} bytes`, true);
     }
 
     if (!looksText) {
       // Read the full binary when the extension is a known image OR the probe
       // looks like image bytes (clipboard pastes sometimes lack a useful name).
       if (imageMimeType || sniffImageMimeType(probe) !== null) {
-        const length = Math.max(
-          1,
-          Math.min(file.size || MAX_BINARY_ATTACHMENT_BYTES, maxFileBytes),
+        const readResult = await readAttachmentHandleBounded(
+          handle,
+          MAX_BINARY_ATTACHMENT_BYTES,
+          probe.length,
+          probe,
         );
-        const fullBuffer = Buffer.alloc(length);
-        const { bytesRead } = await handle.read(fullBuffer, 0, fullBuffer.length, 0);
-        buffer = fullBuffer.subarray(0, bytesRead);
+        if (readResult.exceededLimit) {
+          throw attachmentTooLargeError(file.name, `>${MAX_BINARY_ATTACHMENT_BYTES} bytes`, false);
+        }
+        buffer = readResult.buffer;
       } else {
         // Non-image binary files stay filename-only for now.
         buffer = probe;
       }
     } else {
-      // It looks like text and fits within limit - read the whole thing
-      const length = Math.max(
-        1,
-        Math.min(file.size || MAX_TEXT_ATTACHMENT_BYTES, MAX_TEXT_ATTACHMENT_BYTES),
+      // It looks like text and fits within limit - read bounded chunks to EOF
+      const readResult = await readAttachmentHandleBounded(
+        handle,
+        MAX_TEXT_ATTACHMENT_BYTES,
+        probe.length,
+        probe,
       );
-      const fullBuffer = Buffer.alloc(length);
-      // Read from start (we already have the probe, but just re-read for simplicity)
-      const { bytesRead } = await handle.read(fullBuffer, 0, fullBuffer.length, 0);
-      buffer = fullBuffer.subarray(0, bytesRead);
+      if (readResult.exceededLimit) {
+        throw attachmentTooLargeError(file.name, `>${MAX_TEXT_ATTACHMENT_BYTES} bytes`, true);
+      }
+      buffer = readResult.buffer;
     }
   } catch (error) {
     if (error instanceof CodesignError) {
       // Already a properly coded error - rethrow directly
       throw error;
+    }
+    if (handle === null && file.size > maxFileBytes) {
+      throw attachmentTooLargeError(file.name, `${file.size} bytes`, isKnownTextExtension);
     }
     throw new CodesignError(
       `Failed to read attachment "${file.path}"`,

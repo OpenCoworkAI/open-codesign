@@ -167,6 +167,67 @@ describe('design system library', () => {
     await expect(library.importFile(path.join(source, 'DESIGN.md'), 'Unsafe')).rejects.toThrow();
   });
 
+  it('handles literal percent signs in external, data, blob, anchor, and local asset references without throwing URIError', async () => {
+    const source = path.join(dir, 'source-percent');
+    await mkdir(path.join(source, 'assets'), { recursive: true });
+    await writeFile(path.join(source, 'assets', '50%off.svg'), '<svg data-promo="50%"/>');
+    await writeFile(path.join(source, 'assets', 'logo.svg'), '<svg data-logo="1"/>');
+    await writeFile(
+      path.join(source, 'DESIGN.md'),
+      [
+        VALID,
+        '[Offer](https://example.org/50%off)',
+        '[Plain HTTP](http://example.org/100%deal)',
+        "<img src=\"data:image/svg+xml,<svg width='100%' height='100%'/>\" />",
+        '<img src="blob:https://example.org/50%off" />',
+        '[Jump](#section-50%)',
+        '[Promo note](docs/50%off-guide)',
+        '![Badge](assets/50%off.svg)',
+        '![Logo](assets/logo.svg?scale=100%#top)',
+      ].join('\n'),
+    );
+
+    const imported = await library.importFile(path.join(source, 'DESIGN.md'), 'Percent Safe');
+    expect(imported.system.issues).toEqual([]);
+    expect(
+      await readFile(path.join(imported.system.workspacePath, 'assets', '50%off.svg'), 'utf8'),
+    ).toBe('<svg data-promo="50%"/>');
+    expect(
+      await readFile(path.join(imported.system.workspacePath, 'assets', 'logo.svg'), 'utf8'),
+    ).toBe('<svg data-logo="1"/>');
+
+    const forked = await library.fork(imported.system.id, 'Percent Fork');
+    expect(
+      await readFile(path.join(forked.system.workspacePath, 'assets', '50%off.svg'), 'utf8'),
+    ).toBe('<svg data-promo="50%"/>');
+
+    await library.recordValidation(imported.system.id, imported.fingerprint, []);
+    const destination = path.join(dir, 'design-percent');
+    await mkdir(destination);
+    await library.apply(imported.system.id, destination);
+    expect(await readFile(path.join(destination, 'assets', '50%off.svg'), 'utf8')).toBe(
+      '<svg data-promo="50%"/>',
+    );
+  });
+
+  it.each([
+    '![Encoded traversal](%2e%2e/secret.svg)',
+    '![Nested encoded traversal](assets/%2e%2e/secret.svg)',
+    '![Mixed malformed percent and traversal](%2e%2e%2f50%off.svg)',
+    '![Invalid UTF-8 followed by traversal](%ff%2f%2e%2e%2fsecret.svg)',
+    '![Encoded file scheme](file%3A///etc/passwd.svg)',
+    '![Encoded https scheme](https%3A//example.org/logo.svg)',
+    '![Encoded root path](%2fetc/passwd.svg)',
+    '![Encoded null byte](assets/logo%00.svg)',
+  ])('still rejects decoded unsafe paths and schemes: %s', async (referenceLine) => {
+    const source = path.join(dir, 'source-unsafe-decoded');
+    await mkdir(source, { recursive: true });
+    await writeFile(path.join(source, 'DESIGN.md'), `${VALID}\n${referenceLine}`);
+    await expect(library.importFile(path.join(source, 'DESIGN.md'), 'Unsafe')).rejects.toThrow(
+      /External local asset path|Unsafe resource path/,
+    );
+  });
+
   it('keeps a system with missing resources visible and repairable', async () => {
     const created = await library.create({ name: 'Interrupted' });
     await writeFile(

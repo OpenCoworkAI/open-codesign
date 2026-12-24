@@ -1112,6 +1112,50 @@ describe('inferReasoning', () => {
     expect(inferReasoning('openai-chat', 'glm-4.6v', 'https://open.bigmodel.cn/api/paas/v4')).toBe(
       false,
     );
+    expect(
+      inferReasoning(
+        'openai-chat',
+        'qwen3-32b',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      ),
+    ).toBe(false);
+    expect(
+      inferReasoning(
+        'openai-chat',
+        'qwen/qwen3-30b-a3b-instruct-2507',
+        'https://my-proxy.example/v1',
+      ),
+    ).toBe(false);
+    expect(
+      inferReasoning('openai-chat', 'deepseek-r1', 'https://api.deepinfra.com/v1/openai'),
+    ).toBe(false);
+  });
+
+  it('returns true for MiniMax M2 on OpenRouter and unprefixed reasoning models on openai-chat gateways', () => {
+    expect(
+      inferReasoning('openai-chat', 'minimax/minimax-m2', 'https://openrouter.ai/api/v1'),
+    ).toBe(true);
+    expect(
+      inferReasoning('openai-chat', 'minimax/minimax-m2.7', 'https://openrouter.ai/api/v1'),
+    ).toBe(true);
+    expect(inferReasoning('openai-chat', 'deepseek-reasoner', 'https://api.deepseek.com/v1')).toBe(
+      true,
+    );
+    expect(inferReasoning('openai-chat', 'deepseek-r1', 'https://my-proxy.example/v1')).toBe(true);
+    expect(
+      inferReasoning(
+        'openai-chat',
+        'gemini-2.5-pro',
+        'https://generativelanguage.googleapis.com/v1beta/openai',
+      ),
+    ).toBe(true);
+    expect(inferReasoning('openai-chat', 'claude-3.7-sonnet', 'https://my-proxy.example/v1')).toBe(
+      true,
+    );
+    expect(inferReasoning('openai-chat', 'grok-3-mini', 'https://my-proxy.example/v1')).toBe(true);
+    expect(inferReasoning('openai-chat', 'qwen3-235b-a22b', 'https://my-proxy.example/v1')).toBe(
+      true,
+    );
   });
 });
 

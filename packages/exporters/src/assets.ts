@@ -124,6 +124,7 @@ export async function collectLocalAssetsFromHtml(
 export function rewriteHtmlLocalAssetReferences(
   html: string,
   opts: LocalAssetOptions = {},
+  archivePathMap?: ReadonlyMap<string, string>,
 ): string {
   const root = resolveRoot(opts);
   if (root === null) return html;
@@ -141,7 +142,7 @@ export function rewriteHtmlLocalAssetReferences(
         replacements.push({
           start: valueStart,
           end: valueStart + raw.length,
-          value: archiveAssetUrl(resolved),
+          value: archiveAssetUrl(resolved, archivePathMap),
         });
       }
     }
@@ -152,7 +153,7 @@ export function rewriteHtmlLocalAssetReferences(
   let srcset: RegExpExecArray | null = srcsetRe.exec(html);
   while (srcset !== null) {
     const raw = srcset[2] ?? '';
-    const rewritten = rewriteSrcset(raw, root, root.basePath);
+    const rewritten = rewriteSrcset(raw, root, root.basePath, archivePathMap);
     if (rewritten !== raw) {
       const valueStart = srcset.index + (srcset[0]?.lastIndexOf(raw) ?? -1);
       if (valueStart >= srcset.index) {
@@ -172,13 +173,48 @@ export function rewriteHtmlLocalAssetReferences(
       replacements.push({
         start,
         end: start + raw.length,
-        value: archiveAssetUrl(resolved),
+        value: archiveAssetUrl(resolved, archivePathMap),
       });
     }
     css = urlRe.exec(html);
   }
 
   return applyReplacements(html, replacements);
+}
+
+export function rewriteCssLocalAssetReferences(
+  css: string,
+  opts: LocalAssetOptions,
+  cssArchivePath: string,
+  archivePathMap: ReadonlyMap<string, string>,
+): string {
+  if (archivePathMap.size === 0) return css;
+  const root = resolveRoot(opts);
+  if (root === null) return css;
+  const cssDir = path.posix.dirname(cssArchivePath);
+  const contextDir = path.resolve(root.rootPath, cssDir === '.' ? '' : cssDir);
+  const targetArchiveDir = path.posix.dirname(archivePathMap.get(cssArchivePath) ?? cssArchivePath);
+  const replacements: Replacement[] = [];
+  const urlRe = cloneGlobalRe(URL_FUNC_RE);
+  let match: RegExpExecArray | null = urlRe.exec(css);
+  while (match !== null) {
+    const raw = (match[2] ?? '').trim();
+    const resolved = resolveAssetReference(raw, root, contextDir);
+    if (resolved !== null) {
+      const mapped = archivePathMap.get(resolved.archivePath);
+      if (mapped !== undefined) {
+        const rel = path.posix.relative(targetArchiveDir === '.' ? '' : targetArchiveDir, mapped);
+        const start = match.index + (match[0]?.lastIndexOf(raw) ?? 0);
+        replacements.push({
+          start,
+          end: start + raw.length,
+          value: `${encodeArchiveUrlPath(rel)}${resolved.suffix}`,
+        });
+      }
+    }
+    match = urlRe.exec(css);
+  }
+  return applyReplacements(css, replacements);
 }
 
 interface ResolvedRoot {
@@ -364,18 +400,22 @@ async function rewriteSrcsetToDataUri(
   return rewritten.join(', ');
 }
 
-function rewriteSrcset(raw: string, root: ResolvedRoot, contextDir: string): string {
+function rewriteSrcset(
+  raw: string,
+  root: ResolvedRoot,
+  contextDir: string,
+  archivePathMap?: ReadonlyMap<string, string>,
+): string {
   return parseSrcset(raw)
     .map((candidate) => {
       const ref = resolveAssetReference(candidate.url, root, contextDir);
-      return `${ref ? archiveAssetUrl(ref) : candidate.url}${candidate.descriptor}`;
+      return `${ref ? archiveAssetUrl(ref, archivePathMap) : candidate.url}${candidate.descriptor}`;
     })
     .join(', ');
 }
 
-function archiveAssetUrl(ref: ResolvedAssetReference): string {
-  // Keep decoded filesystem names separate from URLs embedded in CSS, HTML, or JSX strings.
-  const urlPath = ref.archivePath
+function encodeArchiveUrlPath(archivePath: string): string {
+  return archivePath
     .split('/')
     .map((segment) =>
       encodeURIComponent(segment).replace(
@@ -384,7 +424,15 @@ function archiveAssetUrl(ref: ResolvedAssetReference): string {
       ),
     )
     .join('/');
-  return `${urlPath}${ref.suffix}`;
+}
+
+function archiveAssetUrl(
+  ref: ResolvedAssetReference,
+  archivePathMap?: ReadonlyMap<string, string>,
+): string {
+  // Keep decoded filesystem names separate from URLs embedded in CSS, HTML, or JSX strings.
+  const mappedPath = archivePathMap?.get(ref.archivePath) ?? ref.archivePath;
+  return `${encodeArchiveUrlPath(mappedPath)}${ref.suffix}`;
 }
 
 function parseSrcset(raw: string): Array<{ url: string; descriptor: string }> {

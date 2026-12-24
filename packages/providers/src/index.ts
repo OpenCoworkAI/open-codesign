@@ -174,6 +174,39 @@ interface PiContext {
   messages: Array<PiUserMessage | PiAssistantMessage>;
 }
 
+export interface PiModelCompat {
+  supportsDeveloperRole?: boolean;
+  supportsReasoningEffort?: boolean;
+  supportsStore?: boolean;
+  supportsStrictMode?: boolean;
+  maxTokensField?: 'max_completion_tokens' | 'max_tokens';
+  supportsUsageInStreaming?: boolean;
+  requiresToolResultName?: boolean;
+  requiresAssistantAfterToolResult?: boolean;
+  requiresThinkingAsText?: boolean;
+  requiresReasoningContentOnAssistantMessages?: boolean;
+  thinkingFormat?:
+    | 'openai'
+    | 'openrouter'
+    | 'deepseek'
+    | 'together'
+    | 'zai'
+    | 'qwen'
+    | 'chat-template'
+    | 'qwen-chat-template'
+    | 'string-thinking'
+    | 'ant-ling';
+  cacheControlFormat?: 'anthropic';
+  sendSessionAffinityHeaders?: boolean;
+  supportsLongCacheRetention?: boolean;
+  sendSessionIdHeader?: boolean;
+  supportsEagerToolInputStreaming?: boolean;
+  supportsCacheControlOnTools?: boolean;
+  supportsTemperature?: boolean;
+  forceAdaptiveThinking?: boolean;
+  allowEmptySignature?: boolean;
+}
+
 interface PiModel {
   id: string;
   api: string;
@@ -182,17 +215,134 @@ interface PiModel {
   baseUrl?: string;
   reasoning?: boolean;
   thinkingLevelMap?: Partial<Record<SharedReasoningLevel, string | null>>;
-  compat?: {
-    supportsDeveloperRole?: boolean;
-    supportsReasoningEffort?: boolean;
-    supportsStore?: boolean;
-    supportsStrictMode?: boolean;
-    maxTokensField?: 'max_completion_tokens' | 'max_tokens';
-  };
+  compat?: PiModelCompat;
   input?: string[];
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow?: number;
   maxTokens?: number;
+}
+
+export interface CatalogModelCapabilities {
+  compat?: PiModelCompat;
+  thinkingLevelMap?: Partial<Record<SharedReasoningLevel, string | null>>;
+  reasoning?: boolean;
+}
+
+export interface CatalogModelLike {
+  api: string;
+  provider: string;
+  baseUrl?: string;
+  reasoning?: boolean;
+  thinkingLevelMap?: Partial<Record<SharedReasoningLevel, string | null>>;
+  compat?: PiModelCompat;
+}
+
+const OFFICIAL_CATALOG_PROVIDER_ENDPOINTS: ReadonlyArray<{
+  provider: string;
+  api: string;
+  endpoint: string;
+}> = [
+  { provider: 'anthropic', api: 'anthropic-messages', endpoint: 'https://api.anthropic.com' },
+  { provider: 'openrouter', api: 'openai-completions', endpoint: 'https://openrouter.ai/api/v1' },
+  { provider: 'openai', api: 'openai-responses', endpoint: 'https://api.openai.com/v1' },
+  { provider: 'openai', api: 'openai-completions', endpoint: 'https://api.openai.com/v1' },
+  { provider: 'deepseek', api: 'openai-completions', endpoint: 'https://api.deepseek.com' },
+];
+
+function normalizeEndpointForCatalogMatch(
+  url: string | undefined,
+  wire: GenerateOptions['wire'],
+): string | undefined {
+  if (!url || url.trim().length === 0) return undefined;
+  const canonical = wire ? canonicalBaseUrl(url, wire) : url.trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(canonical);
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`;
+  } catch {
+    return canonical.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function catalogMatchesEndpoint(
+  catalogBaseUrl: string | undefined,
+  targetBaseUrl: string | undefined,
+  wire: GenerateOptions['wire'],
+): boolean {
+  if (targetBaseUrl === undefined) return true;
+  const normalizedCatalog = normalizeEndpointForCatalogMatch(catalogBaseUrl, wire);
+  const normalizedTarget = normalizeEndpointForCatalogMatch(targetBaseUrl, wire);
+  return normalizedCatalog !== undefined && normalizedCatalog === normalizedTarget;
+}
+
+/**
+ * Extracts reusable pi-ai catalog capabilities (`compat`, sparse
+ * `thinkingLevelMap`, `reasoning`) for a matching provider, endpoint, and API.
+ *
+ * - Never mutates the catalog entry (all nested objects are shallow-cloned).
+ * - Keeps sparse catalog `thinkingLevelMap` distinct from user whitelists.
+ * - Only reuses `compat` and `reasoning` when API and endpoint both match so
+ *   first-party defaults never leak onto mismatched third-party gateways.
+ */
+export function resolveCatalogModelCapabilities(
+  catalog: CatalogModelLike | undefined,
+  target: {
+    provider: string;
+    api: string;
+    baseUrl?: string | undefined;
+    wire?: GenerateOptions['wire'];
+  },
+): CatalogModelCapabilities {
+  if (!catalog || catalog.api !== target.api) return {};
+  const endpointMatches = catalogMatchesEndpoint(catalog.baseUrl, target.baseUrl, target.wire);
+  if (endpointMatches) {
+    return {
+      ...(catalog.compat !== undefined ? { compat: { ...catalog.compat } } : {}),
+      ...(catalog.thinkingLevelMap !== undefined
+        ? { thinkingLevelMap: { ...catalog.thinkingLevelMap } }
+        : {}),
+      ...(typeof catalog.reasoning === 'boolean' ? { reasoning: catalog.reasoning } : {}),
+    };
+  }
+  // Preserve same-provider, same-API model thinking constraints (e.g. gpt-5.5-pro
+  // disallowing off/minimal/low on Responses) even when routed via a local proxy/test
+  // server, without leaking endpoint-specific compat or reasoning defaults.
+  if (catalog.provider === target.provider && catalog.thinkingLevelMap !== undefined) {
+    return { thinkingLevelMap: { ...catalog.thinkingLevelMap } };
+  }
+  return {};
+}
+
+export function lookupMatchingCatalogCapabilities(
+  getModelFn: (provider: string, modelId: string) => CatalogModelLike | undefined,
+  target: {
+    provider: string;
+    modelId: string;
+    api: string;
+    baseUrl?: string | undefined;
+    wire?: GenerateOptions['wire'];
+  },
+): CatalogModelCapabilities {
+  let catalog: CatalogModelLike | undefined;
+  try {
+    catalog = getModelFn(target.provider, target.modelId);
+  } catch {
+    catalog = undefined;
+  }
+  if (!catalog && target.baseUrl !== undefined) {
+    const normalizedTarget = normalizeEndpointForCatalogMatch(target.baseUrl, target.wire);
+    const official = OFFICIAL_CATALOG_PROVIDER_ENDPOINTS.find(
+      (entry) => entry.api === target.api && entry.endpoint === normalizedTarget,
+    );
+    if (official) {
+      try {
+        catalog = getModelFn(official.provider, target.modelId);
+      } catch {
+        catalog = undefined;
+      }
+    }
+  }
+  return resolveCatalogModelCapabilities(catalog, target);
 }
 
 /**
@@ -463,32 +613,76 @@ export function resolveAuxiliaryReasoning(
 }
 
 /**
- * Some vendors use OpenAI-compatible chat endpoints but reject the
- * reasoning/developer-role path. Check these before the broad reasoning
- * allowlist below so namespaced catalog IDs do not accidentally opt in.
+ * Some vendors use OpenAI-compatible chat endpoints that reject the
+ * reasoning/developer-role path unless explicitly overridden via a configured
+ * `thinkingLevelMap`. Check these before the reasoning allowlist below.
  */
 const OPENAI_CHAT_NON_REASONING_MODEL_PATTERN = new RegExp(
-  ['(^|/)kimi[-/]', '(^|/)moonshot[-/]', '(^|/)minimax[-/]'].join('|'),
+  ['(^|/)kimi[-/]', '(^|/)moonshot[-/]'].join('|'),
   'i',
 );
+
+const OPENAI_CHAT_MINIMAX_MODEL_PATTERN = /(^|\/)minimax-m\d/i;
+
+function extractHostname(baseUrl: string | undefined): string {
+  if (!baseUrl) return '';
+  try {
+    return new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isDirectMiniMaxHost(host: string): boolean {
+  return (
+    host === 'api.minimaxi.com' ||
+    host.endsWith('.minimaxi.com') ||
+    host === 'api.minimax.io' ||
+    host.endsWith('.minimax.io') ||
+    host === 'api.minimax.chat' ||
+    host.endsWith('.minimax.chat')
+  );
+}
+
+/**
+ * Explicit OpenAI-chat gateway exceptions whose endpoints reject OpenAI-style
+ * reasoning parameters unless overridden via `thinkingLevelMap`.
+ */
+function isKnownOpenAIChatNonReasoningHost(baseUrl: string | undefined): boolean {
+  const host = extractHostname(baseUrl);
+  if (!host) return false;
+  return (
+    host === 'dashscope.aliyuncs.com' ||
+    host.endsWith('.dashscope.aliyuncs.com') ||
+    host === 'api.deepinfra.com' ||
+    host.endsWith('.deepinfra.com') ||
+    host === 'api.moonshot.cn' ||
+    host === 'api.moonshot.ai' ||
+    host === 'open.bigmodel.cn' ||
+    isDirectMiniMaxHost(host)
+  );
+}
 
 function isKnownOpenAIChatNonReasoningModelId(modelId: string): boolean {
   return OPENAI_CHAT_NON_REASONING_MODEL_PATTERN.test(modelId);
 }
 
 /**
- * Matches reasoning-capable model IDs commonly proxied through OpenAI-compatible
- * gateways (OpenRouter, univibe, sub2api, etc). This pattern matches the same
- * set that OPENROUTER_REASONING_MODEL_RE uses for OpenRouter, but applies to
- * custom openai-chat wire endpoints as well.
+ * Matches reasoning-capable model IDs commonly served through OpenAI-compatible
+ * gateways (OpenRouter, DeepSeek, Gemini OpenAI-compat, univibe, sub2api, etc.)
+ * without enabling reasoning blindly on non-reasoning models/endpoints.
  */
 const REASONING_MODEL_ID_PATTERN = new RegExp(
   [
     ':thinking$',
-    '(^|/)claude-(?:opus|sonnet)-4',
+    '(?:^|/)claude-(?:opus|sonnet)-4',
+    '(?:^|/)claude-3[.-]7-sonnet(?:$|[-.])',
     '^(?:openai/)?(?:o1|o3|o4|gpt-[56])(?:[-.].*)?$',
-    '^deepseek/deepseek-r\\d',
-    '^qwen/qwq',
+    '(?:^|/)deepseek-(?:r\\d|reasoner)(?:$|[-.])',
+    '(?:^|/)gemini-2\\.5-',
+    '(?:^|/)grok-3-mini(?:$|[-.])',
+    '(?:^|/)qwq(?:$|[-.])',
+    '(?:^|/)qwen3-(?!.*(?:instruct|coder))',
   ].join('|'),
   'i',
 );
@@ -508,9 +702,15 @@ export function inferReasoning(
       if (isKnownOpenAIChatNonReasoningModelId(modelId)) {
         return false;
       }
+      if (isKnownOpenAIChatNonReasoningHost(baseUrl)) {
+        return false;
+      }
       // For official OpenAI, check both base URL and model ID pattern
       if (isOpenAIOfficial(baseUrl)) {
         return isReasoningModelId(modelId);
+      }
+      if (OPENAI_CHAT_MINIMAX_MODEL_PATTERN.test(modelId)) {
+        return true;
       }
       // For third-party OpenAI-compatible gateways, heuristically match
       // common reasoning model IDs — many gateways still require the
@@ -703,24 +903,42 @@ export async function complete(
   // A catalog hit supplies capabilities, not permission to override the
   // configured transport. SDK adapters read model.api/baseUrl, not piOpts.
   if (opts.wire !== undefined) {
+    const targetBaseUrl = baseUrl ?? piModel.baseUrl;
     const routed = synthesizeWireModel(
       model.provider,
       effectiveModelId,
       opts.wire,
-      baseUrl ?? piModel.baseUrl,
+      targetBaseUrl,
       opts.thinkingLevelMap,
     );
-    const { compat: _catalogCompat, ...catalog } = piModel;
+    const catalogCaps = lookupMatchingCatalogCapabilities(pi.getModel, {
+      provider: model.provider,
+      modelId: effectiveModelId,
+      api: routed.api,
+      baseUrl: targetBaseUrl,
+      wire: opts.wire,
+    });
+    const mergedCompat =
+      catalogCaps.compat !== undefined && routed.compat !== undefined
+        ? { ...catalogCaps.compat, ...routed.compat }
+        : (routed.compat ?? catalogCaps.compat);
+    const mergedReasoning =
+      opts.thinkingLevelMap !== undefined ? true : (catalogCaps.reasoning ?? routed.reasoning);
+    const mergedThinkingLevelMap =
+      opts.thinkingLevelMap !== undefined ? routed.thinkingLevelMap : catalogCaps.thinkingLevelMap;
+    const {
+      compat: _catalogCompat,
+      thinkingLevelMap: _catalogThinkingLevelMap,
+      ...catalog
+    } = piModel;
     piModel = {
       ...catalog,
       api: routed.api,
       ...(routed.baseUrl !== undefined ? { baseUrl: routed.baseUrl } : {}),
-      ...(routed.reasoning !== undefined ? { reasoning: routed.reasoning } : {}),
-      ...(routed.thinkingLevelMap !== undefined
-        ? { thinkingLevelMap: routed.thinkingLevelMap }
-        : {}),
+      ...(mergedReasoning !== undefined ? { reasoning: mergedReasoning } : {}),
+      ...(mergedThinkingLevelMap !== undefined ? { thinkingLevelMap: mergedThinkingLevelMap } : {}),
+      ...(mergedCompat !== undefined ? { compat: mergedCompat } : {}),
     };
-    if (routed.compat !== undefined) piModel.compat = routed.compat;
   } else if (baseUrl !== undefined || opts.thinkingLevelMap !== undefined) {
     piModel = {
       ...piModel,

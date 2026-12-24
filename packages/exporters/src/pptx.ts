@@ -7,7 +7,7 @@ import {
 } from '@open-codesign/shared/html-utils';
 import type { ExportResult } from './index';
 import { settleMotionPosterFrames } from './motion-settle';
-import { buildExportHtmlDocument } from './rendered-html';
+import { buildExportHtmlDocument, cleanupExportBrowser } from './rendered-html';
 import { DETECT_ACTIVE_SLIDE_MARKS_HELPER_SRC } from './slide-deck';
 
 export interface ExportPptxOptions {
@@ -165,24 +165,25 @@ async function renderSlideScreenshots(
   };
   const executablePath = opts.chromePath ?? (await findSystemChrome());
   const html = await buildExportHtmlDocument(artifactSource, opts);
-  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { mkdtemp } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const userDataDir = await mkdtemp(join(tmpdir(), 'codesign-pptx-'));
+  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 
-  const browser = await puppeteer.launch({
-    executablePath,
-    headless: true,
-    userDataDir,
-    args: [
-      '--headless=new',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-default-browser-check',
-    ],
-  });
   try {
+    browser = await puppeteer.launch({
+      executablePath,
+      headless: true,
+      userDataDir,
+      args: [
+        '--headless=new',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--no-first-run',
+        '--no-default-browser-check',
+      ],
+    });
     const page = await browser.newPage();
     await page.setViewport({ ...viewport, deviceScaleFactor: 2 });
     await page.setContent(html, {
@@ -299,8 +300,7 @@ async function renderSlideScreenshots(
     }
     return screenshots;
   } finally {
-    await browser.close();
-    await rm(userDataDir, { recursive: true, force: true });
+    await cleanupExportBrowser(browser, userDataDir);
   }
 }
 

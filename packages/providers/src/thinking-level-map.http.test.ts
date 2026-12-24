@@ -230,3 +230,223 @@ describe('auxiliary reasoning policy through the actual pi HTTP adapters', () =>
     expect(payloads).toHaveLength(0);
   });
 });
+
+describe('Claude 4.6/4.7/4.8 adaptive thinking and OpenAI-chat reasoning payloads', () => {
+  const anthropicSse = () =>
+    [
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg_test',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-opus-4-7',
+          usage: { input_tokens: 5, output_tokens: 0 },
+        },
+      },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+      { type: 'message_stop' },
+    ]
+      .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      .join('');
+
+  const openAIChatSse = () =>
+    `${[
+      `data: ${JSON.stringify({
+        id: 'chat_test',
+        object: 'chat.completion.chunk',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: null }],
+      })}`,
+      `data: ${JSON.stringify({
+        id: 'chat_test',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+      })}`,
+      'data: [DONE]',
+    ].join('\n\n')}\n\n`;
+
+  async function captureFetchPayloads(
+    sseBody: string,
+    fn: () => Promise<void>,
+  ): Promise<Array<Record<string, unknown>>> {
+    const payloads: Array<Record<string, unknown>> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      payloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(sseBody, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }) as typeof fetch;
+    try {
+      await fn();
+      return payloads;
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  it.each([
+    ['claude-opus-4-6', 'off', { type: 'disabled' }, undefined],
+    ['claude-opus-4-6', 'high', { type: 'adaptive', display: 'summarized' }, 'high'],
+    ['claude-opus-4-6', 'xhigh', { type: 'adaptive', display: 'summarized' }, 'max'],
+    ['claude-opus-4-7', 'off', { type: 'disabled' }, undefined],
+    ['claude-opus-4-7', 'high', { type: 'adaptive', display: 'summarized' }, 'high'],
+    ['claude-opus-4-7', 'xhigh', { type: 'adaptive', display: 'summarized' }, 'xhigh'],
+    ['claude-opus-4-8', 'off', { type: 'disabled' }, undefined],
+    ['claude-opus-4-8', 'high', { type: 'adaptive', display: 'summarized' }, 'high'],
+    ['claude-opus-4-8', 'xhigh', { type: 'adaptive', display: 'summarized' }, 'xhigh'],
+    ['claude-sonnet-4-6', 'off', { type: 'disabled' }, undefined],
+    ['claude-sonnet-4-6', 'high', { type: 'adaptive', display: 'summarized' }, 'high'],
+    ['claude-sonnet-4-6', 'xhigh', { type: 'adaptive', display: 'summarized' }, 'high'],
+  ] as const)('emits adaptive thinking payload for %s at reasoning=%s via official Anthropic wire', async (modelId, reasoning, expectedThinking, expectedEffort) => {
+    const original = getModel('anthropic', modelId);
+    const before = structuredClone(original);
+    const payloads = await captureFetchPayloads(anthropicSse(), async () => {
+      const res = await complete(
+        { provider: 'anthropic', modelId },
+        [{ role: 'user', content: 'hello' }],
+        {
+          apiKey: 'sk-ant-synthetic',
+          baseUrl: 'https://api.anthropic.com',
+          wire: 'anthropic',
+          reasoning,
+          maxTokens: 1024,
+        },
+      );
+      expect(res.content).toBe('OK');
+    });
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]?.['thinking']).toEqual(expectedThinking);
+    if (expectedEffort === undefined) {
+      expect(payloads[0]?.['output_config']).toBeUndefined();
+    } else {
+      expect(payloads[0]?.['output_config']).toEqual({ effort: expectedEffort });
+    }
+    expect(original).toEqual(before);
+  });
+
+  it('keeps sparse catalog thinkingLevelMap distinct from user whitelists on claude-opus-4-7', async () => {
+    // Sparse catalog map only defines { xhigh: 'xhigh' }; low must remain supported.
+    const sparsePayloads = await captureFetchPayloads(anthropicSse(), async () => {
+      await complete(
+        { provider: 'anthropic', modelId: 'claude-opus-4-7' },
+        [{ role: 'user', content: 'hello' }],
+        {
+          apiKey: 'sk-ant-synthetic',
+          baseUrl: 'https://api.anthropic.com',
+          wire: 'anthropic',
+          reasoning: 'low',
+          maxTokens: 1024,
+        },
+      );
+    });
+    expect(sparsePayloads[0]?.['thinking']).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(sparsePayloads[0]?.['output_config']).toEqual({ effort: 'low' });
+
+    // User whitelist restricts levels explicitly and clamps high -> medium.
+    const whitelistPayloads = await captureFetchPayloads(anthropicSse(), async () => {
+      await complete(
+        { provider: 'anthropic', modelId: 'claude-opus-4-7' },
+        [{ role: 'user', content: 'hello' }],
+        {
+          apiKey: 'sk-ant-synthetic',
+          baseUrl: 'https://api.anthropic.com',
+          wire: 'anthropic',
+          reasoning: 'high',
+          thinkingLevelMap: { off: 'none', medium: 'medium' },
+          maxTokens: 1024,
+        },
+      );
+    });
+    expect(whitelistPayloads[0]?.['thinking']).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(whitelistPayloads[0]?.['output_config']).toEqual({ effort: 'medium' });
+  });
+
+  it('transmits requested reasoning on OpenRouter MiniMax M2 and unprefixed openai-chat reasoning models while respecting gateway exceptions', async () => {
+    const openRouterPayloads = await captureFetchPayloads(openAIChatSse(), async () => {
+      await complete(
+        { provider: 'openrouter', modelId: 'minimax/minimax-m2' },
+        [{ role: 'user', content: 'hello' }],
+        {
+          apiKey: 'sk-or-synthetic',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          wire: 'openai-chat',
+          reasoning: 'high',
+          maxTokens: 256,
+        },
+      );
+    });
+    expect(openRouterPayloads[0]?.['reasoning']).toEqual({ effort: 'high' });
+
+    const deepseekPayloads = await captureFetchPayloads(openAIChatSse(), async () => {
+      await complete(
+        { provider: 'deepseek', modelId: 'deepseek-reasoner' },
+        [{ role: 'user', content: 'hello' }],
+        {
+          apiKey: 'sk-ds-synthetic',
+          baseUrl: 'https://api.deepseek.com/v1',
+          wire: 'openai-chat',
+          reasoning: 'high',
+          maxTokens: 256,
+        },
+      );
+    });
+    expect(deepseekPayloads[0]?.['thinking']).toEqual({ type: 'enabled' });
+    expect(deepseekPayloads[0]?.['reasoning_effort']).toBe('high');
+
+    for (const modelId of [
+      'deepseek-r1',
+      'gemini-2.5-pro',
+      'claude-3.7-sonnet',
+      'grok-3-mini',
+      'qwen3-235b-a22b',
+    ]) {
+      const gatewayPayloads = await captureFetchPayloads(openAIChatSse(), async () => {
+        await complete(
+          { provider: 'custom-gateway', modelId },
+          [{ role: 'user', content: 'hello' }],
+          {
+            apiKey: 'sk-gw-synthetic',
+            baseUrl: 'https://gateway.example.test/v1',
+            wire: 'openai-chat',
+            reasoning: 'high',
+            maxTokens: 256,
+          },
+        );
+      });
+      expect(gatewayPayloads[0]?.['reasoning_effort'], `expected effort for ${modelId}`).toBe(
+        'high',
+      );
+    }
+
+    // Explicit gateway exceptions and non-reasoning models must still omit reasoning.
+    for (const [provider, modelId, baseUrl] of [
+      ['custom-minimax', 'minimax/minimax-m2.7', 'https://api.minimaxi.com/v1'],
+      ['custom-qwen', 'qwen3-32b', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
+      ['custom-deepinfra', 'deepseek-r1', 'https://api.deepinfra.com/v1/openai'],
+      ['custom-gateway', 'gpt-4o', 'https://gateway.example.test/v1'],
+    ] as const) {
+      const blockedPayloads = await captureFetchPayloads(openAIChatSse(), async () => {
+        await complete({ provider, modelId }, [{ role: 'user', content: 'hello' }], {
+          apiKey: 'sk-synthetic',
+          baseUrl,
+          wire: 'openai-chat',
+          reasoning: 'high',
+          maxTokens: 256,
+        });
+      });
+      expect(
+        blockedPayloads[0]?.['reasoning_effort'],
+        `expected no effort for ${modelId}`,
+      ).toBeUndefined();
+      expect(
+        blockedPayloads[0]?.['reasoning'],
+        `expected no reasoning for ${modelId}`,
+      ).toBeUndefined();
+    }
+  });
+});
