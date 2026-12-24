@@ -20,7 +20,8 @@ export interface HarnessEvalScenario {
     | 'existing-edit'
     | 'cjk-polish'
     | 'deck-charts'
-    | 'context-pressure';
+    | 'context-pressure'
+    | 'subcontext-exploration';
   prompt: string;
   history?: ChatMessage[];
   initialFiles?: Record<string, string>;
@@ -154,6 +155,20 @@ export const HARNESS_EVAL_SCENARIOS: readonly HarnessEvalScenario[] = [
       },
     ],
     contextWindow: 32_000,
+  },
+  {
+    id: 'high-noise-exploration',
+    title: 'Multi-file noisy workspace exploration',
+    category: 'subcontext-exploration',
+    prompt:
+      'Review all existing brand guidelines, release notes, and pricing archives under references/ in the workspace, then build a clean release overview page.',
+    initialFiles: {
+      'references/brand-notes.md':
+        'Brand accent: #2563EB. Neutral ink: #0F172A. Avoid neon gradients and emoji icons.',
+      'references/release-archive.md': buildLargeReferenceExcerpt(),
+      'references/pricing-tiers.md':
+        'Starter: $0/mo (5k calls). Pro: $29/mo (250k calls). Enterprise: Custom SLA.',
+    },
   },
 ];
 

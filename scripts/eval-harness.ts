@@ -49,6 +49,7 @@ const ENV_KEY: Record<string, string> = {
   anthropic: 'ANTHROPIC_API_KEY',
   openai: 'OPENAI_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
+  deepseek: 'DEEPSEEK_API_KEY',
   atlascloud: 'ATLASCLOUD_API_KEY',
   llmtr: 'LLMTR_API_KEY',
 };
@@ -98,7 +99,20 @@ function makeWorkspaceFs(root: string): TextEditorFsCallbacks {
     listDir(dir = '.') {
       const abs = resolvePath(dir);
       if (!existsSync(abs) || !statSync(abs).isDirectory()) return [];
-      return readdirSync(abs).sort();
+      const found: string[] = [];
+      const walk = (current: string) => {
+        for (const entry of readdirSync(current)) {
+          const full = join(current, entry);
+          const stat = statSync(full);
+          if (stat.isDirectory()) {
+            walk(full);
+          } else if (stat.isFile()) {
+            found.push(relative(root, full).replace(/\\/g, '/'));
+          }
+        }
+      };
+      walk(abs);
+      return found.sort();
     },
   };
 }
@@ -113,6 +127,7 @@ async function runLiveScenario(
     baseUrl?: string | undefined;
     templatesRoot?: string | undefined;
     artifactsOutRoot?: string | undefined;
+    disableExploreContext?: boolean | undefined;
   },
 ): Promise<HarnessEvalMetrics> {
   const workspaceRoot = mkdtempSync(join(tmpdir(), `codesign-harness-eval-${scenario.id}-`));
@@ -121,7 +136,8 @@ async function runLiveScenario(
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, content, 'utf8');
   }
-  const { generateViaAgent } = await import('@open-codesign/core');
+  const { generateViaAgent, inspectWorkspaceFiles } = await import('@open-codesign/core');
+  const fs = makeWorkspaceFs(workspaceRoot);
   const recorder = createHarnessRunRecorder();
   const evalLogger: CoreLogger = {
     info(event, data) {
@@ -153,6 +169,10 @@ async function runLiveScenario(
         apiKey: config.apiKey,
         workspaceRoot,
         logger: evalLogger,
+        inspectWorkspace: async () =>
+          inspectWorkspaceFiles(
+            fs.listDir('.').map((file) => ({ file, contents: fs.view(file)?.content })),
+          ),
         ...(config.wire ? { wire: config.wire } : {}),
         ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
         ...(config.templatesRoot ? { templatesRoot: config.templatesRoot } : {}),
@@ -164,7 +184,8 @@ async function runLiveScenario(
         ...(scenario.contextWindow ? { contextWindow: scenario.contextWindow } : {}),
       },
       {
-        fs: makeWorkspaceFs(workspaceRoot),
+        fs,
+        ...(config.disableExploreContext ? { disableExploreContext: true } : {}),
         // Static done() checks run directly; headless Electron preview is skipped in CLI mode.
         runtimeVerify: async () => ({ errors: [], warnings: [] }),
         onEvent: recorder.onEvent,
@@ -201,6 +222,7 @@ async function main(): Promise<void> {
       scenario: { type: 'string' },
       out: { type: 'string' },
       compare: { type: 'string' },
+      'disable-explore-context': { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
     },
     strict: true,
@@ -247,10 +269,14 @@ async function main(): Promise<void> {
       baseUrl: values['base-url'],
       templatesRoot,
       artifactsOutRoot,
+      disableExploreContext: values['disable-explore-context'],
     });
     results.push(metrics);
+    const toolSummary = Object.entries(metrics.toolCallsByName)
+      .map(([name, count]) => `${name}:${count}`)
+      .join(', ');
     console.log(
-      `  ${metrics.ok ? 'PASS' : 'FAIL'}  turns=${metrics.turns} tools=${metrics.toolCalls} cost=$${metrics.costUsd.toFixed(4)} (${metrics.durationMs}ms)`,
+      `  ${metrics.ok ? 'PASS' : 'FAIL'}  turns=${metrics.turns} tools=${metrics.toolCalls} (${toolSummary || 'none'}) in=${metrics.inputTokens} out=${metrics.outputTokens} cacheRead=${metrics.cacheReadTokens} cost=$${metrics.costUsd.toFixed(4)} (${metrics.durationMs}ms)${metrics.error ? ` err=${metrics.error}` : ''}`,
     );
   }
 

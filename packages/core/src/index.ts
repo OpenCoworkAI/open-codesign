@@ -162,6 +162,16 @@ export {
   makeDoneTool,
 } from './tools/done.js';
 export {
+  EXPLORE_CONTEXT_MAX_OUTPUT_CHARS,
+  EXPLORE_CONTEXT_MAX_TURNS_BY_SCOPE,
+  type ExploreContextDetails,
+  type ExploreContextOutputFormat,
+  type ExploreContextScope,
+  type ExploreContextUsage,
+  type MakeExploreContextToolOptions,
+  makeExploreContextTool,
+} from './tools/explore-context.js';
+export {
   type GenerateImageAssetDetails,
   type GenerateImageAssetFn,
   type GenerateImageAssetRequest,

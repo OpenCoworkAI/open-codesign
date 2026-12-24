@@ -23,6 +23,10 @@ import { makeAskTool } from './tools/ask.js';
 import { makeDecomposeToUiKitTool } from './tools/decompose-to-ui-kit.js';
 import { type DoneDetails, type DoneRuntimeVerifier, makeDoneTool } from './tools/done.js';
 import {
+  type MakeExploreContextToolOptions,
+  makeExploreContextTool,
+} from './tools/explore-context.js';
+import {
   type GenerateImageAssetFn,
   makeGenerateImageAssetTool,
 } from './tools/generate-image-asset.js';
@@ -227,6 +231,7 @@ export interface AssembleAgentToolsOptions {
   judgeVisualParity?: JudgeVisualParityFn | undefined;
   research?: ResearchHost | undefined;
   nativeSearch?: NativeSearchOptions | undefined;
+  exploreContext?: MakeExploreContextToolOptions | undefined;
   overrideTools?: AgentTool<TSchema, unknown>[] | undefined;
   log: CoreLogger;
   assertNotCancelled: (signal?: AbortSignal) => void;
@@ -254,6 +259,7 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
     judgeVisualParity,
     research,
     nativeSearch,
+    exploreContext,
     overrideTools,
     log,
     assertNotCancelled,
@@ -360,6 +366,12 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
       makeInspectWorkspaceTool(input.inspectWorkspace) as unknown as AgentTool<TSchema, unknown>,
     );
   }
+  if (exploreContext) {
+    defaultToolsByName.set(
+      'explore_context',
+      makeExploreContextTool(exploreContext) as unknown as AgentTool<TSchema, unknown>,
+    );
+  }
   if (input.readWorkspaceFiles) {
     defaultToolsByName.set(
       'tweaks',
@@ -378,6 +390,7 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
   for (const tool of researchTools) defaultToolsByName.set(tool.name, tool);
   const defaultTools = availableToolNames({
     research: research !== undefined,
+    exploreContext: exploreContext !== undefined,
     fs: trackedFs !== undefined,
     preview: input.runPreview !== undefined,
     image: generateImageAsset !== undefined,
