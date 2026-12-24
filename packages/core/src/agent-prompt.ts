@@ -75,7 +75,7 @@ export function agenticToolGuidance(input: { inspectWorkspace: boolean }): strin
   return [
     '## Host tool contract',
     '- Call `set_title` once as the first tool call when the current design title is an auto-generated placeholder; do not rename an existing titled design unless requested.',
-    '- Use `set_todos` for dependent multi-step work; obey a host-required todo gate before mutation.',
+    '- Use `set_todos` for dependent multi-step work.',
     ...(input.inspectWorkspace
       ? [
           '- When the brief includes workspace files or references, call `inspect_workspace` before editing, then read the relevant files.',

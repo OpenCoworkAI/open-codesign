@@ -60,9 +60,7 @@ import {
   emitPreflightSetTitle,
   isAutoDesignName,
   MAX_DONE_ERROR_ROUNDS,
-  sourceCandidates,
   validateAndFormatProjectDesignContext,
-  workspaceFiles,
 } from './agent-prompt.js';
 import {
   buildHistoryAgentMessages,
@@ -93,7 +91,6 @@ import { NOOP_LOGGER } from './logger.js';
 import { composeSystemPrompt } from './prompts/index.js';
 import { collectResourceManifest } from './resource-manifest.js';
 import { assertFinalizationGate, cloneResourceState } from './resource-state.js';
-import { buildRunProtocolPreflight, type RunProtocolState } from './run-protocol.js';
 import { createToolLoopGuard } from './tool-loop-guard.js';
 import type { DoneDetails, DoneRuntimeVerifier } from './tools/done.js';
 import type { GenerateImageAssetFn } from './tools/generate-image-asset.js';
@@ -255,21 +252,6 @@ async function generateViaAgentInternal(
     : null;
   const promptInput =
     preflightTitle !== null ? { ...input, currentDesignName: preflightTitle } : input;
-  const protocolSourceFiles = trackedFs
-    ? sourceCandidates(workspaceFiles(trackedFs), trackedFs)
-    : [];
-  const runProtocol = buildRunProtocolPreflight({
-    prompt: input.prompt,
-    historyCount: input.history.length,
-    workspaceState: { hasSource: protocolSourceFiles.length > 0 },
-    attachmentCount: input.attachments?.length ?? 0,
-    hasReferenceUrl: input.referenceUrl !== null && input.referenceUrl !== undefined,
-    hasDesignSystem: Boolean(input.projectContext?.designMd?.trim()),
-  });
-  const runProtocolState: RunProtocolState = {
-    requiresTodosBeforeMutation: runProtocol.requiresTodosBeforeMutation,
-    todosSet: false,
-  };
   const preparedProjectDesign = validateAndFormatProjectDesignContext(input.projectContext);
   const systemPrompt =
     input.systemPrompt ??
@@ -288,7 +270,6 @@ async function generateViaAgentInternal(
     confirmedVision,
     trackedFs,
     resourceState,
-    runProtocolState,
     loadedSkills,
     viewedFullFileCounts,
     doneProgress,
@@ -440,7 +421,6 @@ async function generateViaAgentInternal(
   const forwardAgentEvent = (event: AgentEvent): void => {
     deps.activeMessages?.handleEvent(event, () => {
       resourceState.lastDone = null;
-      runProtocolState.todosSet = false;
       lastDoneDetails = undefined;
       doneProgress.errorRounds = 0;
       toolLoopGuard.reset();

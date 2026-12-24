@@ -1,6 +1,6 @@
 /**
- * Default agent toolset assembly, filesystem mutation tracking, state/gate
- * wrappers, and tool-loop guard formatting for the v0.2 agent runtime.
+ * Default agent toolset assembly, filesystem mutation tracking, state wrappers,
+ * and tool-loop guard formatting for the v0.2 agent runtime.
  */
 
 import path from 'node:path';
@@ -18,7 +18,6 @@ import {
   recordMutation,
   recordScaffold,
 } from './resource-state.js';
-import type { RunProtocolState } from './run-protocol.js';
 import { availableToolNames } from './tool-manifest.js';
 import { makeAskTool } from './tools/ask.js';
 import { makeDecomposeToUiKitTool } from './tools/decompose-to-ui-kit.js';
@@ -42,72 +41,6 @@ import {
   type RenderUiKitFn,
 } from './tools/verify-ui-kit-visual-parity.js';
 import { makeWebResearchTools } from './tools/web-research.js';
-
-function todosRequiredResult(
-  toolName: string,
-): AgentToolResult<{ status: string; reason: string }> {
-  return {
-    content: [
-      {
-        type: 'text',
-        text: `Call set_todos before editing, previewing, or finishing. Then retry ${toolName}.`,
-      },
-    ],
-    details: { status: 'blocked', reason: 'todos_required' },
-  };
-}
-
-function wrapTodosState<TParams extends TSchema, TDetails>(
-  tool: AgentTool<TParams, TDetails>,
-  state: RunProtocolState,
-): AgentTool<TParams, TDetails> {
-  return {
-    ...tool,
-    async execute(...args) {
-      const result = await tool.execute(...args);
-      state.todosSet = true;
-      return result;
-    },
-  };
-}
-
-function wrapPlanningGate<TParams extends TSchema, TDetails>(
-  tool: AgentTool<TParams, TDetails>,
-  state: RunProtocolState,
-  options: {
-    allowBeforeTodos?: ((params: unknown) => boolean) | undefined;
-  } = {},
-): AgentTool<TParams, TDetails> {
-  return {
-    ...tool,
-    async execute(...args) {
-      if (
-        state.requiresTodosBeforeMutation &&
-        !state.todosSet &&
-        options.allowBeforeTodos?.(args[1]) !== true
-      ) {
-        return todosRequiredResult(tool.name) as AgentToolResult<TDetails>;
-      }
-      return await tool.execute(...args);
-    },
-  };
-}
-
-function isTextEditorView(params: unknown): boolean {
-  return (
-    typeof params === 'object' &&
-    params !== null &&
-    (params as { command?: unknown }).command === 'view'
-  );
-}
-
-function isScaffoldList(params: unknown): boolean {
-  return (
-    typeof params === 'object' &&
-    params !== null &&
-    (params as { action?: unknown }).action === 'list'
-  );
-}
 
 export function trackFsMutations(
   fs: TextEditorFsCallbacks,
@@ -284,7 +217,6 @@ export interface AssembleAgentToolsOptions {
   confirmedVision: boolean;
   trackedFs: TextEditorFsCallbacks | undefined;
   resourceState: ResourceStateV1;
-  runProtocolState: RunProtocolState;
   loadedSkills: Set<string>;
   viewedFullFileCounts: Map<string, number>;
   doneProgress: { errorRounds: number };
@@ -312,7 +244,6 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
     confirmedVision,
     trackedFs,
     resourceState,
-    runProtocolState,
     loadedSkills,
     viewedFullFileCounts,
     doneProgress,
@@ -343,10 +274,7 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
 
   const defaultToolsByName = new Map<string, AgentTool<TSchema, unknown>>();
   defaultToolsByName.set('set_title', makeSetTitleTool() as unknown as AgentTool<TSchema, unknown>);
-  defaultToolsByName.set(
-    'set_todos',
-    wrapTodosState(makeSetTodosTool() as unknown as AgentTool<TSchema, unknown>, runProtocolState),
-  );
+  defaultToolsByName.set('set_todos', makeSetTodosTool() as unknown as AgentTool<TSchema, unknown>);
   defaultToolsByName.set(
     'skill',
     wrapSkillState(
@@ -360,70 +288,50 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
   );
   defaultToolsByName.set(
     'scaffold',
-    wrapPlanningGate(
-      wrapScaffoldState(
-        makeScaffoldTool(getWorkspaceRoot, () => scaffoldsRoot, {
-          ...(input.onScaffolded ? { onScaffolded: input.onScaffolded } : {}),
-          ...(trackedFs?.isReadOnlyPath ? { isReadOnlyDestPath: trackedFs.isReadOnlyPath } : {}),
-        }) as unknown as AgentTool<TSchema, unknown>,
-        resourceState,
-      ),
-      runProtocolState,
-      { allowBeforeTodos: isScaffoldList },
+    wrapScaffoldState(
+      makeScaffoldTool(getWorkspaceRoot, () => scaffoldsRoot, {
+        ...(input.onScaffolded ? { onScaffolded: input.onScaffolded } : {}),
+        ...(trackedFs?.isReadOnlyPath ? { isReadOnlyDestPath: trackedFs.isReadOnlyPath } : {}),
+      }) as unknown as AgentTool<TSchema, unknown>,
+      resourceState,
     ),
   );
   if (trackedFs) {
     defaultToolsByName.set(
       'str_replace_based_edit_tool',
-      wrapPlanningGate(
-        makeTextEditorTool(trackedFs, {
-          viewCountByPath: viewedFullFileCounts,
-          supportsVision: confirmedVision,
-        }) as unknown as AgentTool<TSchema, unknown>,
-        runProtocolState,
-        { allowBeforeTodos: isTextEditorView },
-      ),
+      makeTextEditorTool(trackedFs, {
+        viewCountByPath: viewedFullFileCounts,
+        supportsVision: confirmedVision,
+      }) as unknown as AgentTool<TSchema, unknown>,
     );
     defaultToolsByName.set(
       'done',
-      wrapPlanningGate(
-        wrapDoneState(
-          makeDoneTool(trackedFs, runtimeVerify, {
-            requireDesignMd: true,
-          }) as unknown as AgentTool<TSchema, unknown>,
-          resourceState,
-          onDoneDetails,
-          doneProgress,
-        ),
-        runProtocolState,
+      wrapDoneState(
+        makeDoneTool(trackedFs, runtimeVerify, {
+          requireDesignMd: true,
+        }) as unknown as AgentTool<TSchema, unknown>,
+        resourceState,
+        onDoneDetails,
+        doneProgress,
       ),
     );
     defaultToolsByName.set(
       'decompose_to_ui_kit',
-      wrapPlanningGate(
-        makeDecomposeToUiKitTool(trackedFs, log) as unknown as AgentTool<TSchema, unknown>,
-        runProtocolState,
-      ),
+      makeDecomposeToUiKitTool(trackedFs, log) as unknown as AgentTool<TSchema, unknown>,
     );
     defaultToolsByName.set(
       'verify_ui_kit_parity',
-      wrapPlanningGate(
-        makeVerifyUiKitParityTool(trackedFs, log) as unknown as AgentTool<TSchema, unknown>,
-        runProtocolState,
-      ),
+      makeVerifyUiKitParityTool(trackedFs, log) as unknown as AgentTool<TSchema, unknown>,
     );
     if (renderUiKit && judgeVisualParity) {
       defaultToolsByName.set(
         'verify_ui_kit_visual_parity',
-        wrapPlanningGate(
-          makeVerifyUiKitVisualParityTool(
-            trackedFs,
-            renderUiKit,
-            judgeVisualParity,
-            log,
-          ) as unknown as AgentTool<TSchema, unknown>,
-          runProtocolState,
-        ),
+        makeVerifyUiKitVisualParityTool(
+          trackedFs,
+          renderUiKit,
+          judgeVisualParity,
+          log,
+        ) as unknown as AgentTool<TSchema, unknown>,
       );
     }
   }
@@ -431,25 +339,19 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
     const vision = modelSupportsConfirmedVision(piModel.provider, input.wire, piModel.id);
     defaultToolsByName.set(
       'preview',
-      wrapPlanningGate(
-        makePreviewTool(input.runPreview, {
-          vision,
-          allowVision: vision,
-        }) as unknown as AgentTool<TSchema, unknown>,
-        runProtocolState,
-      ),
+      makePreviewTool(input.runPreview, {
+        vision,
+        allowVision: vision,
+      }) as unknown as AgentTool<TSchema, unknown>,
     );
   }
   if (generateImageAsset) {
     defaultToolsByName.set(
       'generate_image_asset',
-      wrapPlanningGate(
-        makeGenerateImageAssetTool(generateImageAsset, trackedFs, log) as unknown as AgentTool<
-          TSchema,
-          unknown
-        >,
-        runProtocolState,
-      ),
+      makeGenerateImageAssetTool(generateImageAsset, trackedFs, log) as unknown as AgentTool<
+        TSchema,
+        unknown
+      >,
     );
   }
   if (input.inspectWorkspace) {
@@ -461,10 +363,7 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
   if (input.readWorkspaceFiles) {
     defaultToolsByName.set(
       'tweaks',
-      wrapPlanningGate(
-        makeTweaksTool(input.readWorkspaceFiles) as unknown as AgentTool<TSchema, unknown>,
-        runProtocolState,
-      ),
+      makeTweaksTool(input.readWorkspaceFiles) as unknown as AgentTool<TSchema, unknown>,
     );
   }
   if (input.askBridge) {

@@ -71,12 +71,12 @@ export function buildRunProtocolPreflight(
   input: RunProtocolPreflightInput,
 ): RunProtocolPreflightResult {
   const questions = suppressAnsweredQuestions(dedupeQuestions(input.routerQuestions), input);
-  const requiresTodosBeforeMutation = isFreshEmpty(input) && input.prompt.trim().length > 0;
+  const freshEmpty = isFreshEmpty(input) && input.prompt.trim().length > 0;
   return {
     requiresClarification: questions.length > 0,
     clarificationQuestions: questions,
-    requiresTodosBeforeMutation,
-    preflightNotes: requiresTodosBeforeMutation ? ['fresh-empty-workspace'] : [],
+    requiresTodosBeforeMutation: false,
+    preflightNotes: freshEmpty ? ['fresh-empty-workspace'] : [],
   };
 }
 

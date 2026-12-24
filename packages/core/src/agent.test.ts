@@ -1419,7 +1419,7 @@ describe('generateViaAgent()', () => {
     expect(result.artifacts).toHaveLength(1);
   });
 
-  it('blocks substantive file edits until set_todos has run for fresh multi-step work', async () => {
+  it('allows substantive file edits directly without requiring set_todos first on fresh work', async () => {
     scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
     const fs = makeStubFs({});
     await generateViaAgent(
@@ -1438,27 +1438,21 @@ describe('generateViaAgent()', () => {
     if (!editor) throw new Error('expected editor tool');
     if (!todos) throw new Error('expected set_todos tool');
 
-    const blocked = await editor.execute('edit-1', {
-      command: 'create',
-      path: 'App.jsx',
-      file_text: 'function App() { return <main/>; }',
-    });
-    expect(JSON.stringify(blocked.content)).toContain('Call set_todos before editing');
-    expect(fs.view('App.jsx')).toBeNull();
-
-    await todos.execute('todos-1', {
-      items: [{ text: 'Build invoice screen', checked: false }],
-    });
-    const created = await editor.execute('edit-2', {
+    const created = await editor.execute('edit-1', {
       command: 'create',
       path: 'App.jsx',
       file_text: 'function App() { return <main/>; }',
     });
     expect(JSON.stringify(created.content)).toContain('Created App.jsx');
     expect(fs.view('App.jsx')).not.toBeNull();
+
+    const updatedTodos = await todos.execute('todos-1', {
+      items: [{ text: 'Build invoice screen', checked: true }],
+    });
+    expect(JSON.stringify(updatedTodos.content)).toContain('[x] Build invoice screen');
   });
 
-  it('allows read-only file views before set_todos on fresh multi-step work', async () => {
+  it('allows both read-only file views and edits without requiring set_todos first', async () => {
     scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
     const fs = makeStubFs({
       'references/shot.png': 'Reference image: shot.png\nData URL:\ndata:image/png;base64,aW1n',
@@ -1491,12 +1485,12 @@ describe('generateViaAgent()', () => {
     });
     expect(JSON.stringify(viewed.content)).toContain('Reference image: shot.png');
 
-    const blocked = await editor.execute('edit-1', {
+    const created = await editor.execute('edit-1', {
       command: 'create',
       path: 'App.jsx',
       file_text: 'function App() { return <main/>; }',
     });
-    expect(JSON.stringify(blocked.content)).toContain('Call set_todos before editing');
+    expect(JSON.stringify(created.content)).toContain('Created App.jsx');
   });
 
   it('sends image attachments as image blocks for vision-capable agent models', async () => {
@@ -1551,7 +1545,7 @@ describe('generateViaAgent()', () => {
     ]);
   });
 
-  it('blocks preview and done until set_todos has run for fresh multi-step work', async () => {
+  it('allows preview and done directly without requiring set_todos first', async () => {
     scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
     await generateViaAgent(
       {
@@ -1573,15 +1567,10 @@ describe('generateViaAgent()', () => {
     const editor = tools.find((tool) => tool.name === 'str_replace_based_edit_tool');
     const preview = tools.find((tool) => tool.name === 'preview');
     const done = tools.find((tool) => tool.name === 'done');
-    const todos = tools.find((tool) => tool.name === 'set_todos');
-    if (!editor || !preview || !done || !todos) {
-      throw new Error('expected editor, preview, done, and set_todos tools');
+    if (!editor || !preview || !done) {
+      throw new Error('expected editor, preview, and done tools');
     }
 
-    expect(JSON.stringify(await preview.execute('preview-1', { path: 'App.jsx' }))).toContain(
-      'Call set_todos before editing',
-    );
-    await todos.execute('todos-1', { items: [{ text: 'Check invoice', checked: false }] });
     await editor.execute('edit-1', {
       command: 'create',
       path: 'App.jsx',
@@ -1592,8 +1581,8 @@ describe('generateViaAgent()', () => {
       path: 'DESIGN.md',
       file_text: VALID_DESIGN_MD,
     });
-    expect(JSON.stringify(await preview.execute('preview-2', { path: 'App.jsx' }))).not.toContain(
-      'Call set_todos before editing',
+    expect(JSON.stringify(await preview.execute('preview-1', { path: 'App.jsx' }))).not.toContain(
+      'todos_required',
     );
     expect(JSON.stringify(await done.execute('done-1', { path: 'App.jsx' }))).toContain(
       '"status":"ok"',
@@ -2567,7 +2556,7 @@ Use a deep indigo welcome-email system.`,
     expect(user).not.toContain('Run preferences:');
   });
 
-  it('allows read-only scaffold list before set_todos without recording a scaffold mutation', async () => {
+  it('allows scaffold list without recording a mutation and allows copy without set_todos', async () => {
     const templatesRoot = mkdtempSync(path.join(tmpdir(), 'codesign-agent-scaffold-list-'));
     const workspaceRoot = mkdtempSync(path.join(tmpdir(), 'codesign-agent-scaffold-ws-'));
     try {
@@ -2597,7 +2586,6 @@ Use a deep indigo welcome-email system.`,
       scriptedAgent = { assistantText: RESPONSE_WITH_ARTIFACT };
       const result = await generateViaAgent(
         {
-          // Multi-step prompt triggers requiresTodosBeforeMutation.
           prompt:
             'Design a complete multi-screen fintech app with dashboard, settings, billing, and onboarding views.',
           history: [],
@@ -2613,7 +2601,7 @@ Use a deep indigo welcome-email system.`,
       const scaffoldTool = tools.find((tool) => tool.name === 'scaffold');
       if (!scaffoldTool) throw new Error('expected scaffold tool');
 
-      // Read-only list succeeds before set_todos.
+      // Read-only list succeeds without mutating scaffold state.
       const listed = await scaffoldTool.execute('list-1', {
         action: 'list',
         category: 'device-frame',
@@ -2621,12 +2609,13 @@ Use a deep indigo welcome-email system.`,
       expect(listed.details).toMatchObject({ ok: true, action: 'list', count: 1 });
       expect(result.resourceState?.scaffoldedFiles).toEqual([]);
 
-      // Mutating copy is still gated before set_todos.
-      const blockedCopy = await scaffoldTool.execute('copy-1', {
+      // Mutating copy is no longer blocked before set_todos.
+      const copied = await scaffoldTool.execute('copy-1', {
         kind: 'iphone-frame',
         destPath: 'frames/iphone.jsx',
       });
-      expect(blockedCopy.details).toMatchObject({ status: 'blocked', reason: 'todos_required' });
+      expect(copied.details).toMatchObject({ kind: 'iphone-frame' });
+      expect(result.resourceState?.scaffoldedFiles).toHaveLength(1);
     } finally {
       rmSync(templatesRoot, { recursive: true, force: true });
       rmSync(workspaceRoot, { recursive: true, force: true });
