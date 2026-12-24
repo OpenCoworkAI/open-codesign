@@ -60,4 +60,27 @@ describe('canvas file tab content', () => {
     expect(html).toContain(`data-testid="dedicated-file-preview">${path}</main>`);
     expect(html).not.toContain('data-testid="workspace-file-browser"');
   });
+
+  it('injects a workspace base href into pooled PreviewSlot srcdoc when workspacePath is present', () => {
+    useCodesignStore.setState({
+      designs: [
+        {
+          schemaVersion: 1,
+          id: 'design',
+          name: 'Poster',
+          workspacePath: '/tmp/poster-workspace',
+          createdAt: '2026-12-24T00:00:00.000Z',
+          updatedAt: '2026-12-24T00:00:00.000Z',
+          thumbnailText: null,
+          deletedAt: null,
+        },
+      ],
+      currentDesignId: 'design',
+      previewSource: 'function App() { return <video src="references/showcase.mp4" />; }',
+      canvasTabs: [],
+      activeCanvasTab: 0,
+    });
+    const html = renderToStaticMarkup(<PreviewPane onPickStarter={vi.fn()} />);
+    expect(html).toContain('workspace://design/');
+  });
 });

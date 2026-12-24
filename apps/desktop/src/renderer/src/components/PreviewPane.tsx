@@ -35,7 +35,7 @@ import {
   postVideoCommandToPreviewWindow,
   stablePreviewSourceKey,
 } from '../preview/helpers';
-import { inferPreviewSourcePath } from '../preview/workspace-source';
+import { inferPreviewSourcePath, workspaceBaseHrefForFile } from '../preview/workspace-source';
 import { sameCommentVideoTarget, useCodesignStore } from '../store';
 import type { CanvasTab } from '../store/slices/tabs';
 import { CanvasErrorBar } from './CanvasErrorBar';
@@ -89,6 +89,7 @@ const COMMENT_HINT_CLASS =
 
 interface PreviewSlotProps {
   designId: string;
+  workspacePath?: string | null | undefined;
   source: string;
   active: boolean;
   disableRemoteFonts?: boolean;
@@ -241,6 +242,7 @@ function ScaledPreviewFrame({
 // don't rebuild the document (~300-500ms blank on JSX cards).
 function PreviewSlot({
   designId,
+  workspacePath,
   source,
   active,
   disableRemoteFonts,
@@ -258,14 +260,19 @@ function PreviewSlot({
   const srcDocStableKey = useMemo(() => stablePreviewSourceKey(source), [source]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: srcDocStableKey is the intentional dependency. source flows through naturally because the factory closes over it and re-runs whenever the stable key flips, which is exactly when structural changes (anything outside EDITMODE / TWEAK_SCHEMA markers) are present.
-  const srcDoc = useMemo(
-    () =>
-      buildInteractivePreviewDocument(source, {
-        path: inferPreviewSourcePath(source),
-        ...(disableRemoteFonts ? { disableRemoteFonts: true } : {}),
-      }),
-    [srcDocStableKey, disableRemoteFonts],
-  );
+  const srcDoc = useMemo(() => {
+    const sourcePath = inferPreviewSourcePath(source);
+    const baseHref = workspaceBaseHrefForFile({
+      designId,
+      workspacePath,
+      filePath: sourcePath,
+    });
+    return buildInteractivePreviewDocument(source, {
+      path: sourcePath,
+      ...(baseHref ? { baseHref } : {}),
+      ...(disableRemoteFonts ? { disableRemoteFonts: true } : {}),
+    });
+  }, [srcDocStableKey, designId, workspacePath, disableRemoteFonts]);
   const previousDocument = useRef(srcDoc);
   usePreviewErrorLifecycle(srcDoc, designId, active);
   useLayoutEffect(() => {
@@ -942,6 +949,7 @@ export function PreviewPane({ onPickStarter }: PreviewPaneProps) {
             <PreviewSlot
               key={entry.id}
               designId={entry.id}
+              workspacePath={entryDesign?.workspacePath}
               source={entry.source}
               active={entry.id === currentDesignId}
               disableRemoteFonts={Boolean(entryDesign?.designSystemId)}
