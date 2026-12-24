@@ -249,18 +249,24 @@ const OFFICIAL_CATALOG_PROVIDER_ENDPOINTS: ReadonlyArray<{
   { provider: 'deepseek', api: 'openai-completions', endpoint: 'https://api.deepseek.com' },
 ];
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return end === value.length ? value : value.slice(0, end);
+}
+
 function normalizeEndpointForCatalogMatch(
   url: string | undefined,
   wire: GenerateOptions['wire'],
 ): string | undefined {
   if (!url || url.trim().length === 0) return undefined;
-  const canonical = wire ? canonicalBaseUrl(url, wire) : url.trim().replace(/\/+$/, '');
+  const canonical = wire ? canonicalBaseUrl(url, wire) : trimTrailingSlashes(url.trim());
   try {
     const parsed = new URL(canonical);
-    const pathname = parsed.pathname.replace(/\/+$/, '');
+    const pathname = trimTrailingSlashes(parsed.pathname);
     return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`;
   } catch {
-    return canonical.replace(/\/+$/, '').toLowerCase();
+    return trimTrailingSlashes(canonical).toLowerCase();
   }
 }
 
