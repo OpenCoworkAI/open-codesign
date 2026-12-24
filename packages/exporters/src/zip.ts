@@ -2,6 +2,7 @@ import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import {
   collectLocalAssetsFromHtml,
   type LocalAssetOptions,
+  readCanonicalWorkspaceFile,
   rewriteHtmlLocalAssetReferences,
 } from './assets';
 import { buildHtmlDocument } from './html';
@@ -97,8 +98,16 @@ export async function exportZip(
     const designMdAssets: ZipAsset[] = [];
     if (opts.assetRootPath) {
       try {
-        const designMd = await fs.readFile(path.join(opts.assetRootPath, 'DESIGN.md'), 'utf8');
-        designMdAssets.push({ path: 'DESIGN.md', content: designMd });
+        const designMdFile = await readCanonicalWorkspaceFile(
+          path.join(opts.assetRootPath, 'DESIGN.md'),
+          opts.assetRootPath,
+        );
+        if (designMdFile !== null) {
+          designMdAssets.push({
+            path: 'DESIGN.md',
+            content: designMdFile.content.toString('utf8'),
+          });
+        }
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       }

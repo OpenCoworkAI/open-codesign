@@ -57,11 +57,29 @@ export async function inlineLocalAssetsInHtml(
   return applyReplacements(html, replacements);
 }
 
+export async function readCanonicalWorkspaceFile(
+  candidatePath: string,
+  rootPath: string,
+): Promise<{ realPath: string; content: Buffer } | null> {
+  const fs = await import('node:fs/promises');
+  const resolvedRoot = path.resolve(rootPath);
+  const resolvedCandidate = path.resolve(candidatePath);
+  if (!isInsideRoot(resolvedCandidate, resolvedRoot)) return null;
+  const [realRoot, realCandidate] = await Promise.all([
+    fs.realpath(resolvedRoot),
+    fs.realpath(resolvedCandidate),
+  ]);
+  if (!isInsideRoot(realCandidate, realRoot)) return null;
+  const info = await fs.stat(realCandidate);
+  if (!info.isFile()) return null;
+  const content = await fs.readFile(realCandidate);
+  return { realPath: realCandidate, content };
+}
+
 export async function collectLocalAssetsFromHtml(
   html: string,
   opts: LocalAssetOptions = {},
 ): Promise<CollectedAsset[]> {
-  const fs = await import('node:fs/promises');
   const root = resolveRoot(opts);
   if (root === null) return [];
 
@@ -83,14 +101,15 @@ export async function collectLocalAssetsFromHtml(
   ): Promise<void> {
     if (out.has(ref.archivePath)) return;
     try {
-      const content = await fs.readFile(ref.absolutePath);
-      out.set(ref.archivePath, { path: ref.archivePath, content });
+      const file = await readCanonicalWorkspaceFile(ref.absolutePath, rootPaths.rootPath);
+      if (file === null) return;
+      out.set(ref.archivePath, { path: ref.archivePath, content: file.content });
       if (
         path.extname(ref.absolutePath).toLowerCase() === '.css' &&
         !cssSeen.has(ref.absolutePath)
       ) {
         cssSeen.add(ref.absolutePath);
-        const css = content.toString('utf8');
+        const css = file.content.toString('utf8');
         const nested = collectCssReferences(css, rootPaths, path.dirname(ref.absolutePath));
         for (const child of nested) {
           await collectAssetTree(child, rootPaths, out, cssSeen);
@@ -285,18 +304,14 @@ async function readReferenceAsDataUri(
   contextDir: string,
   seen: Set<string>,
 ): Promise<string | null> {
-  const fs = await import('node:fs/promises');
   const ref = resolveAssetReference(raw, root, contextDir);
   if (ref === null) return null;
   try {
     // Lexical containment alone does not constrain workspace symlinks/junctions.
-    const [realRoot, realAsset] = await Promise.all([
-      fs.realpath(root.rootPath),
-      fs.realpath(ref.absolutePath),
-    ]);
-    if (!isInsideRoot(realAsset, realRoot)) return null;
+    const file = await readCanonicalWorkspaceFile(ref.absolutePath, root.rootPath);
+    if (file === null) return null;
     const ext = path.extname(ref.absolutePath).toLowerCase();
-    let content = await fs.readFile(ref.absolutePath);
+    let content = file.content;
     if (ext === '.css' && !seen.has(ref.absolutePath)) {
       seen.add(ref.absolutePath);
       const css = await inlineCssUrls(

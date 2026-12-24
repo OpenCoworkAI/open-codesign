@@ -66,6 +66,7 @@ export type BrowserStyle = Iterable<string> &
     | 'textTransform'
     | 'top'
     | 'transform'
+    | 'transition'
     | 'translate'
     | 'verticalAlign'
     | 'visibility'
@@ -94,9 +95,15 @@ export interface BrowserElement extends BrowserNode {
   childElementCount: number;
   children: Iterable<BrowserElement>;
   parentElement: BrowserHtmlElement | null;
-  classList: Iterable<string> & { length: number; add(...tokens: string[]): void };
+  classList: Iterable<string> & {
+    length: number;
+    add(...tokens: string[]): void;
+    remove(...tokens: string[]): void;
+    contains(token: string): boolean;
+  };
   getBoundingClientRect(): BrowserRect;
   getAttribute(name: string): string | null;
+  getAttributeNames(): string[];
   setAttribute(name: string, value: string): void;
   removeAttribute(name: string): void;
   hasAttribute(name: string): boolean;

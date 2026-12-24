@@ -171,6 +171,46 @@ describe('exportZip', () => {
     expect(readFileSync(join(extractDir, 'DESIGN.md'), 'utf8')).toContain('Zip Test');
   });
 
+  it('does not bundle workspace symlink/junction escapes for local assets or DESIGN.md', async () => {
+    const { mkdtempSync, symlinkSync } = await import('node:fs');
+    const workspace = mkdtempSync(join(tmpdir(), 'codesign-zip-ws-'));
+    const outside = mkdtempSync(join(tmpdir(), 'codesign-zip-outside-'));
+    try {
+      writeFileSync(join(outside, 'secret.svg'), '<svg>OUTSIDE_ASSET_SECRET</svg>', 'utf8');
+      writeFileSync(join(outside, 'secret-design.md'), 'OUTSIDE_DESIGN_MD_SECRET', 'utf8');
+      symlinkSync(
+        outside,
+        join(workspace, 'linked-assets'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      let linkedDesignMd = false;
+      try {
+        symlinkSync(join(outside, 'secret-design.md'), join(workspace, 'DESIGN.md'), 'file');
+        linkedDesignMd = true;
+      } catch {
+        // File symlinks on Windows may require Developer Mode / elevated privilege.
+      }
+
+      const dest = join(tempDir, 'symlink-escape.zip');
+      await exportZip('<img src="linked-assets/secret.svg">', dest, {
+        assetBasePath: workspace,
+        assetRootPath: workspace,
+      });
+
+      const { Unzip } = await import('zip-lib');
+      const extractDir = join(tempDir, 'symlink-escape-extracted');
+      await new Unzip().extract(dest, extractDir);
+
+      expect(existsSync(join(extractDir, 'linked-assets', 'secret.svg'))).toBe(false);
+      if (linkedDesignMd) {
+        expect(existsSync(join(extractDir, 'DESIGN.md'))).toBe(false);
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.env['CODESIGN_EXPORT_BROWSER_TESTS'] === '1').each(['html', 'jsx'])(
     'renders extracted %s ZIP assets with encoded spaces, quotes, and parentheses offline',
     async (format) => {

@@ -38,7 +38,7 @@ import {
   registerSnapshotsUnavailableIpc,
   registerWorkspaceIpc,
 } from './snapshots-ipc';
-import { getStorageRecoveryWarnings, initStorageSettings } from './storage-settings';
+import { getStorageRecoveryWarnings, initStorageSettingsForBoot } from './storage-settings';
 import { getUpdateErrorMessage, isMissingUpdateMetadataError } from './update-errors';
 import { registerWorkspaceProtocolHandler, registerWorkspaceScheme } from './workspace-protocol';
 
@@ -64,11 +64,9 @@ if (IS_SMOKE_TEST && smokeUserDataDir !== undefined && smokeUserDataDir.trim().l
 }
 
 const defaultUserDataDir = app.getPath('userData');
-const storageLocations = initStorageSettings(defaultUserDataDir);
-if (storageLocations.dataDir !== undefined) {
-  mkdirSync(storageLocations.dataDir, { recursive: true });
-  app.setPath('userData', storageLocations.dataDir);
-}
+initStorageSettingsForBoot(defaultUserDataDir, {
+  applyDataDir: (dataDir) => app.setPath('userData', dataDir),
+});
 
 const passwordStoreSelection = applyLinuxPasswordStore(
   process.platform,
@@ -256,6 +254,9 @@ if (!IS_VITEST) {
 
     try {
       initLogger();
+      if (storageWarnings.length > 0) {
+        getLogger('main:boot').warn('storage.boot.recovery', { warnings: storageWarnings });
+      }
       // Single-instance lock. Two simultaneous Electron instances would race
       // `cleanupStaleTmps` vs `writeAtomic` (B's cleanup unlinks A's in-flight
       // tmp → ENOENT rename) and collide on local JSON writes. macOS usually

@@ -2,7 +2,6 @@ import {
   BUILTIN_PROVIDERS,
   CodesignError,
   ERROR_CODES,
-  hydrateConfig,
   type OnboardingState,
   type ProviderEntry,
 } from '@open-codesign/shared';
@@ -14,7 +13,7 @@ import type { OpencodeImport } from '../imports/opencode-config';
 import { buildSecretRef } from '../keychain';
 import { isKeylessProviderAllowed } from '../provider-settings';
 import { detectChatgptSubscription } from './chatgpt-detect';
-import { getCachedConfig, setCachedConfig, toState } from './config-cache';
+import { buildPatchedConfig, getCachedConfig, setCachedConfig, toState } from './config-cache';
 
 function providerHasUsableCredential(
   entry: ProviderEntry,
@@ -114,13 +113,11 @@ export async function runImportCodex(imported: CodexImport): Promise<OnboardingS
     imported.activeProvider,
     imported.activeModel,
   );
-  const next = hydrateConfig({
-    version: 3,
+  const next = buildPatchedConfig(cachedConfig, {
     activeProvider,
     activeModel,
     secrets: nextSecrets,
     providers: nextProviders,
-    ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -160,13 +157,11 @@ export async function runImportClaudeCode(imported: ClaudeCodeImport): Promise<O
     throwNoUsableImport('Claude Code');
   }
 
-  const next = hydrateConfig({
-    version: 3,
+  const next = buildPatchedConfig(cachedConfig, {
     activeProvider: imported.provider.id,
     activeModel: imported.activeModel ?? imported.provider.defaultModel,
     secrets: nextSecrets,
     providers: nextProviders,
-    ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -201,13 +196,11 @@ export async function runImportGemini(imported: GeminiImport): Promise<Onboardin
     throwNoUsableImport('Gemini CLI');
   }
 
-  const next = hydrateConfig({
-    version: 3,
+  const next = buildPatchedConfig(cachedConfig, {
     activeProvider: imported.provider.id,
     activeModel: imported.provider.defaultModel,
     secrets: nextSecrets,
     providers: nextProviders,
-    ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -248,13 +241,11 @@ export async function runImportOpencode(imported: OpencodeImport): Promise<Onboa
     imported.activeProvider,
     imported.activeModel,
   );
-  const next = hydrateConfig({
-    version: 3,
+  const next = buildPatchedConfig(cachedConfig, {
     activeProvider,
     activeModel,
     secrets: nextSecrets,
     providers: nextProviders,
-    ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);

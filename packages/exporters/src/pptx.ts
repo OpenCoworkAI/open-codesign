@@ -8,6 +8,7 @@ import {
 import type { ExportResult } from './index';
 import { settleMotionPosterFrames } from './motion-settle';
 import { buildExportHtmlDocument } from './rendered-html';
+import { DETECT_ACTIVE_SLIDE_MARKS_HELPER_SRC } from './slide-deck';
 
 export interface ExportPptxOptions {
   /** Workspace-relative source path used to classify JSX vs TSX and anchor relative assets. */
@@ -192,25 +193,58 @@ async function renderSlideScreenshots(
     await settleMotionPosterFrames(page);
 
     const screenshots: Buffer[] = [];
-    let slideHandles = await page.$$(PRIMARY_SLIDE_SELECTOR);
-    if (slideHandles.length === 0) {
-      slideHandles = await page.$$(opts.slideSelector ?? DEFAULT_FALLBACK_SLIDE_SELECTOR);
+    const singleActiveCount =
+      opts.slideSelector === undefined
+        ? await page.evaluate(PREPARE_SINGLE_ACTIVE_DECK_PPTX_SCRIPT)
+        : 0;
+
+    if (typeof singleActiveCount === 'number' && singleActiveCount >= 2) {
+      try {
+        for (let index = 0; index < singleActiveCount; index += 1) {
+          const box = (await page.evaluate(activateSingleActiveSlideScript(index))) as {
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+          } | null;
+          if (!box || box.width <= 0 || box.height <= 0) continue;
+          const image = await page.screenshot({
+            type: 'png',
+            clip: {
+              x: Math.max(0, box.x),
+              y: Math.max(0, box.y),
+              width: Math.max(1, box.width),
+              height: Math.max(1, box.height),
+            },
+          });
+          screenshots.push(Buffer.from(image));
+        }
+      } finally {
+        await page.evaluate(RESTORE_SINGLE_ACTIVE_DECK_PPTX_SCRIPT);
+      }
     }
 
-    if (slideHandles.length > 0) {
-      for (const slideElement of slideHandles) {
-        const box = await slideElement.boundingBox();
-        if (!box || box.width <= 0 || box.height <= 0) continue;
-        const image = await page.screenshot({
-          type: 'png',
-          clip: {
-            x: Math.max(0, box.x),
-            y: Math.max(0, box.y),
-            width: Math.max(1, box.width),
-            height: Math.max(1, box.height),
-          },
-        });
-        screenshots.push(Buffer.from(image));
+    if (screenshots.length === 0) {
+      let slideHandles = await page.$$(PRIMARY_SLIDE_SELECTOR);
+      if (slideHandles.length === 0) {
+        slideHandles = await page.$$(opts.slideSelector ?? DEFAULT_FALLBACK_SLIDE_SELECTOR);
+      }
+
+      if (slideHandles.length > 0) {
+        for (const slideElement of slideHandles) {
+          const box = await slideElement.boundingBox();
+          if (!box || box.width <= 0 || box.height <= 0) continue;
+          const image = await page.screenshot({
+            type: 'png',
+            clip: {
+              x: Math.max(0, box.x),
+              y: Math.max(0, box.y),
+              width: Math.max(1, box.width),
+              height: Math.max(1, box.height),
+            },
+          });
+          screenshots.push(Buffer.from(image));
+        }
       }
     }
     if (screenshots.length === 0) {
@@ -317,3 +351,49 @@ function stripHtml(s: string): string {
   const withoutScripts = removeHtmlElementBlocks(removeHtmlElementBlocks(s, 'style'), 'script');
   return collapseWhitespace(decodeHtmlEntities(stripHtmlTags(withoutScripts))).trim();
 }
+
+const PREPARE_SINGLE_ACTIVE_DECK_PPTX_SCRIPT = `(() => {
+  ${DETECT_ACTIVE_SLIDE_MARKS_HELPER_SRC}
+  const deck = findSingleActiveDeck();
+  if (!deck) return 0;
+  const saved = deck.slides.map((el) => ({
+    el,
+    attrs: el.getAttributeNames().map((name) => [name, el.getAttribute(name)]),
+  }));
+  window.__codesignPptxActiveDeck = {
+    slides: deck.slides,
+    state: deck.state,
+    applySlide: (index) => {
+      deck.slides.forEach((el, i) => {
+        applySlideActivationState(el, i === index, deck.state, true);
+      });
+      const activeEl = deck.slides[index];
+      if (!activeEl) return null;
+      const rect = activeEl.getBoundingClientRect();
+      return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+    },
+    restore: () => {
+      for (const entry of saved) {
+        for (const name of entry.el.getAttributeNames()) entry.el.removeAttribute(name);
+        for (const [name, value] of entry.attrs) {
+          if (value !== null) entry.el.setAttribute(name, value);
+        }
+      }
+      delete window.__codesignPptxActiveDeck;
+    },
+  };
+  return deck.slides.length;
+})()`;
+
+function activateSingleActiveSlideScript(index: number): string {
+  return `(() => {
+    const state = window.__codesignPptxActiveDeck;
+    if (!state || typeof state.applySlide !== 'function') return null;
+    return state.applySlide(${index});
+  })()`;
+}
+
+const RESTORE_SINGLE_ACTIVE_DECK_PPTX_SCRIPT = `(() => {
+  const state = window.__codesignPptxActiveDeck;
+  if (state && typeof state.restore === 'function') state.restore();
+})()`;
