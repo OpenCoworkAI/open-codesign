@@ -222,7 +222,9 @@
       "loopScene": "Bucle de escena",
       "speed": "Velocidad de reproducción",
       "exportHtml": "Exportar HTML reproducible",
-      "commentMarker": "Comentario #{{index}} en el fotograma {{frame}}"
+      "commentMarker": "Comentario #{{index}} en el fotograma {{frame}}",
+      "stages": "Escenarios animados",
+      "stageCanvas": "Lienzo principal"
     }
   },
   "tweaks": {
@@ -286,6 +288,7 @@
       "spacing": "Espaciado",
       "color": "Color",
       "layout": "Diseño",
+      "motion": "Temporización",
       "classes": "Clases",
       "accessibility": "Accesibilidad"
     },
@@ -329,14 +332,21 @@
       "aria-label": "Etiqueta ARIA",
       "href": "URL del enlace",
       "src": "URL de origen",
-      "className": "Clases"
+      "className": "Clases",
+      "motionFps": "FPS del escenario",
+      "motionDurationInFrames": "Duración (fotogramas)",
+      "motionPosterFrame": "Fotograma portada",
+      "motionLoop": "Bucle",
+      "sequenceFrom": "Inicio de secuencia",
+      "sequenceDurationInFrames": "Duración de secuencia"
     },
     "provenance": {
       "authored": "Definido en el código",
       "token": "Vinculado a un token",
       "tokenNamed": "Token: {{name}}",
       "computed": "Estilo calculado (edita para aplicar en línea)",
-      "locked": "Controlado por código"
+      "locked": "Controlado por código",
+      "motionDriven": "Animado por fotogramas (edita mediante comentario o código)"
     },
     "options": {
       "display": {
@@ -371,6 +381,10 @@
       "flexWrap": {
         "nowrap": "Sin ajuste",
         "wrap": "Ajustar"
+      },
+      "motionLoop": {
+        "on": "Bucle",
+        "off": "Una vez"
       },
       "textAlign": {
         "left": "Izquierda",

@@ -295,7 +295,9 @@
       "loopScene": "Loop scene",
       "speed": "Playback speed",
       "exportHtml": "Export playable HTML",
-      "commentMarker": "Comment #{{index}} at frame {{frame}}"
+      "commentMarker": "Comment #{{index}} at frame {{frame}}",
+      "stages": "Motion stages",
+      "stageCanvas": "Main canvas"
     }
   },
   "tweaks": {
@@ -359,6 +361,7 @@
       "spacing": "Spacing",
       "color": "Color",
       "layout": "Layout",
+      "motion": "Motion Timing",
       "classes": "Classes",
       "accessibility": "Accessibility"
     },
@@ -402,14 +405,21 @@
       "aria-label": "ARIA label",
       "href": "Link URL",
       "src": "Source URL",
-      "className": "Classes"
+      "className": "Classes",
+      "motionFps": "Stage FPS",
+      "motionDurationInFrames": "Duration (frames)",
+      "motionPosterFrame": "Poster frame",
+      "motionLoop": "Loop",
+      "sequenceFrom": "Sequence start",
+      "sequenceDurationInFrames": "Sequence length"
     },
     "provenance": {
       "authored": "Authored in source",
       "token": "Linked to token",
       "tokenNamed": "Token: {{name}}",
       "computed": "Computed style (edit to apply inline)",
-      "locked": "Controlled by code"
+      "locked": "Controlled by code",
+      "motionDriven": "Animated by motion frame (edit via comment or source)"
     },
     "options": {
       "display": {
@@ -444,6 +454,10 @@
       "flexWrap": {
         "nowrap": "No wrap",
         "wrap": "Wrap"
+      },
+      "motionLoop": {
+        "on": "Loop",
+        "off": "Once"
       },
       "textAlign": {
         "left": "Left",

@@ -17,7 +17,7 @@
 - Forms need actionable validation without losing input. Modal dialogs need a name, contained focus, keyboard dismissal, and focus restoration. Screen transitions must not strand focus on removed content.
 - Use shared tokens and responsive layouts; keep text legible and actions reachable without clipping or fixed controls obscuring content. Slides and requested frames may keep fixed dimensions.
 - Slide decks: load `skill("pitch-deck")`; load `skill("chart-rendering")` only when drawing charts, and `skill("editable-pptx-charts")` when slides include bar/line/pie charts for editable PPTX export (`data-pptx-chart`).
-- Video/motion: load `skill("motion-video")`, `VIDEO_CONFIG` + `useFrame()`.
+- Dynamic designs with localized motion (posters, landing heroes, product demos, decks): load `skill("motion-design")` (`<MotionStage>`). Full-canvas standalone videos/reels: load `skill("motion-video")` (`VIDEO_CONFIG` + `useFrame()`).
 
 ## Resource boundaries
 

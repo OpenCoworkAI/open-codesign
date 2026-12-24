@@ -131,6 +131,26 @@ export const SourceEditOperation = z.discriminatedUnion('kind', [
       value: z.string().max(100_000),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal('set-motion-stage-number'),
+      prop: z.enum(['fps', 'durationInFrames', 'posterFrame']),
+      value: z.number().int().min(0).max(36_000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('set-motion-stage-loop'),
+      value: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('set-sequence-timing'),
+      prop: z.enum(['from', 'durationInFrames']),
+      value: z.number().int().min(0).max(36_000),
+    })
+    .strict(),
 ]);
 export type SourceEditOperation = z.infer<typeof SourceEditOperation>;
 
@@ -162,6 +182,12 @@ export function sourceEditFieldKey(operation: SourceEditOperation): string {
         : `structure:delete:${operation.itemIndex}`;
     case 'set-map-item-text':
       return `map-text:${operation.itemIndex}:${operation.fieldKey}`;
+    case 'set-motion-stage-number':
+      return `motion-stage:${operation.prop}`;
+    case 'set-motion-stage-loop':
+      return 'motion-stage:loop';
+    case 'set-sequence-timing':
+      return `sequence:${operation.prop}`;
   }
 }
 
@@ -294,6 +320,21 @@ export const SourceEditTarget = z
     className: z.string().max(4_000).optional(),
     mapSource: SourceEditMapSource.optional(),
     sourceLocation: SourceEditLocation.optional(),
+    motionStageOwner: z
+      .object({
+        targetId: z.string().regex(/^\d+:\d+$/),
+        id: z.string().min(1).max(120).optional(),
+        name: z.string().min(1).max(120).optional(),
+      })
+      .strict()
+      .optional(),
+    sequenceOwner: z
+      .object({
+        targetId: z.string().regex(/^\d+:\d+$/),
+        name: z.string().min(1).max(120).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type SourceEditTarget = z.infer<typeof SourceEditTarget>;

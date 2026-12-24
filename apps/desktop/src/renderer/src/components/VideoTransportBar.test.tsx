@@ -3,12 +3,16 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   adjacentSceneStartFrame,
+  applyVideoStageState,
   findActiveVideoScene,
   formatVideoTimecode,
+  isFullVideoStage,
   nextPlaybackRate,
+  resolveActiveVideoStage,
   resolveVideoTransportKeyAction,
   sceneLoopRange,
   stepVideoFrame,
+  upsertVideoStageMeta,
   VideoTransportBar,
 } from './VideoTransportBar';
 
@@ -163,6 +167,71 @@ describe('VideoTransportBar helpers & markup', () => {
     expect(html).toContain('暂停');
     expect(html).toContain('1.5×');
     expect(html).toContain('导出可播放 HTML');
+    expect(html).not.toContain('data-video-stage-switcher');
     await setLocale('en');
+  });
+
+  it('renders stage switcher pills for embedded/multi-stage motion and updates per-stage state without clobbering sibling stages', () => {
+    const heroMeta = {
+      stageId: 'hero-demo',
+      stageName: 'Hero Demo',
+      mode: 'embedded' as const,
+      width: 0,
+      height: 0,
+      fps: 30,
+      durationInFrames: 180,
+      loop: true,
+      scenes: [],
+    };
+    const chartMeta = {
+      stageId: 'chart-motion',
+      stageName: 'Chart Pulse',
+      mode: 'embedded' as const,
+      width: 420,
+      height: 260,
+      fps: 30,
+      durationInFrames: 120,
+      loop: true,
+      scenes: [],
+    };
+
+    let stages = upsertVideoStageMeta([], heroMeta);
+    stages = upsertVideoStageMeta(stages, chartMeta);
+    stages = applyVideoStageState(stages, {
+      __codesign: true,
+      type: 'VIDEO_STATE',
+      stageId: 'chart-motion',
+      frame: 48,
+      playing: false,
+      rate: 1,
+      loop: true,
+    });
+    expect(stages[0]?.state.frame).toBe(0);
+    expect(stages[1]?.state.frame).toBe(48);
+    expect(isFullVideoStage(heroMeta)).toBe(false);
+    expect(resolveActiveVideoStage(stages, 'chart-motion')?.meta.stageId).toBe('chart-motion');
+
+    const firstStage = stages[0];
+    if (!firstStage) throw new Error('Expected first stage');
+    const html = renderToStaticMarkup(
+      <VideoTransportBar
+        meta={heroMeta}
+        state={firstStage.state}
+        stages={stages}
+        activeStageId="hero-demo"
+        onSelectStage={vi.fn()}
+        onTogglePlay={vi.fn()}
+        onSeek={vi.fn()}
+        onCycleRate={vi.fn()}
+        onToggleLoop={vi.fn()}
+        onExportHtml={vi.fn()}
+      />,
+    );
+    expect(html).toContain('data-video-stage-switcher');
+    expect(html).toContain('data-video-stage-tab="hero-demo"');
+    expect(html).toContain('data-video-stage-tab="chart-motion"');
+    expect(html).toContain('Hero Demo · 00:06.0');
+    expect(html).toContain('Chart Pulse · 00:04.0');
+    expect(html).not.toContain('0×0');
   });
 });

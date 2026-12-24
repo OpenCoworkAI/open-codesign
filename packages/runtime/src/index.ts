@@ -85,6 +85,10 @@ export type {
   VideoLoopRange,
   VideoMetaMessage,
   VideoSceneMeta,
+  VideoStageEntry,
+  VideoStageMode,
+  VideoStageStateSnapshot,
+  VideoStagesMessage,
   VideoStateMessage,
 } from './video-bridge';
 export {
@@ -93,6 +97,7 @@ export {
   isVideoConfigMeta,
   isVideoLoopRange,
   isVideoMetaMessage,
+  isVideoStagesMessage,
   isVideoStateMessage,
   needsVideoRuntime,
   seededRandom,
@@ -467,6 +472,9 @@ function hotSwapHelperScript(): string {
     }
     var execute = new Function('React', 'ReactDOM', compiled);
     var runSwap = function() {
+      if (window.__codesign_video__ && typeof window.__codesign_video__.prepareHotSwap === 'function') {
+        window.__codesign_video__.prepareHotSwap();
+      }
       var tweaks = window.__codesign_tweaks__;
       if (tweaks && typeof tweaks.runModule === 'function') {
         if (typeof tweaks.resetForSwap === 'function') {
@@ -603,7 +611,9 @@ function needsJsxRuntimeInHtml(html: string): boolean {
     html.includes('AppleWatchUltra') ||
     html.includes('AndroidPhone') ||
     html.includes('MacOSSafari') ||
-    /\b(?:useFrame|useVideoConfig)\s*\(|<Sequence\b[^>]*\bdurationInFrames\b/.test(html)
+    /\b(?:useFrame|useVideoConfig)\s*\(|<(?:Sequence\b[^>]*\bdurationInFrames\b|MotionStage\b)/.test(
+      html,
+    )
   );
 }
 

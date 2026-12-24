@@ -222,7 +222,9 @@
       "loopScene": "Repetir cena",
       "speed": "Velocidade de reprodução",
       "exportHtml": "Exportar HTML reproduzível",
-      "commentMarker": "Comentário #{{index}} no quadro {{frame}}"
+      "commentMarker": "Comentário #{{index}} no quadro {{frame}}",
+      "stages": "Palcos animados",
+      "stageCanvas": "Tela principal"
     }
   },
   "tweaks": {
@@ -286,6 +288,7 @@
       "spacing": "Espaçamento",
       "color": "Cor",
       "layout": "Layout",
+      "motion": "Temporização",
       "classes": "Classes",
       "accessibility": "Acessibilidade"
     },
@@ -329,14 +332,21 @@
       "aria-label": "Rótulo ARIA",
       "href": "URL do link",
       "src": "URL da origem",
-      "className": "Classes"
+      "className": "Classes",
+      "motionFps": "FPS do palco",
+      "motionDurationInFrames": "Duração (quadros)",
+      "motionPosterFrame": "Quadro de capa",
+      "motionLoop": "Repetir",
+      "sequenceFrom": "Início da sequência",
+      "sequenceDurationInFrames": "Duração da sequência"
     },
     "provenance": {
       "authored": "Definido no código",
       "token": "Vinculado a um token",
       "tokenNamed": "Token: {{name}}",
       "computed": "Estilo computado (edite para aplicar inline)",
-      "locked": "Controlado pelo código"
+      "locked": "Controlado pelo código",
+      "motionDriven": "Animado por quadros (edite via comentário ou código)"
     },
     "options": {
       "display": {
@@ -371,6 +381,10 @@
       "flexWrap": {
         "nowrap": "Sem quebra",
         "wrap": "Quebrar"
+      },
+      "motionLoop": {
+        "on": "Repetir",
+        "off": "Uma vez"
       },
       "textAlign": {
         "left": "Esquerda",

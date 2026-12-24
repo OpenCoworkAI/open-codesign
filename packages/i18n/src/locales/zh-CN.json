@@ -295,7 +295,9 @@
       "loopScene": "单镜循环",
       "speed": "播放倍速",
       "exportHtml": "导出可播放 HTML",
-      "commentMarker": "评论 #{{index}}（第 {{frame}} 帧）"
+      "commentMarker": "评论 #{{index}}（第 {{frame}} 帧）",
+      "stages": "动态舞台",
+      "stageCanvas": "主画布"
     }
   },
   "tweaks": {
@@ -359,6 +361,7 @@
       "spacing": "间距",
       "color": "颜色",
       "layout": "布局",
+      "motion": "动效时序",
       "classes": "类名",
       "accessibility": "辅助信息"
     },
@@ -402,14 +405,21 @@
       "aria-label": "无障碍标签",
       "href": "链接地址",
       "src": "资源地址",
-      "className": "类名"
+      "className": "类名",
+      "motionFps": "舞台帧率 (FPS)",
+      "motionDurationInFrames": "总帧数",
+      "motionPosterFrame": "封面帧",
+      "motionLoop": "循环播放",
+      "sequenceFrom": "片段起始帧",
+      "sequenceDurationInFrames": "片段时长帧"
     },
     "provenance": {
       "authored": "源码直接定义",
       "token": "已关联设计令牌",
       "tokenNamed": "令牌：{{name}}",
       "computed": "计算样式（修改后将写入内联样式）",
-      "locked": "由代码动态控制"
+      "locked": "由代码动态控制",
+      "motionDriven": "由动画帧驱动（请通过评论或源码修改）"
     },
     "options": {
       "display": {
@@ -444,6 +454,10 @@
       "flexWrap": {
         "nowrap": "不换行",
         "wrap": "自动换行"
+      },
+      "motionLoop": {
+        "on": "循环",
+        "off": "单次"
       },
       "textAlign": {
         "left": "左对齐",

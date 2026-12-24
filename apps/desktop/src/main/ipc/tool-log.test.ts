@@ -342,4 +342,36 @@ describe('summarizeToolResultForStream', () => {
     ]);
     expect(JSON.stringify(compacted)).not.toContain('CONFIDENTIAL PRD BODY');
   });
+
+  it('strips preview filmstrip base64 while retaining compact motionStages metadata', () => {
+    const compacted = compactToolResultForHistory('preview', {
+      content: [
+        { type: 'text', text: 'preview ok: 12 nodes, 1 motion stage (4-frame filmstrip attached)' },
+        { type: 'image', mimeType: 'image/jpeg', data: 'SCREENSHOT_B64_DATA' },
+        { type: 'image', mimeType: 'image/jpeg', data: 'FILMSTRIP_B64_DATA' },
+      ],
+      details: {
+        ok: true,
+        path: 'App.jsx',
+        screenshot: 'data:image/jpeg;base64,SCREENSHOT_B64_DATA',
+        filmstrip: 'data:image/jpeg;base64,FILMSTRIP_B64_DATA',
+        motionStages: [
+          {
+            stageId: 'poster-visual',
+            mode: 'embedded',
+            width: 688,
+            height: 460,
+            fps: 30,
+            durationInFrames: 180,
+            posterFrame: 90,
+          },
+        ],
+      },
+    }) as { details?: Record<string, unknown> };
+
+    expect(compacted.details?.['filmstrip']).toBe('[stripped for chat history]');
+    expect(compacted.details?.['motionStages']).toHaveLength(1);
+    expect(JSON.stringify(compacted)).not.toContain('SCREENSHOT_B64_DATA');
+    expect(JSON.stringify(compacted)).not.toContain('FILMSTRIP_B64_DATA');
+  });
 });

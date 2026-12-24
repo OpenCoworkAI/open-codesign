@@ -2218,7 +2218,7 @@ describe('generateViaAgent()', () => {
     const sys = agentCalls[0]?.options.initialState?.systemPrompt as string;
     const user = agentCalls[0]?.prompts[0]?.message as string;
     expect(sys).toContain(
-      'Honor explicit user declines of EDITMODE tweak controls or generated bitmap assets',
+      'Honor explicit user declines of EDITMODE tweak controls, generated bitmap assets, or motion/animations',
     );
     expect(sys).toContain('preserve requested visual direction');
     expect(sys).toContain('maintain `DESIGN.md` for reusable systems');

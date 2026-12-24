@@ -1135,4 +1135,177 @@ function App() {
     expect(result.content).not.toContain('gap');
     expect(result.content).toContain('padding: "16px"');
   });
+
+  it('exempts unshadowed MotionStage and Sequence wrappers while locking shadowed wrappers and dynamic motion styles', () => {
+    const src = `
+      function App() {
+        const frame = useFrame();
+        return (
+          <MotionStage id="hero" name="Hero" fps={30} durationInFrames={120}>
+            <Sequence from={0} durationInFrames={60} name="Intro">
+              <h1 style={{ color: "#111111", opacity: interpolate(frame, [0, 20], [0, 1]) }}>Launch</h1>
+            </Sequence>
+          </MotionStage>
+        );
+      }
+    `;
+    const inspected = inspect(src);
+    const heading = inspected.targets.find((t) => t.tagName === 'h1');
+    expect(heading).toBeDefined();
+    expect(heading?.unsupported.some((u) => u.reason === 'custom-component-ancestor')).toBe(false);
+
+    // Static text and color remain directly editable inside MotionStage/Sequence
+    const editedText = applied(src, { kind: 'set-text', value: 'Launch 2026' }, 'h1');
+    expect(editedText.content).toContain('{"Launch 2026"}');
+    const editedColor = applied(
+      src,
+      { kind: 'set-style', property: 'color', value: '#223344' },
+      'h1',
+    );
+    expect(editedColor.content).toContain('color: "#223344"');
+
+    // Dynamic frame-driven style expression cannot be overwritten or removed directly
+    const rejectSet = planSourceEdit({
+      path: 'App.jsx',
+      source: src,
+      expectedSourceHash: inspected.sourceHash,
+      targetId: heading?.id ?? '',
+      scope: 'source-definition',
+      operation: { kind: 'set-style', property: 'opacity', value: '1' },
+    });
+    expect(rejectSet.status).toBe('rejected');
+
+    const rejectRemove = planSourceEdit({
+      path: 'App.jsx',
+      source: src,
+      expectedSourceHash: inspected.sourceHash,
+      targetId: heading?.id ?? '',
+      scope: 'source-definition',
+      operation: { kind: 'remove-style', property: 'opacity' },
+    });
+    expect(rejectRemove.status).toBe('rejected');
+
+    // Shadowed MotionStage wrapper MUST remain locked as custom-component-ancestor
+    const shadowedSrc = `
+      function MotionStage({ children }) { return <div>{children}</div>; }
+      function App() {
+        return <MotionStage><h1>Shadowed</h1></MotionStage>;
+      }
+    `;
+    const shadowedInspected = inspect(shadowedSrc);
+    const shadowedH1 = shadowedInspected.targets.find((t) => t.tagName === 'h1');
+    expect(shadowedH1?.unsupported.some((u) => u.reason === 'custom-component-ancestor')).toBe(
+      true,
+    );
+  });
+
+  it('validates EDITMODE JSON integrity on direct TWEAK_DEFAULTS edits and locks React useState inference', () => {
+    const directSrc = `
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{ "headline": "Launch 2026", "accent": "#d94e2a" }/*EDITMODE-END*/;
+      function App() {
+        return <h1>{TWEAK_DEFAULTS.headline}</h1>;
+      }
+    `;
+    const directInspected = inspect(directSrc);
+    const directH1 = directInspected.targets.find((t) => t.tagName === 'h1');
+    const textOp = directH1?.editableFields.find((f) => f.kind === 'set-text');
+    expect(textOp).toBeDefined();
+    if (!textOp || textOp.kind !== 'set-text')
+      throw new Error('Missing direct TWEAK_DEFAULTS text op');
+
+    const edited = applied(
+      directSrc,
+      {
+        kind: 'set-text',
+        value: 'Autumn Showcase',
+        ...(textOp.textId ? { textId: textOp.textId } : {}),
+      },
+      'h1',
+    );
+    expect(edited.content).toContain('"headline": "Autumn Showcase"');
+    expect(edited.content).toContain('"accent": "#d94e2a"');
+
+    // Rejects comment delimiter injection inside EDITMODE block (H8)
+    const injected = apply(
+      directSrc,
+      {
+        kind: 'set-text',
+        value: 'bad /* comment */',
+        ...(textOp.textId ? { textId: textOp.textId } : {}),
+      },
+      'h1',
+    );
+    expect(injected.status).toBe('rejected');
+
+    // React useState(TWEAK_DEFAULTS) remains conservatively unlocked/unproven (C1)
+    const stateSrc = `
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{ "headline": "Launch 2026" }/*EDITMODE-END*/;
+      function App() {
+        const [tweaks, setTweaks] = React.useState(TWEAK_DEFAULTS);
+        return <h1 onClick={() => setTweaks({ headline: "x" })}>{tweaks.headline}</h1>;
+      }
+    `;
+    const stateInspected = inspect(stateSrc);
+    const stateH1 = stateInspected.targets.find((t) => t.tagName === 'h1');
+    expect(stateH1?.editableFields.some((f) => f.kind === 'set-text')).toBe(false);
+  });
+
+  it('supports literal-only MotionStage & Sequence timing ops with atomic coupled batch bounds', () => {
+    const src = `
+      function App() {
+        return (
+          <MotionStage id="hero" name="Hero Visual" fps={30} durationInFrames={180} posterFrame={90} loop>
+            <Sequence from={30} durationInFrames={120} name="Reveal">
+              <h1>Kinetic</h1>
+            </Sequence>
+          </MotionStage>
+        );
+      }
+    `;
+    const inspected = inspect(src);
+    const h1 = inspected.targets.find((t) => t.tagName === 'h1');
+    expect(h1?.motionStageOwner).toMatchObject({ id: 'hero', name: 'Hero Visual' });
+    expect(h1?.sequenceOwner).toMatchObject({ name: 'Reveal' });
+    expect(h1?.editableFields).toEqual(
+      expect.arrayContaining([
+        { kind: 'set-motion-stage-number', prop: 'fps', value: 30 },
+        { kind: 'set-motion-stage-number', prop: 'durationInFrames', value: 180 },
+        { kind: 'set-motion-stage-number', prop: 'posterFrame', value: 90 },
+        { kind: 'set-motion-stage-loop', value: true },
+        { kind: 'set-sequence-timing', prop: 'from', value: 30 },
+        { kind: 'set-sequence-timing', prop: 'durationInFrames', value: 120 },
+      ]),
+    );
+
+    // Single edit: toggle loop off + update sequence start
+    const loopOff = applied(src, { kind: 'set-motion-stage-loop', value: false }, 'h1');
+    expect(loopOff.content).toContain('loop={false}');
+
+    // Rejects posterFrame >= durationInFrames on single op
+    const invalidPoster = apply(
+      src,
+      { kind: 'set-motion-stage-number', prop: 'posterFrame', value: 180 },
+      'h1',
+    );
+    expect(invalidPoster.status).toBe('rejected');
+
+    // Coupled batch shrinking durationInFrames from 180 -> 60 AND posterFrame from 90 -> 45 succeeds atomically!
+    const coupledShrink = planSourceEditBatch({
+      path: 'App.jsx',
+      source: src,
+      expectedSourceHash: inspected.sourceHash,
+      targetId: h1?.id ?? '',
+      scope: 'source-definition',
+      operations: [
+        { kind: 'set-motion-stage-number', prop: 'durationInFrames', value: 60 },
+        { kind: 'set-motion-stage-number', prop: 'posterFrame', value: 45 },
+        { kind: 'set-sequence-timing', prop: 'from', value: 10 },
+      ],
+    });
+    expect(coupledShrink.status).toBe('applied');
+    if (coupledShrink.status !== 'applied') throw new Error(coupledShrink.message);
+    expect(coupledShrink.content).toContain('durationInFrames={60}');
+    expect(coupledShrink.content).toContain('posterFrame={45}');
+    expect(coupledShrink.content).toContain('from={10}');
+  });
 });

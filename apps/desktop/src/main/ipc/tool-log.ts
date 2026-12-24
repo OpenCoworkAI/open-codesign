@@ -101,6 +101,10 @@ function compactPreviewDetails(details: Record<string, unknown>): Record<string,
       : undefined;
   const metrics = isRecord(details['metrics']) ? details['metrics'] : undefined;
   const reason = typeof details['reason'] === 'string' ? details['reason'] : undefined;
+  const motionStages = Array.isArray(details['motionStages'])
+    ? details['motionStages'].slice(0, 8)
+    : undefined;
+  const hasFilmstrip = typeof details['filmstrip'] === 'string' && details['filmstrip'].length > 0;
   return {
     ...(typeof details['ok'] === 'boolean' ? { ok: details['ok'] } : {}),
     ...(path !== undefined ? { path } : {}),
@@ -110,8 +114,10 @@ function compactPreviewDetails(details: Record<string, unknown>): Record<string,
     ...(consoleErrors !== undefined ? { consoleErrors } : {}),
     ...(assetErrors !== undefined ? { assetErrors } : {}),
     ...(domOutline !== undefined ? { domOutline } : {}),
+    ...(motionStages !== undefined ? { motionStages } : {}),
     ...(reason !== undefined ? { reason } : {}),
     screenshot: '[stripped for chat history]',
+    ...(hasFilmstrip ? { filmstrip: '[stripped for chat history]' } : {}),
     summarized: true,
   };
 }

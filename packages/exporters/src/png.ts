@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import type { ExportResult } from './index';
+import { settleMotionPosterFrames, snapshotCanvasesForClone } from './motion-settle';
 import {
   type BrowserRenderOptions,
   buildExportHtmlDocument,
@@ -48,6 +49,10 @@ export async function exportPng(
     await page.evaluate('document.fonts?.ready ?? Promise.resolve()');
     if (opts.settleMs && opts.settleMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, opts.settleMs));
+    }
+    const settledStages = await settleMotionPosterFrames(page);
+    if (settledStages.length > 0) {
+      await snapshotCanvasesForClone(page);
     }
     await page.evaluate(EXPAND_DECK_SCRIPT);
     const png = await page.screenshot({ type: 'png', fullPage: true });

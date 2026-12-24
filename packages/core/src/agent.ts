@@ -529,7 +529,7 @@ function agenticToolGuidance(input: { inspectWorkspace: boolean }): string {
     `- Write the primary visual design source to \`${DEFAULT_SOURCE_ENTRY}\` using \`str_replace_based_edit_tool\`; document-only outputs need no visual shell.`,
     '- Use `create` for new files; follow-up edits use `view`, `str_replace`, or `insert`.',
     '- Before editing an existing file, `view` its current contents in this run. Keep `old_str` small and unique. Successful edits need no redundant readback; inspect when subsequent work needs context.',
-    '- Honor explicit user declines of EDITMODE tweak controls or generated bitmap assets (do not create controls/call `tweaks()` or call `generate_image_asset` when explicitly declined). Use `tweaks()` after implementing source-backed bindings when controls are requested or improve iteration, preserve requested visual direction, and maintain `DESIGN.md` for reusable systems.',
+    '- Honor explicit user declines of EDITMODE tweak controls, generated bitmap assets, or motion/animations (do not create controls/call `tweaks()`, call `generate_image_asset`, or add `<MotionStage>` / `VIDEO_CONFIG` / animation loops when explicitly declined). Use `tweaks()` after implementing source-backed bindings when controls are requested or improve iteration, preserve requested visual direction, and maintain `DESIGN.md` for reusable systems.',
     '- Use only available tools and their live schemas. Batch independent reads; sequence dependent edits and preview checks.',
     `- After the final relevant source mutation, use \`preview(path)\` when available, then \`done(path)\`. If done reports errors, repair them, but stop after ${MAX_DONE_ERROR_ROUNDS} error rounds and report the unresolved failure.`,
   ].join('\n');

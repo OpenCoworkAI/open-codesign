@@ -24,6 +24,9 @@ import { assertWorkspacePathVisible, resolveSafeWorkspaceChildPath } from './wor
 const MAX_MAPPED_SOURCE_FILES = 4;
 const MAX_SOURCE_FILE_BYTES = 256 * 1024;
 const MAX_SYMBOLS_PER_FILE = 20;
+const MAX_MOTION_STAGE_SYMBOLS = 4;
+const MAX_MOTION_WALK_DEPTH = 16;
+const MAX_MOTION_WALK_NODES = 2_000;
 const MAX_DESIGN_MD_BYTES = 256 * 1024;
 
 interface BabelNodeLike {
@@ -156,6 +159,7 @@ export async function indexJsxSource(
               kind: 'data',
               startLine: span.startLine,
               endLine: span.endLine,
+              ...(name === 'VIDEO_CONFIG' ? { detail: 'video config' } : {}),
             });
           }
         }
@@ -171,6 +175,134 @@ export async function indexJsxSource(
         recordDecl(stmt.declaration);
       } else {
         recordDecl(stmt);
+      }
+    }
+
+    // Bounded AST walk to index <MotionStage ...> line ranges without displacing
+    // top-level App / TWEAK_DEFAULTS symbols.
+    const motionStages: WorkspaceSymbolEntry[] = [];
+    let visitedNodes = 0;
+    const sanitizeStageProp = (value: string): string =>
+      value
+        .replace(/[\r\n\t\0]+/g, ' ')
+        .trim()
+        .slice(0, 32);
+    const extractMotionStageDetail = (opening: Record<string, unknown>): string | undefined => {
+      const attrs = Array.isArray(opening['attributes']) ? opening['attributes'] : [];
+      const parts: string[] = [];
+      let hasSpread = false;
+      for (const rawAttr of attrs) {
+        if (!rawAttr || typeof rawAttr !== 'object') continue;
+        const attr = rawAttr as Record<string, unknown>;
+        if (attr['type'] === 'JSXSpreadAttribute') {
+          hasSpread = true;
+          continue;
+        }
+        if (attr['type'] !== 'JSXAttribute') continue;
+        const attrName =
+          attr['name'] && typeof attr['name'] === 'object'
+            ? (attr['name'] as { name?: unknown }).name
+            : undefined;
+        if (
+          attrName !== 'id' &&
+          attrName !== 'name' &&
+          attrName !== 'durationInFrames' &&
+          attrName !== 'posterFrame'
+        ) {
+          continue;
+        }
+        const val = attr['value'] as Record<string, unknown> | null | undefined;
+        if (!val || typeof val !== 'object') continue;
+        if (val['type'] === 'StringLiteral' && typeof val['value'] === 'string') {
+          const clean = sanitizeStageProp(val['value']);
+          if (clean) parts.push(`${attrName}=${JSON.stringify(clean)}`);
+        } else if (val['type'] === 'JSXExpressionContainer') {
+          const expr = val['expression'] as Record<string, unknown> | null | undefined;
+          if (expr?.['type'] === 'StringLiteral' && typeof expr['value'] === 'string') {
+            const clean = sanitizeStageProp(expr['value']);
+            if (clean) parts.push(`${attrName}=${JSON.stringify(clean)}`);
+          } else if (
+            expr?.['type'] === 'NumericLiteral' &&
+            typeof expr['value'] === 'number' &&
+            Number.isFinite(expr['value'])
+          ) {
+            parts.push(
+              attrName === 'durationInFrames'
+                ? `${Math.round(expr['value'])}f`
+                : `poster=${Math.round(expr['value'])}`,
+            );
+          }
+        }
+      }
+      if (hasSpread && parts.length === 0) return undefined;
+      const joined = parts.join(' ');
+      return joined.length > 0 ? joined.slice(0, 90) : undefined;
+    };
+    const walkForMotionStages = (current: unknown, depth: number): void => {
+      if (
+        !current ||
+        typeof current !== 'object' ||
+        depth > MAX_MOTION_WALK_DEPTH ||
+        visitedNodes >= MAX_MOTION_WALK_NODES ||
+        motionStages.length >= MAX_MOTION_STAGE_SYMBOLS
+      ) {
+        return;
+      }
+      visitedNodes += 1;
+      const rec = current as Record<string, unknown>;
+      if (rec['type'] === 'JSXElement') {
+        const opening = rec['openingElement'] as Record<string, unknown> | null | undefined;
+        const tag =
+          opening?.['name'] && typeof opening['name'] === 'object'
+            ? (opening['name'] as { type?: unknown; name?: unknown })
+            : undefined;
+        if (tag?.type === 'JSXIdentifier' && tag.name === 'MotionStage') {
+          const span = lineSpanOf(
+            rec['loc'] as { start?: { line?: number }; end?: { line?: number } } | null | undefined,
+          );
+          if (span) {
+            const detail = opening ? extractMotionStageDetail(opening) : undefined;
+            motionStages.push({
+              name: '<MotionStage>',
+              kind: 'element',
+              startLine: span.startLine,
+              endLine: span.endLine,
+              ...(detail !== undefined ? { detail } : {}),
+            });
+          }
+        }
+      }
+      for (const [key, value] of Object.entries(rec)) {
+        if (key === 'loc' || key === 'tokens' || key === 'comments' || key === 'extra') continue;
+        if (Array.isArray(value)) {
+          for (const item of value) walkForMotionStages(item, depth + 1);
+        } else if (value && typeof value === 'object') {
+          walkForMotionStages(value, depth + 1);
+        }
+      }
+    };
+    walkForMotionStages(ast.program, 0);
+    if (motionStages.length > 0) {
+      const available = Math.max(0, MAX_SYMBOLS_PER_FILE - symbols.length);
+      if (available >= motionStages.length) {
+        symbols.push(...motionStages);
+      } else {
+        // Reserve room for up to 2 representative MotionStage entries without displacing App or TWEAK_DEFAULTS.
+        const keepStages = motionStages.slice(0, Math.min(2, motionStages.length));
+        const trimTarget = MAX_SYMBOLS_PER_FILE - keepStages.length;
+        const kept: WorkspaceSymbolEntry[] = [];
+        for (const sym of symbols) {
+          if (sym.kind === 'tweaks' || sym.name === 'App' || sym.name === 'VIDEO_CONFIG') {
+            kept.push(sym);
+          }
+        }
+        for (const sym of symbols) {
+          if (kept.length >= trimTarget) break;
+          if (!kept.includes(sym)) kept.push(sym);
+        }
+        kept.sort((a, b) => a.startLine - b.startLine);
+        symbols.length = 0;
+        symbols.push(...kept.slice(0, trimTarget), ...keepStages);
       }
     }
   } catch (err) {

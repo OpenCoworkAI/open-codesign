@@ -8,9 +8,13 @@ import { formatVideoTimecode } from '../VideoTransportBar';
 
 export function formatCommentVideoBadge(anchor: CommentVideoAnchor): string {
   const timecode = formatVideoTimecode(anchor.frame, anchor.fps);
-  return anchor.sceneName
-    ? `F${anchor.frame} · ${timecode} · ${anchor.sceneName}`
-    : `F${anchor.frame} · ${timecode}`;
+  const stageLabel =
+    anchor.stageName ?? (anchor.stageId && anchor.stageId !== 'root' ? anchor.stageId : undefined);
+  const parts: string[] = [];
+  if (stageLabel) parts.push(stageLabel);
+  parts.push(`F${anchor.frame}`, timecode);
+  if (anchor.sceneName) parts.push(anchor.sceneName);
+  return parts.join(' · ');
 }
 
 export function formatCommentDesignSystemBadge(key: string): string {
