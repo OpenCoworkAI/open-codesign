@@ -14,6 +14,11 @@ export interface RunJournalRecovery {
   events: AgentStreamEvent[];
 }
 
+export interface RunJournalFilterOptions {
+  shouldIncludeDesign?: (designId: string) => boolean;
+  eventTypes?: ReadonlySet<AgentStreamEvent['type']>;
+}
+
 type JournalEvent = AgentStreamEvent & { schemaVersion: 1; runId: string; seq: number };
 
 interface RunUsage {
@@ -216,7 +221,10 @@ export class RunJournal {
     });
   }
 
-  recover(cursors: Record<string, number>): Promise<RunJournalRecovery> {
+  recover(
+    cursors: Record<string, number>,
+    options?: Pick<RunJournalFilterOptions, 'shouldIncludeDesign'>,
+  ): Promise<RunJournalRecovery> {
     const snapshot = { ...cursors };
     return this.serialize(async () => {
       object(cursors);
@@ -227,11 +235,15 @@ export class RunJournal {
         }
       }
       await this.initialize();
+      const isAllowedDesign = this.makeDesignFilter(options?.shouldIncludeDesign);
       const latest = new Map<string, RunState>();
-      for (const run of this.sortedRuns()) latest.set(run.designId, run);
+      for (const run of this.sortedRuns()) {
+        if (isAllowedDesign(run.designId)) latest.set(run.designId, run);
+      }
       const selected = new Set([...latest.values()].map((run) => run.runId));
       for (const runId of Object.keys(snapshot)) {
-        if (this.runs.has(runId)) selected.add(runId);
+        const run = this.runs.get(runId);
+        if (run && isAllowedDesign(run.designId)) selected.add(runId);
       }
       const events: AgentStreamEvent[] = [];
       for (const run of this.sortedRuns()) {
@@ -270,16 +282,32 @@ export class RunJournal {
   }
 
   /** Startup projection repair; history is streamed from disk and never retained by this instance. */
-  allEvents(): Promise<AgentStreamEvent[]> {
+  allEvents(options?: RunJournalFilterOptions): Promise<AgentStreamEvent[]> {
     return this.serialize(async () => {
       await this.initialize();
+      const isAllowedDesign = this.makeDesignFilter(options?.shouldIncludeDesign);
       const events: AgentStreamEvent[] = [];
       for (const run of this.sortedRuns()) {
-        const loaded = await this.readRun(run.runId, events);
+        if (!isAllowedDesign(run.designId)) continue;
+        const loaded = await this.readRun(run.runId, events, 0, false, options?.eventTypes);
         this.assertUnchanged(run, loaded);
       }
       return events;
     });
+  }
+
+  private makeDesignFilter(
+    shouldIncludeDesign?: (designId: string) => boolean,
+  ): (designId: string) => boolean {
+    if (!shouldIncludeDesign) return () => true;
+    const cache = new Map<string, boolean>();
+    return (designId: string): boolean => {
+      const cached = cache.get(designId);
+      if (cached !== undefined) return cached;
+      const allowed = shouldIncludeDesign(designId);
+      cache.set(designId, allowed);
+      return allowed;
+    };
   }
 
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
@@ -389,6 +417,7 @@ export class RunJournal {
     events?: AgentStreamEvent[],
     after = 0,
     repairTail = false,
+    eventTypes?: ReadonlySet<AgentStreamEvent['type']>,
   ): Promise<RunState> {
     const filename = this.filePath(runId);
     const info = await lstat(filename);
@@ -435,7 +464,13 @@ export class RunJournal {
               const usage = usageFromResponse(event.response);
               if (usage) run.usage = mergeSettledUsage(run.usage, usage);
             }
-            if (events && event.seq > after) events.push(replayedEvent);
+            if (
+              events &&
+              event.seq > after &&
+              (eventTypes === undefined || eventTypes.has(replayedEvent.type))
+            ) {
+              events.push(replayedEvent);
+            }
           }
           run.bytes += newline + 1;
           remaining = remaining.subarray(newline + 1);

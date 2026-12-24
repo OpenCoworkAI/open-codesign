@@ -19,7 +19,11 @@ import type { AgentStreamEvent, GenerateResponse } from '../../preload/index';
 import { extractGenerationTimeoutError, shouldRecordDiagnosticError } from '../generation-ipc';
 import type { getLogger } from '../logger';
 import { createProviderContextStore, mergeFinalProviderContext } from '../provider-context';
-import { projectRunEventHistory, projectRunEventToChat } from '../run-event-chat';
+import {
+  PROJECTABLE_RUN_EVENT_TYPES,
+  projectRunEventHistory,
+  projectRunEventToChat,
+} from '../run-event-chat';
 import { RunEventDelivery } from '../run-event-delivery';
 import { RunJournal } from '../run-journal';
 import {
@@ -348,10 +352,21 @@ export function createGenerateEventRuntime(options: CreateGenerateEventRuntimeOp
     if (sender) subscribers.add(sender);
     if (!journal || !db) return { schemaVersion: 1, events: [] };
     return eventDelivery.enqueue(async () => {
+      const recoverableCache = new Map<string, boolean>();
+      const canRecoverForPass = (designId: string): boolean => {
+        const cached = recoverableCache.get(designId);
+        if (cached !== undefined) return cached;
+        const allowed = canRecoverDesign(designId);
+        recoverableCache.set(designId, allowed);
+        return allowed;
+      };
       repairedHistory ??= journal
-        .allEvents()
+        .allEvents({
+          shouldIncludeDesign: canRecoverForPass,
+          eventTypes: PROJECTABLE_RUN_EVENT_TYPES,
+        })
         .then((events) =>
-          projectRunEventHistory({ db, sessionDir: db.sessionDir }, events, canRecoverDesign),
+          projectRunEventHistory({ db, sessionDir: db.sessionDir }, events, canRecoverForPass),
         )
         .catch((error: unknown) => {
           repairedHistory = undefined;
@@ -361,9 +376,11 @@ export function createGenerateEventRuntime(options: CreateGenerateEventRuntimeOp
       const repairCursors = { ...cursors };
       for (const [id, beforeFailure] of projectionFailures)
         repairCursors[id] = Math.min(repairCursors[id] ?? 0, beforeFailure);
-      const recovered = await journal.recover(repairCursors);
+      const recovered = await journal.recover(repairCursors, {
+        shouldIncludeDesign: canRecoverForPass,
+      });
       recovered.events = recovered.events
-        .filter((event) => canRecoverDesign(event.designId))
+        .filter((event) => canRecoverForPass(event.designId))
         .map((event) => ({ ...event, chatPersisted: true }));
       for (const event of recovered.events)
         projectRunEventToChat({ db, sessionDir: db.sessionDir }, event);

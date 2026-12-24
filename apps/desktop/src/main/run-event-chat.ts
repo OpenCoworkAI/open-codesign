@@ -49,16 +49,43 @@ function readUsageTotals(value: unknown): UsageTotals | null {
     : null;
 }
 
+export const PROJECTABLE_RUN_EVENT_TYPES: ReadonlySet<AgentStreamEvent['type']> = new Set([
+  'active_message',
+  'turn_end',
+  'tool_call_start',
+  'tool_call_result',
+  'error',
+  'run_settled',
+]);
+
+export function isProjectableRunEvent(event: AgentStreamEvent): boolean {
+  if (event.seq === undefined) return false;
+  if (event.type === 'active_message') return event.activeMessage !== undefined;
+  return PROJECTABLE_RUN_EVENT_TYPES.has(event.type);
+}
+
 /** Repair in bounded batches so launch recovery can service the renderer. */
 export async function projectRunEventHistory(
   opts: SessionChatStoreOptions,
   events: AgentStreamEvent[],
   shouldProject: (designId: string) => boolean = () => true,
 ): Promise<void> {
+  const eligibility = new Map<string, boolean>();
+  const isEligible = (designId: string): boolean => {
+    const cached = eligibility.get(designId);
+    if (cached !== undefined) return cached;
+    const allowed = shouldProject(designId);
+    eligibility.set(designId, allowed);
+    return allowed;
+  };
+  let projected = 0;
   for (let index = 0; index < events.length; index += 1) {
-    if (index % 32 === 0) await setImmediate();
     const event = events[index];
-    if (event && shouldProject(event.designId)) projectRunEventToChat(opts, event);
+    if (!event || !isProjectableRunEvent(event)) continue;
+    if (!isEligible(event.designId)) continue;
+    if (projected % 32 === 0) await setImmediate();
+    projected += 1;
+    projectRunEventToChat(opts, event);
   }
 }
 
