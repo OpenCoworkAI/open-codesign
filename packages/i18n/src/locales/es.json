@@ -701,6 +701,7 @@
         "defaultModel": "Modelo predeterminado",
         "compatibilityHintTitle": "Nota de compatibilidad",
         "compatibilityHintBody": "Algunos planes de programación, servicios de retransmisión o pasarelas compatibles con OpenAI solo permiten clientes específicos como Claude Code, openclaw o Hermes. Incluso si la API parece compatible, Open CoDesign aún podría ser bloqueado por una lista de aplicaciones permitidas.",
+        "allowPrivateNetwork": "Permitir probar URL de proveedores locales o de red privada desde este equipo",
         "switchToManual": "Ingresar manualmente",
         "switchToDropdown": "Elegir de la lista",
         "discoveringModels": "Descubriendo modelos...",

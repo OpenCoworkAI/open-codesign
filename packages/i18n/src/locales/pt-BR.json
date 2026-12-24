@@ -699,6 +699,7 @@
         "defaultModel": "Modelo padrão",
         "compatibilityHintTitle": "Aviso de compatibilidade",
         "compatibilityHintBody": "Alguns coding plans, relays e gateways compatíveis com OpenAI só permitem clientes específicos, como Claude Code, openclaw ou Hermes. Mesmo que a API pareça compatível, o Open CoDesign ainda pode ser bloqueado por uma lista de apps permitidos.",
+        "allowPrivateNetwork": "Permitir testar URLs de provedores locais ou em rede privada a partir deste computador",
         "test": "Testar conexão",
         "testOk": "OK — {{count}} modelos disponíveis",
         "testOkNoListing": "Sem listagem de modelos — informe um ID. A inferência ainda pode funcionar.",

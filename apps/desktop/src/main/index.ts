@@ -43,6 +43,7 @@ import {
 } from './snapshots-ipc';
 import { getStorageRecoveryWarnings, initStorageSettingsForBoot } from './storage-settings';
 import { getUpdateErrorMessage, isMissingUpdateMetadataError } from './update-errors';
+import { applyWindowsGpuWorkarounds } from './windows-gpu-workarounds';
 import { registerWorkspaceProtocolHandler, registerWorkspaceScheme } from './workspace-protocol';
 
 // Re-exports kept for index.workspace.test.ts and any external callers.
@@ -81,6 +82,8 @@ if (passwordStoreSelection.warning !== undefined) {
     message: passwordStoreSelection.warning,
   });
 }
+
+applyWindowsGpuWorkarounds(process.platform, app.commandLine);
 
 type NavigationEvent = { preventDefault: () => void };
 

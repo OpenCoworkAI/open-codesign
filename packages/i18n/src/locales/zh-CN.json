@@ -899,6 +899,7 @@
         "defaultModel": "默认模型",
         "compatibilityHintTitle": "兼容性提示",
         "compatibilityHintBody": "部分 coding plan，协议转换服务或 OpenAI 兼容网关只允许特定客户端（如 Claude Code，openclaw，Hermes）访问。即使 API 看起来兼容，Open CoDesign 也可能因为应用白名单而无法使用。",
+        "allowPrivateNetwork": "允许从此电脑测试本地或内网供应商地址",
         "switchToManual": "手动输入",
         "switchToDropdown": "从列表选择",
         "discoveringModels": "正在发现模型…",

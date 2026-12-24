@@ -539,4 +539,37 @@ describe('RunJournal', () => {
       { designId: 'design-a', startedAt: 70, inputTokens: 500, outputTokens: 120, costUsd: 0.01 },
     ]);
   });
+
+  it('filters allEvents and recover by design and event type without reading excluded designs', async () => {
+    const journal = new RunJournal(directory);
+    await start(journal, 'run-active', 'design-active', 1);
+    await journal.append(event('run-active', 'design-active', { type: 'text_delta', delta: 'hi' }));
+    const turnEnd = await journal.append(
+      event('run-active', 'design-active', { type: 'turn_end', finalText: 'hi' }),
+    );
+    await start(journal, 'run-deleted', 'design-deleted', 2);
+    await journal.append(
+      event('run-deleted', 'design-deleted', { type: 'turn_end', finalText: 'gone' }),
+    );
+
+    const visited: string[] = [];
+    const filtered = await journal.allEvents({
+      shouldIncludeDesign: (id) => {
+        visited.push(id);
+        return id === 'design-active';
+      },
+      eventTypes: new Set(['turn_end']),
+    });
+    expect(filtered).toEqual([turnEnd]);
+    expect(visited).toEqual(['design-active', 'design-deleted']);
+
+    const recovered = await journal.recover(
+      { 'run-deleted': 0 },
+      { shouldIncludeDesign: (id) => id === 'design-active' },
+    );
+    expect(recovered.events.map((item) => item.designId)).toEqual([
+      'design-active',
+      'design-active',
+    ]);
+  });
 });

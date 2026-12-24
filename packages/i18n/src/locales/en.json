@@ -899,6 +899,7 @@
         "defaultModel": "Default model",
         "compatibilityHintTitle": "Compatibility note",
         "compatibilityHintBody": "Some coding plans, relay services, or OpenAI-compatible gateways only allow specific clients such as Claude Code, openclaw, or Hermes. Even if the API looks compatible, Open CoDesign may still be blocked by an app allowlist.",
+        "allowPrivateNetwork": "Allow testing local or private-network provider URLs from this computer",
         "switchToManual": "Enter manually",
         "switchToDropdown": "Pick from list",
         "discoveringModels": "Discovering models...",

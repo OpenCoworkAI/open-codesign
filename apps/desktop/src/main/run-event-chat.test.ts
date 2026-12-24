@@ -1,9 +1,9 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStreamEvent, GenerateResponse } from '../preload/index';
-import { projectRunEventToChat } from './run-event-chat';
+import { projectRunEventHistory, projectRunEventToChat } from './run-event-chat';
 import {
   appendSessionActiveMessage,
   listSessionActiveMessages,
@@ -624,5 +624,31 @@ describe('projectRunEventToChat', () => {
       outputTokens: 200,
       costUsd: 0.009,
     });
+  });
+
+  it('skips non-projectable events and memoizes shouldProject per design during history replay', async () => {
+    const shouldProject = vi.fn((id: string) => id === designId);
+    await projectRunEventHistory(
+      opts,
+      [
+        event(1, { type: 'turn_start' }),
+        event(2, { type: 'text_delta', delta: 'a' }),
+        event(3, { type: 'text_delta', delta: 'b' }),
+        event(4, { type: 'turn_end', finalText: 'Reply 1' }),
+        event(5, { type: 'turn_end', finalText: 'Reply 2' }),
+        event(6, { designId: 'deleted-design', type: 'text_delta', delta: 'ignored' }),
+        event(7, { designId: 'deleted-design', type: 'turn_end', finalText: 'Ignored 1' }),
+        event(8, { designId: 'deleted-design', type: 'turn_end', finalText: 'Ignored 2' }),
+      ],
+      shouldProject,
+    );
+
+    expect(shouldProject).toHaveBeenCalledTimes(2);
+    expect(shouldProject).toHaveBeenNthCalledWith(1, designId);
+    expect(shouldProject).toHaveBeenNthCalledWith(2, 'deleted-design');
+    expect(rows().map((row) => (row.payload as Record<string, unknown>)['text'])).toEqual([
+      'Reply 1',
+      'Reply 2',
+    ]);
   });
 });

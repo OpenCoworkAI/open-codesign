@@ -184,7 +184,12 @@ export function DesignSystemsTab() {
           >
             <div className="system-card-art">
               {(system.thumbnail ?? builtinThumbnails[system.id]) ? (
-                <img src={system.thumbnail ?? builtinThumbnails[system.id]} alt="" loading="lazy" />
+                <img
+                  src={system.thumbnail ?? builtinThumbnails[system.id]}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                />
               ) : (
                 <span>{system.name}</span>
               )}
