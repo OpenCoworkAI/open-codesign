@@ -235,6 +235,7 @@ export function useAgentStream(): void {
         designId,
         kind: 'tool_call',
         payload: {
+          runId: event.generationId,
           toolName,
           ...(event.command !== undefined ? { command: event.command } : {}),
           args: event.args ?? {},

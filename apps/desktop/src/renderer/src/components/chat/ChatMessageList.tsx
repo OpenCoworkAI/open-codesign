@@ -15,7 +15,7 @@ import { useEffect, useRef } from 'react';
 import { AssistantText } from './AssistantText';
 import { ErrorDetails } from './ErrorDetails';
 import { UserMessage } from './UserMessage';
-import { PreparingActivity, WorkingCard } from './WorkingCard';
+import { isBlockedToolCall, PreparingActivity, WorkingCard } from './WorkingCard';
 
 interface ChatMessageListProps {
   messages: ChatMessageRow[];
@@ -30,7 +30,9 @@ interface ChatMessageListProps {
 
 interface RenderItem {
   key: string;
-  node: React.ReactNode;
+  node?: React.ReactNode;
+  toolCalls?: ChatToolCallPayload[];
+  turnSegment?: number;
   runId?: string;
   usage?: UsageTotals;
 }
@@ -131,7 +133,10 @@ export function ChatMessageList({
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
 
+  const hasListContent = messages.length > 0 || Boolean(streamingText);
+
   useEffect(() => {
+    if (!hasListContent) return;
     const el = scrollRef.current?.parentElement;
     if (!el) return;
     function onScroll(): void {
@@ -141,7 +146,7 @@ export function ChatMessageList({
     }
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
-  }, []);
+  }, [hasListContent]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally re-scrolls on new messages or streaming text
   useEffect(() => {
@@ -162,9 +167,13 @@ export function ChatMessageList({
   }
 
   const items: RenderItem[] = [];
+  const bucketKeyCounts = new Map<string, number>();
+  let turnSegment = 0;
   let bucket: {
     calls: ChatToolCallPayload[];
+    designId: string;
     firstSeq: number;
+    turnSegment: number;
     runId?: string;
     usage?: UsageTotals;
   } | null = null;
@@ -175,9 +184,13 @@ export function ChatMessageList({
       return;
     }
     const cur = bucket;
+    const baseKey = `tc-${cur.designId}-${cur.firstSeq}`;
+    const seen = bucketKeyCounts.get(baseKey) ?? 0;
+    bucketKeyCounts.set(baseKey, seen + 1);
     items.push({
-      key: `tc-${cur.firstSeq}-${items.length}`,
-      node: <WorkingCard calls={cur.calls} />,
+      key: seen === 0 ? baseKey : `${baseKey}-${seen}`,
+      toolCalls: cur.calls,
+      turnSegment: cur.turnSegment,
       ...(cur.runId !== undefined ? { runId: cur.runId } : {}),
       ...(cur.usage !== undefined ? { usage: cur.usage } : {}),
     });
@@ -188,7 +201,7 @@ export function ChatMessageList({
     if (msg.kind === 'tool_call') {
       const call = (msg.payload as ChatToolCallPayload) ?? null;
       if (!call) continue;
-      if (!bucket) bucket = { calls: [], firstSeq: msg.seq };
+      if (!bucket) bucket = { calls: [], designId: msg.designId, firstSeq: msg.seq, turnSegment };
       bucket.calls.push(call);
       const meta = readRunMeta(msg.payload);
       if (meta.runId !== undefined) bucket.runId = meta.runId;
@@ -199,6 +212,7 @@ export function ChatMessageList({
     flush();
 
     if (msg.kind === 'user') {
+      turnSegment += 1;
       const p = msg.payload as Partial<ChatUserPayload> | undefined;
       items.push({
         key: `u-${msg.seq}-${items.length}`,
@@ -259,9 +273,20 @@ export function ChatMessageList({
 
   const lastIndexByRun = new Map<string, number>();
   const usageByRun = new Map<string, UsageTotals>();
+  const latestTodosBucketIndexByGroup = new Map<string, number>();
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
-    if (!item?.runId) continue;
+    if (!item) continue;
+    if (
+      item.toolCalls?.some(
+        (call) =>
+          call.toolName === 'set_todos' && call.status !== 'error' && !isBlockedToolCall(call),
+      )
+    ) {
+      const groupKey = item.runId ? `run:${item.runId}` : `turn:${item.turnSegment ?? 0}`;
+      latestTodosBucketIndexByGroup.set(groupKey, i);
+    }
+    if (!item.runId) continue;
     lastIndexByRun.set(item.runId, i);
     if (item.usage) usageByRun.set(item.runId, item.usage);
   }
@@ -305,9 +330,26 @@ export function ChatMessageList({
             : null
           : (item.usage ?? null);
         const showInlineLiveUsage = attachLiveUsageToLastItem && index === activeRunLastItemIndex;
+        const isTrailingActiveBucket =
+          Boolean(isGenerating) &&
+          index === items.length - 1 &&
+          (activeGenerationId ? item.runId === activeGenerationId : item.runId === undefined);
+        const todoGroupKey = item.runId ? `run:${item.runId}` : `turn:${item.turnSegment ?? 0}`;
+        const latestTodosBucketIndex = latestTodosBucketIndexByGroup.get(todoGroupKey);
+        const pinUnfinishedTodos =
+          latestTodosBucketIndex === undefined || latestTodosBucketIndex === index;
+        const content = item.toolCalls ? (
+          <WorkingCard
+            calls={item.toolCalls}
+            active={isTrailingActiveBucket}
+            pinUnfinishedTodos={pinUnfinishedTodos}
+          />
+        ) : (
+          item.node
+        );
         return (
           <div key={item.key}>
-            {item.node}
+            {content}
             {settledUsage ? <TurnUsageLine usage={settledUsage} testId="turn-usage" /> : null}
             {showInlineLiveUsage && activeLiveUsage ? (
               <TurnUsageLine usage={activeLiveUsage} testId="live-turn-usage" />
@@ -319,7 +361,7 @@ export function ChatMessageList({
         <div key="active-turn" className="space-y-[var(--space-2)]">
           {hasPendingTools && pendingToolCalls ? (
             <div key="pending-tools" className="space-y-[var(--space-1)]">
-              <WorkingCard calls={pendingToolCalls} />
+              <WorkingCard calls={pendingToolCalls} active />
             </div>
           ) : null}
           {showStreamingBubble && streamingText ? (

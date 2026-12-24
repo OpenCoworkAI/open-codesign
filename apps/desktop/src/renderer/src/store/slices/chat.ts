@@ -320,11 +320,15 @@ export function makeChatSlice(set: SetState, get: GetState): ChatSliceActions {
       }
       // Persist the completed tool call to session JSONL.
       if (resolved) {
+        const runId =
+          s.generationByDesign[designId]?.generationId ??
+          (s.currentDesignId === designId ? s.activeGenerationId : null);
         void get().appendChatMessage({
           designId,
           kind: 'tool_call',
           payload: {
             ...resolved,
+            ...(runId ? { runId } : {}),
             status: 'done' as const,
             ...(result !== undefined ? { result } : {}),
             ...(durationMs !== undefined ? { durationMs } : {}),
