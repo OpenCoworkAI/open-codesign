@@ -1,5 +1,4 @@
 import { useT } from '@open-codesign/i18n';
-import { needsVideoRuntime } from '@open-codesign/runtime';
 import { Download, Maximize2, MessageSquare, Minimize2 } from 'lucide-react';
 import { type ReactElement, useEffect, useRef } from 'react';
 import type { ExportFormat } from '../../../preload/index';
@@ -55,7 +54,9 @@ export function PreviewToolbar({
   }, [toastMessage, dismissToast]);
 
   const disabled = !previewSource;
-  const isVideoArtifact = typeof previewSource === 'string' && needsVideoRuntime(previewSource);
+  const isVideoArtifact =
+    typeof previewSource === 'string' &&
+    /\b(?:VIDEO_CONFIG|defineVideoConfig)\b/.test(previewSource);
   const commentActive = interactionMode === 'comment';
 
   return (

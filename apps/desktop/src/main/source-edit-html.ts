@@ -1613,6 +1613,13 @@ function planHtmlSingleEdit(
     }
     case 'set-map-item-text':
       return rejectEdit('unsupported-field', 'HTML elements do not support map item text edits.');
+    case 'set-motion-stage-number':
+    case 'set-motion-stage-loop':
+    case 'set-sequence-timing':
+      return rejectEdit(
+        'unsupported-field',
+        'HTML elements do not support MotionStage or Sequence timing edits.',
+      );
   }
 }
 

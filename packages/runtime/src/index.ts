@@ -85,6 +85,10 @@ export type {
   VideoLoopRange,
   VideoMetaMessage,
   VideoSceneMeta,
+  VideoStageEntry,
+  VideoStageMode,
+  VideoStageStateSnapshot,
+  VideoStagesMessage,
   VideoStateMessage,
 } from './video-bridge';
 export {
@@ -93,6 +97,7 @@ export {
   isVideoConfigMeta,
   isVideoLoopRange,
   isVideoMetaMessage,
+  isVideoStagesMessage,
   isVideoStateMessage,
   needsVideoRuntime,
   seededRandom,
@@ -113,9 +118,19 @@ export interface BuildPreviewDocumentOptions {
   path?: string | undefined;
   /** Optional absolute file:// base URL so relative assets resolve in srcdoc/data URLs. */
   baseHref?: string | undefined;
+  /**
+   * Inject interactive selection/error overlay and hot-swap listeners for
+   * un-wrapped workspace sources. Defaults to true; decorative Hub thumbnails
+   * pass false to skip MutationObserver, polling, and IFRAME_ERROR postMessage
+   * overhead. Pre-wrapped legacy `AGENT_BODY_BEGIN` srcdocs pass through as-is.
+   */
+  overlay?: boolean | undefined;
+  /** Skip automatic Google Fonts `<link>` injection so previews stay strictly offline. */
+  disableRemoteFonts?: boolean | undefined;
 }
 
-export interface BuildStandaloneDocumentOptions extends BuildPreviewDocumentOptions {
+export interface BuildStandaloneDocumentOptions
+  extends Omit<BuildPreviewDocumentOptions, 'overlay'> {
   /**
    * Inject the self-contained player stage + controls when the source uses the
    * video runtime. Defaults to true for standalone HTML files; exporters that
@@ -124,7 +139,8 @@ export interface BuildStandaloneDocumentOptions extends BuildPreviewDocumentOpti
   videoPlayer?: boolean | undefined;
 }
 
-export interface BuildInteractivePreviewDocumentOptions extends BuildPreviewDocumentOptions {
+export interface BuildInteractivePreviewDocumentOptions
+  extends Omit<BuildPreviewDocumentOptions, 'overlay'> {
   sourceEdit?: SourceEditPreviewOptions | undefined;
 }
 
@@ -465,6 +481,9 @@ function hotSwapHelperScript(): string {
     }
     var execute = new Function('React', 'ReactDOM', compiled);
     var runSwap = function() {
+      if (window.__codesign_video__ && typeof window.__codesign_video__.prepareHotSwap === 'function') {
+        window.__codesign_video__.prepareHotSwap();
+      }
       var tweaks = window.__codesign_tweaks__;
       if (tweaks && typeof tweaks.runModule === 'function') {
         if (typeof tweaks.resetForSwap === 'function') {
@@ -497,9 +516,12 @@ function wrapJsxAsSrcdoc(
     kind?: 'jsx' | 'tsx';
     baseHref?: string | undefined;
     sourceEdit?: SourceEditOverlayContext;
+    overlay?: boolean | undefined;
+    disableRemoteFonts?: boolean | undefined;
   } = {},
 ): string {
   const kind = opts.kind ?? 'jsx';
+  const includeOverlay = opts.overlay !== false;
   // v0.2 requires canonical EDITMODE markers. `ensureEditmodeMarkers` is kept
   // as a no-op compatibility hook for older call sites.
   const normalized = autoMountJsxIfNeeded(ensureEditmodeMarkers(jsx));
@@ -507,12 +529,13 @@ function wrapJsxAsSrcdoc(
   const videoBridgeTag = videoRuntime
     ? `\n${VIDEO_RUNTIME_MARKER}\n<script>${VIDEO_BRIDGE_SETUP}</script>`
     : '';
+  const fontLinks = opts.disableRemoteFonts ? '' : runtimeFontLinks(jsx);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
+${baseTag(opts.baseHref)}${fontLinks}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
 </head>
 <body>
 <div id="root"></div>
@@ -520,15 +543,15 @@ ${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box
 <script>${REACT_DOM_UMD}</script>
 <script>${BABEL_STANDALONE}</script>
 <script>${TWEAKS_BRIDGE_SETUP}</script>${videoBridgeTag}
-${hotSwapHelperScript()}
+${includeOverlay ? hotSwapHelperScript() : ''}
 ${jsxRuntimeComponentScripts()}
 ${applyInitialTweaksScript(normalized)}
-${opts.sourceEdit ? `<script>${buildOverlayScript(opts.sourceEdit)}</script>` : ''}
+${includeOverlay && opts.sourceEdit ? `<script>${buildOverlayScript(opts.sourceEdit)}</script>` : ''}
 ${JSX_TEMPLATE_BEGIN}
 ${compileAndRunScript(normalized, kind, { liveTweaks: true, videoRuntime })}
 ${JSX_TEMPLATE_END}
-<script>${TWEAKS_BRIDGE_LISTENER}</script>
-${opts.sourceEdit ? '' : `<script>${OVERLAY_SCRIPT}</script>`}
+${includeOverlay ? `<script>${TWEAKS_BRIDGE_LISTENER}</script>` : ''}
+${includeOverlay && !opts.sourceEdit ? `<script>${OVERLAY_SCRIPT}</script>` : ''}
 </body>
 </html>`;
 }
@@ -539,6 +562,7 @@ function wrapJsxAsStandaloneDocument(
     kind?: 'jsx' | 'tsx';
     baseHref?: string | undefined;
     videoPlayer?: boolean | undefined;
+    disableRemoteFonts?: boolean | undefined;
   } = {},
 ): string {
   const kind = opts.kind ?? 'jsx';
@@ -555,12 +579,13 @@ function wrapJsxAsStandaloneDocument(
     videoRuntime && (opts.videoPlayer ?? true)
       ? `\n${VIDEO_STANDALONE_PLAYER_MARKER}\n<script>${VIDEO_STANDALONE_PLAYER_SCRIPT}</script>`
       : '';
+  const fontLinks = opts.disableRemoteFonts ? '' : runtimeFontLinks(jsx);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-${baseTag(opts.baseHref)}${runtimeFontLinks(jsx)}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
+${baseTag(opts.baseHref)}${fontLinks}<style>*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}html,body,#root{height:100%;}body{font-family:system-ui,sans-serif;background:var(--color-artifact-bg, #ffffff);}</style>
 </head>
 <body>
 <div id="root"></div>
@@ -597,7 +622,9 @@ function needsJsxRuntimeInHtml(html: string): boolean {
     html.includes('AppleWatchUltra') ||
     html.includes('AndroidPhone') ||
     html.includes('MacOSSafari') ||
-    /\b(?:useFrame|useVideoConfig)\s*\(|<Sequence\b[^>]*\bdurationInFrames\b/.test(html)
+    /\b(?:useFrame|useVideoConfig)\s*\(|<(?:Sequence\b[^>]*\bdurationInFrames\b|MotionStage\b)/.test(
+      html,
+    )
   );
 }
 
@@ -838,14 +865,18 @@ export function buildPreviewDocument(
   if (kind === 'html') {
     const withJsx = needsJsxRuntimeInHtml(stripped) ? injectJsxRuntimeIntoHtml(stripped) : stripped;
     const withRuntime = needsVideoRuntime(stripped) ? injectVideoRuntimeIntoHtml(withJsx) : withJsx;
-    return injectOverlayIntoHtmlDocument(
-      injectPreviewViewportSupportIntoHtmlDocument(
-        injectBaseHrefIntoHtmlDocument(withRuntime, opts.baseHref),
-      ),
+    const withViewport = injectPreviewViewportSupportIntoHtmlDocument(
+      injectBaseHrefIntoHtmlDocument(withRuntime, opts.baseHref),
     );
+    return opts.overlay === false ? withViewport : injectOverlayIntoHtmlDocument(withViewport);
   }
 
-  return wrapJsxAsSrcdoc(stripped, { kind, baseHref: opts.baseHref });
+  return wrapJsxAsSrcdoc(stripped, {
+    kind,
+    baseHref: opts.baseHref,
+    overlay: opts.overlay,
+    disableRemoteFonts: opts.disableRemoteFonts,
+  });
 }
 
 export const INTERACTIVE_PREVIEW_SANDBOX = 'allow-scripts allow-forms';
@@ -902,6 +933,7 @@ export function buildInteractivePreviewDocument(
         kind: ext,
         baseHref: opts.baseHref,
         sourceEdit: instrumented.context,
+        disableRemoteFonts: opts.disableRemoteFonts,
       });
     }
   } else {
@@ -955,6 +987,7 @@ export function buildStandaloneDocument(
     kind,
     baseHref: opts.baseHref,
     videoPlayer: opts.videoPlayer,
+    disableRemoteFonts: opts.disableRemoteFonts,
   });
 }
 
@@ -967,6 +1000,14 @@ export function buildStandaloneDocument(
  * these through `wrapJsxAsSrcdoc` produces "Unexpected token" errors because
  * Babel tries to parse the HTML as JSX. Detect and pass them through verbatim.
  */
-export function buildSrcdoc(userSource: string): string {
-  return buildPreviewDocument(userSource);
+export function buildSrcdoc(
+  userSource: string,
+  opts?: { disableRemoteFonts?: boolean | undefined },
+): string {
+  return buildPreviewDocument(
+    userSource,
+    opts?.disableRemoteFonts !== undefined
+      ? { disableRemoteFonts: opts.disableRemoteFonts }
+      : undefined,
+  );
 }

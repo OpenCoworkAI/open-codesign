@@ -295,7 +295,9 @@
       "loopScene": "Loop scene",
       "speed": "Playback speed",
       "exportHtml": "Export playable HTML",
-      "commentMarker": "Comment #{{index}} at frame {{frame}}"
+      "commentMarker": "Comment #{{index}} at frame {{frame}}",
+      "stages": "Motion stages",
+      "stageCanvas": "Main canvas"
     }
   },
   "tweaks": {
@@ -359,6 +361,7 @@
       "spacing": "Spacing",
       "color": "Color",
       "layout": "Layout",
+      "motion": "Motion Timing",
       "classes": "Classes",
       "accessibility": "Accessibility"
     },
@@ -402,14 +405,21 @@
       "aria-label": "ARIA label",
       "href": "Link URL",
       "src": "Source URL",
-      "className": "Classes"
+      "className": "Classes",
+      "motionFps": "Stage FPS",
+      "motionDurationInFrames": "Duration (frames)",
+      "motionPosterFrame": "Poster frame",
+      "motionLoop": "Loop",
+      "sequenceFrom": "Sequence start",
+      "sequenceDurationInFrames": "Sequence length"
     },
     "provenance": {
       "authored": "Authored in source",
       "token": "Linked to token",
       "tokenNamed": "Token: {{name}}",
       "computed": "Computed style (edit to apply inline)",
-      "locked": "Controlled by code"
+      "locked": "Controlled by code",
+      "motionDriven": "Animated by motion frame (edit via comment or source)"
     },
     "options": {
       "display": {
@@ -444,6 +454,10 @@
       "flexWrap": {
         "nowrap": "No wrap",
         "wrap": "Wrap"
+      },
+      "motionLoop": {
+        "on": "Loop",
+        "off": "Once"
       },
       "textAlign": {
         "left": "Left",
@@ -598,8 +612,6 @@
   "sidebar": {
     "localContext": "Local context",
     "attachLocalFiles": "Attach local files",
-    "linkDesignSystemRepo": "Link design system repo",
-    "refreshDesignSystemRepo": "Refresh design system repo",
     "referenceUrl": "Reference URL",
     "decomposeToUiKit": "Decompose to UI Kit",
     "decomposeToUiKitDisabled": "Generate a design first, then decompose it",
@@ -612,9 +624,7 @@
     "decomposeJudgeResultDescription": "Self-verify spent {{cost}}. Open BENCHMARKS.md for the boolean rubric methodology.",
     "attachedFiles": "Attached files",
     "removeFile": "Remove {{name}}",
-    "activeDesignSystem": "Active design system",
     "clear": "Clear",
-    "designSystemHint": "Link a repo to extract colors, typography, spacing, and other styling cues for future generations.",
     "startHint": "Start with a brief, then add files, a URL, or a local repo to ground the result.",
     "empty": {
       "title": "What should we design?",
@@ -635,10 +645,15 @@
       },
       "thinking": "Thinking",
       "streamingLabel": "Assistant is typing",
-      "tokensLine": "~{{count}} tokens",
+      "turnUsage": "{{tokens}} tokens",
+      "turnUsageWithCache": "{{tokens}} tokens · {{cacheHit}} cached",
+      "turnUsageWithCost": "{{tokens}} tokens · {{cost}}",
+      "turnUsageWithCacheAndCost": "{{tokens}} tokens · {{cacheHit}} cached · {{cost}}",
       "usageLabel": "Usage for this design",
       "usageLoadFailed": "Could not read usage totals",
       "usageDesign": "Design {{tokens}} tokens · {{cost}}",
+      "usageBreakdown": "Input {{input}} · Output {{output}}",
+      "usageBreakdownWithCache": "Input {{input}} · Cached {{cacheRead}} ({{cacheHit}}) · Cache write {{cacheWrite}} · Output {{output}}",
       "usageWindow": "Today {{todayTokens}} · {{todayCost}} · Week {{weekTokens}} · {{weekCost}}",
       "artifactDelivered": "delivered",
       "artifactDefaultLabel": "design.html",
@@ -797,7 +812,7 @@
       "open": "Open file",
       "updateNow": "Update now",
       "enabled": "Enable memory",
-      "enabledHint": "Use workspace MEMORY.md, global user memory, and compact session briefs during generation.",
+      "enabledHint": "Use workspace MEMORY.md and global user memory during generation.",
       "workspaceAutoUpdate": "Workspace memory auto-update",
       "workspaceAutoUpdateHint": "Update MEMORY.md after successful generations.",
       "userAutoUpdate": "User memory auto-update",
@@ -884,6 +899,7 @@
         "defaultModel": "Default model",
         "compatibilityHintTitle": "Compatibility note",
         "compatibilityHintBody": "Some coding plans, relay services, or OpenAI-compatible gateways only allow specific clients such as Claude Code, openclaw, or Hermes. Even if the API looks compatible, Open CoDesign may still be blocked by an app allowlist.",
+        "allowPrivateNetwork": "Allow testing local or private-network provider URLs from this computer",
         "switchToManual": "Enter manually",
         "switchToDropdown": "Pick from list",
         "discoveringModels": "Discovering models...",
@@ -1301,10 +1317,6 @@
     }
   },
   "notifications": {
-    "designSystemLinked": "Design system linked",
-    "designSystemScanFailed": "Design system scan failed",
-    "designSystemCleared": "Design system cleared",
-    "clearDesignSystemFailed": "Unable to clear design system",
     "generationFailed": "Generation failed",
     "systemDesignReady": "Design ready",
     "systemGenerationFailed": "Generation failed",
@@ -1451,7 +1463,6 @@
     "exporterNotReady": "Exporter is still loading. Try again in a moment.",
     "rendererDisconnected": "Renderer is not connected to the main process.",
     "onboardingIncomplete": "Onboarding is not complete.",
-    "designSystemRequiresOnboarding": "Complete onboarding before linking a design system.",
     "providerMissingKey": "The active provider \"{{provider}}\" has no API key. Open Settings to add one.",
     "modelListFailed": "Could not load model list.",
     "unknown": "Unknown error",
@@ -1914,7 +1925,45 @@
     "brand": {
       "ibm": "Structured grids, clear hierarchy and compact data views for professional tools and enterprise products.",
       "vercel": "Restrained monochrome surfaces, precise borders and generous space for developer tools and digital products.",
-      "stripe": "Expressive typography, layered surfaces and clear actions for brand experiences and business products."
+      "stripe": "Expressive typography, layered surfaces and clear actions for brand experiences and business products.",
+      "linear": "Keyboard-first dark slate surfaces with crisp hairlines and focused periwinkle accents for fast product workflows.",
+      "figma": "Clean, receding tool chrome balanced with playful five-color brand accents for collaborative creative work.",
+      "notion": "Warm paper-like surfaces, soft neutral ink and calm document rhythm for notes, wikis and knowledge tools.",
+      "apple": "Generous whitespace, optical display typography and pill-shaped actions for polished consumer experiences.",
+      "airbnb": "Human, photography-led grids warmed by soft surfaces and tactile coral accents for hospitality and lifestyle.",
+      "spotify": "Bold dark media canvas, high-contrast type and vibrant green actions built to frame artwork and audio.",
+      "cursor": "Pure-black monochrome editorial surfaces with tight display type and minimal chrome for developer tools.",
+      "supabase": "Warm dark developer surfaces, monospace code clarity and signature mint-green accents for technical products.",
+      "posthog": "Cream paper canvas, crisp black borders and neo-brutalist energy for expressive developer and analytics tools.",
+      "framer": "Oversized display typography, generous rounded geometry and vivid blue accents for interactive web experiences.",
+      "runwayml": "Cinema-black gallery aesthetic with stark white typography and minimal chrome that puts media center stage.",
+      "mistral": "Warm editorial cream canvas paired with flame-orange accents and composed typography for AI products.",
+      "elevenlabs": "Monochrome editorial hierarchy and generous breathing room designed around voice, audio and clarity.",
+      "coinbase": "Clean institutional finance surfaces, confident royal blue actions and approachable typography for fintech.",
+      "revolut": "Modern digital banking surfaces with crisp contrast, bold display numbers and streamlined card layouts.",
+      "nike": "Sharp editorial grids, bold condensed headlines and high-contrast monochrome framing with energetic accents.",
+      "ferrari": "Cinematic black surfaces, refined industrial typography and restrained racing-red highlights for luxury.",
+      "spacex": "Stark mission-control dark canvas, uppercase technical typography and spare navigation for aerospace and tech.",
+      "starbucks": "Heritage deep house green softened by warm ivory bands and friendly display type for retail experiences.",
+      "shopify": "Calm, structured merchant surfaces paired with confident commerce green for storefronts and admin tools.",
+      "raycast": "Polished dark command-palette aesthetic with crisp layering and coral-red accents for macOS productivity.",
+      "cal-com": "Calm monochrome scheduling surfaces pairing geometric display headings with clean functional controls."
+    },
+    "categories": {
+      "all": "All",
+      "Dev Tools": "Dev Tools",
+      "Productivity": "Productivity",
+      "Fintech": "Fintech",
+      "Design Tools": "Design Tools",
+      "Consumer": "Consumer",
+      "Media": "Media",
+      "AI": "AI",
+      "Retail": "Retail",
+      "Luxury": "Luxury",
+      "Tech": "Tech",
+      "E-commerce": "E-commerce",
+      "Enterprise": "Enterprise",
+      "SaaS": "SaaS"
     },
     "title": "Design systems",
     "subtitle": "Choose a foundation, make it yours, and reuse it across designs.",
@@ -1923,6 +1972,7 @@
     "new": "New design system",
     "fromDesign": "Import from a design",
     "importFile": "Import DESIGN.md",
+    "importCodebase": "Import codebase",
     "empty": "Create your own system, import a specification, or start with a built-in system.",
     "loading": "Loading…",
     "ready": "Ready",
@@ -1930,6 +1980,26 @@
     "use": "Use this system",
     "fork": "Create my own copy",
     "edit": "Edit system",
+    "refineBoard": "Refine board with AI",
+    "refineBoardPrompt": "Read the complete latest DESIGN.md and App.jsx, load skill(\"design-system-board\"), and refine App.jsx into a bespoke Show-don't-tell specimen board that internalizes every layout, typography, surface, and component principle from DESIGN.md without Do/Don't text lists. Cover all declared tokens with fine-grained data-design-system anchors, keep data-design-system-canvas on the intrinsic wrapper, keep the board 100% offline with zero external URLs or remote fonts, inspect with preview(), and finish with done().",
+    "resetSample": "Reset sample from DESIGN.md",
+    "resetSampleTitle": "Reset sample board",
+    "resetSampleConfirm": "Regenerate App.jsx from the current DESIGN.md? Custom edits in App.jsx will be replaced and cached validation will be cleared.",
+    "sampleModeCustom": "Custom board",
+    "sampleModeCustomHint": "This board has custom JSX outside the generated token payload and will not be overwritten automatically.",
+    "checkWarnings": "Warnings · {{count}}",
+    "warningsHint": "Non-blocking notes from preview checks. This system can still be marked ready.",
+    "importReport": "Import report",
+    "importReportScanned": "Scanned {{visited}} files · {{matched}} matched",
+    "importReportTruncated": "scan truncated at safety limit",
+    "importReportExtracted": "Extracted: {{colors}} colors, {{typography}} typography, {{rounded}} radii, {{spacing}} spacing, {{sections}} body sections",
+    "importReportSkipped": "Adjusted/skipped: {{clamped}} clamped, {{unsupported}} unsupported, {{unresolved}} unresolved, {{otherThemes}} other themes, {{shadowed}} shadowed, {{skippedFiles}} skipped files",
+    "importReportCompleteness": "Completeness notes",
+    "importReportExamples": "Sample findings",
+    "emptyCodebaseTitle": "No static tokens found",
+    "emptyCodebaseBody": "No static design tokens were extracted from \"{{name}}\" ({{visited}} files scanned).",
+    "emptyCodebaseHint": "You can let AI analyze bounded, secret-filtered style excerpts from this codebase to draft DESIGN.md and an interactive specimen board.",
+    "analyzeWithAi": "Analyze with AI",
     "validate": "Check and save",
     "checking": "Checking…",
     "export": "Export DESIGN.md",
@@ -1951,6 +2021,6 @@
     "createFailed": "Could not create the design. Please try again.",
     "saveFromDesign": "Save as design system",
     "back": "Back to systems",
-    "createPrompt": "Create a reusable design system in this workspace for the following requirements. Update DESIGN.md and App.jsx together, implement the component and layout rules, retain data-design-system mappings, exercise interactions with preview(), and finish with done(). Reference materials can be attached in the conversation."
+    "createPrompt": "Create a reusable design system in this workspace for the following requirements. Load skill(\"design-system-board\"), author canonical tokens and principles in DESIGN.md, and build a Show-don't-tell App.jsx specimen board that internalizes those principles directly into its layout, hierarchy, and an iconic interactive UI slice (never Do/Don't text lists or generic 2x2 templates). Cover all declared tokens with data-design-system anchors, keep data-design-system-canvas on the intrinsic wrapper, stay 100% offline with zero external URLs or remote fonts, inspect with preview(), and finish with done(). Reference materials can be attached in the conversation."
   }
 }

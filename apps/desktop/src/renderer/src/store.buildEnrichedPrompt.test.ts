@@ -274,7 +274,6 @@ describe('buildEnrichedPrompt', () => {
         provider: 'anthropic',
         modelPrimary: 'claude-sonnet-4-6',
         baseUrl: null,
-        designSystem: null,
       },
       designs: [designRecord],
       comments: [],
@@ -423,9 +422,54 @@ describe('buildEnrichedPrompt', () => {
       });
       expect(c2Updated?.id).toBe('vc-2');
       expect(updateMock).toHaveBeenCalledOnce();
+
+      // Same selector + same frame on a DIFFERENT embedded stage creates a distinct comment.
+      const c3 = await useCodesignStore.getState().submitComment({
+        kind: 'edit',
+        selector: '/div[1]/h1[1]',
+        tag: 'h1',
+        outerHTML: '<h1>Stage B</h1>',
+        rect: { top: 0, left: 0, width: 200, height: 40 },
+        text: 'Slow down Stage B entrance',
+        videoAnchor: {
+          frame: 150,
+          fps: 30,
+          stageId: 'stage-b',
+          stageName: 'Stage B',
+          sceneName: 'Metrics',
+        },
+      });
+      expect(c3?.id).toBe('vc-3');
+      expect(addMock).toHaveBeenCalledTimes(3);
     } finally {
       vi.unstubAllGlobals();
       useCodesignStore.setState(initialState, true);
     }
+  });
+
+  it('includes embedded MotionStage stageName and stageId on the Video timeline prompt line', () => {
+    const prompt = buildEnrichedPrompt('Apply feedback', [
+      {
+        sourcePath: 'App.jsx',
+        selector: '/main[1]/div[1]/h2[1]',
+        tag: 'h2',
+        outerHTML: '<h2>Orbital</h2>',
+        text: 'Boost contrast at frame 45',
+        videoAnchor: {
+          frame: 45,
+          fps: 30,
+          durationInFrames: 180,
+          stageId: 'poster-visual',
+          stageName: 'Hero Visual',
+          sceneName: 'Reveal',
+          sceneFrom: 30,
+          sceneDurationInFrames: 60,
+        },
+      },
+    ]);
+    expect(prompt).toContain(
+      'Video timeline: frame 45 / 180 (00:01.5 @ 30fps), stage "Hero Visual" (id: "poster-visual"), scene "Reveal" [frames 30..89, local frame 15]',
+    );
+    expect(prompt).toContain('<MotionStage id="...">');
   });
 });

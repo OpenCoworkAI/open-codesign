@@ -39,6 +39,10 @@
   --color-text-secondary: oklch(0.5 0.02 55);
   --color-text-muted: oklch(0.65 0.015 58);
 
+  /* Brand wordmark */
+  --color-wordmark-primary: #142d4c;
+  --color-wordmark-accent: #b5441a;
+
   /* Semantic */
   --color-success: #4f7a52;
   --color-warning: #b8862a;
@@ -246,6 +250,10 @@ pre,
   --color-text-primary: oklch(0.95 0.01 70); /* warm off-white */
   --color-text-secondary: oklch(0.7 0.015 60);
   --color-text-muted: oklch(0.55 0.012 58);
+
+  /* Brand wordmark — high contrast on warm dark surfaces */
+  --color-wordmark-primary: oklch(0.95 0.01 70);
+  --color-wordmark-accent: oklch(0.72 0.16 35);
 
   --color-success: #6b9c6e;
   --color-warning: #d4a04a;

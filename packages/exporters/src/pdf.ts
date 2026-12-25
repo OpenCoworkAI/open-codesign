@@ -1,13 +1,16 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import type { ExportResult } from './index';
+import { settleMotionPosterFrames, snapshotCanvasesForClone } from './motion-settle';
 import {
   type BrowserWaitUntil,
   buildExportHtmlDocument,
+  cleanupExportBrowser,
   setExportPageContent,
 } from './rendered-html';
+import { DETECT_ACTIVE_SLIDE_MARKS_HELPER_SRC } from './slide-deck';
 
 export interface ExportPdfOptions {
   /** Workspace-relative source path used to classify JSX vs TSX and anchor relative assets. */
@@ -101,6 +104,8 @@ export async function exportPdf(
     if (opts.settleMs && opts.settleMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, opts.settleMs));
     }
+    await settleMotionPosterFrames(page);
+    await snapshotCanvasesForClone(page);
 
     const format = opts.format ?? 'Letter';
     const displayHeaderFooter =
@@ -150,12 +155,7 @@ export async function exportPdf(
       { cause: err },
     );
   } finally {
-    if (browser) await browser.close();
-    try {
-      await rm(userDataDir, { recursive: true, force: true });
-    } catch {
-      /* noop */
-    }
+    await cleanupExportBrowser(browser, userDataDir);
   }
 }
 
@@ -195,19 +195,76 @@ async function prepareSlideDeckPdf(page: {
 }
 
 const SLIDE_DECK_PDF_SCRIPT = `(() => {
+  ${DETECT_ACTIVE_SLIDE_MARKS_HELPER_SRC}
   const slides = Array.from(document.querySelectorAll('section'))
     .map((el) => ({ el, rect: el.getBoundingClientRect() }))
     .filter(({ rect }) => {
       const ratio = rect.width / Math.max(1, rect.height);
       return rect.width >= 480 && rect.height >= 270 && ratio >= 1.5 && ratio <= 1.95;
     });
-  if (slides.length < 2) return null;
 
-  const width = Math.round(slides[0].rect.width);
-  const height = Math.round(slides[0].rect.height);
-  for (const { rect } of slides) {
-    if (Math.abs(rect.width - width) > 8 || Math.abs(rect.height - height) > 8) return null;
+  if (slides.length >= 2) {
+    const width = Math.round(slides[0].rect.width);
+    const height = Math.round(slides[0].rect.height);
+    for (const { rect } of slides) {
+      if (Math.abs(rect.width - width) > 8 || Math.abs(rect.height - height) > 8) return null;
+    }
+
+    const head = document.head;
+    for (const node of Array.from(document.body.querySelectorAll('style, link[rel="stylesheet"]'))) {
+      head.appendChild(node.cloneNode(true));
+    }
+
+    const body = document.body;
+    body.replaceChildren();
+    body.style.margin = '0';
+    body.style.padding = '0';
+    body.style.background = '#fff';
+    body.style.width = width + 'px';
+
+    for (const { el } of slides) {
+      const clone = el.cloneNode(true);
+      if (clone instanceof HTMLElement) {
+        clone.style.width = width + 'px';
+        clone.style.height = height + 'px';
+        clone.style.maxWidth = 'none';
+        clone.style.margin = '0';
+        clone.style.borderRadius = '0';
+        clone.style.boxShadow = 'none';
+        clone.style.breakAfter = 'page';
+        clone.style.pageBreakAfter = 'always';
+        clone.style.overflow = 'hidden';
+      }
+      body.appendChild(clone);
+    }
+
+    const style = document.createElement('style');
+    style.textContent = [
+      '@page { size: ' + width + 'px ' + height + 'px; margin: 0; }',
+      'html, body { margin: 0 !important; padding: 0 !important; width: ' + width + 'px !important; background: #fff !important; }',
+      'body > section { width: ' + width + 'px !important; height: ' + height + 'px !important; min-height: 0 !important; max-width: none !important; margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; break-after: page; page-break-after: always; overflow: hidden !important; }',
+      'body > section:last-of-type { break-after: auto; page-break-after: auto; }'
+    ].join('\\n');
+    head.appendChild(style);
+    return { pageCount: slides.length, width, height };
   }
+
+  const singleActiveDeck = findSingleActiveDeck();
+  if (!singleActiveDeck) return null;
+  const { parent, slides: deckSlides, rect, state } = singleActiveDeck;
+  const width = Math.round(rect.width);
+  const height = Math.round(rect.height);
+  const frames = deckSlides.map((_, index) => {
+    const frame = parent.cloneNode(true);
+    const copies = Array.from(frame.children).filter((el) => el.tagName === 'SECTION');
+    copies.forEach((el, i) => {
+      applySlideActivationState(el, i === index, state, true);
+    });
+    if (frame instanceof HTMLElement) {
+      frame.setAttribute('data-codesign-pdf-slide', 'true');
+    }
+    return frame;
+  });
 
   const head = document.head;
   for (const node of Array.from(document.body.querySelectorAll('style, link[rel="stylesheet"]'))) {
@@ -215,35 +272,14 @@ const SLIDE_DECK_PDF_SCRIPT = `(() => {
   }
 
   const body = document.body;
-  body.replaceChildren();
-  body.style.margin = '0';
-  body.style.padding = '0';
-  body.style.background = '#fff';
-  body.style.width = width + 'px';
-
-  for (const { el } of slides) {
-    const clone = el.cloneNode(true);
-    if (clone instanceof HTMLElement) {
-      clone.style.width = width + 'px';
-      clone.style.height = height + 'px';
-      clone.style.maxWidth = 'none';
-      clone.style.margin = '0';
-      clone.style.borderRadius = '0';
-      clone.style.boxShadow = 'none';
-      clone.style.breakAfter = 'page';
-      clone.style.pageBreakAfter = 'always';
-      clone.style.overflow = 'hidden';
-    }
-    body.appendChild(clone);
-  }
-
+  body.replaceChildren(...frames);
   const style = document.createElement('style');
   style.textContent = [
     '@page { size: ' + width + 'px ' + height + 'px; margin: 0; }',
-    'html, body { margin: 0 !important; padding: 0 !important; width: ' + width + 'px !important; background: #fff !important; }',
-    'body > section { width: ' + width + 'px !important; height: ' + height + 'px !important; min-height: 0 !important; max-width: none !important; margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; break-after: page; page-break-after: always; overflow: hidden !important; }',
-    'body > section:last-of-type { break-after: auto; page-break-after: auto; }'
+    'html, body { display: block !important; height: auto !important; margin: 0 !important; padding: 0 !important; width: ' + width + 'px !important; background: #fff !important; }',
+    'body > [data-codesign-pdf-slide="true"] { width: ' + width + 'px !important; height: ' + height + 'px !important; min-height: 0 !important; max-width: none !important; margin: 0 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; break-after: page; page-break-after: always; overflow: hidden !important; }',
+    'body > [data-codesign-pdf-slide="true"]:last-of-type { break-after: auto; page-break-after: auto; }'
   ].join('\\n');
   head.appendChild(style);
-  return { pageCount: slides.length, width, height };
+  return { pageCount: frames.length, width, height };
 })()`;

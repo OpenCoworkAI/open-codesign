@@ -64,6 +64,12 @@ function isValidSelectionFieldKey(key: string): boolean {
     const match = /^structure:(?:reorder|duplicate|delete)(?::(\d{1,4}))?$/.exec(key);
     return match !== null && (match[1] === undefined || Number(match[1]) <= 1_000);
   }
+  if (key.startsWith('motion-stage:')) {
+    return /^motion-stage:(?:fps|durationInFrames|posterFrame|loop)$/.test(key);
+  }
+  if (key.startsWith('sequence:')) {
+    return /^sequence:(?:from|durationInFrames)$/.test(key);
+  }
   return false;
 }
 

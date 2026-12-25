@@ -357,4 +357,249 @@ describe('str_replace_based_edit_tool', () => {
       'View App.jsx before editing it in this run',
     );
   });
+
+  it('re-enables a fresh full-file view when the shared viewCountByPath entry is evicted', async () => {
+    const viewCountByPath = new Map<string, number>();
+    const fullSource = Array.from({ length: 40 }, (_, i) => `const line${i} = ${i};`).join('\n');
+    const tool = makeTextEditorTool(makeFs(fullSource), { viewCountByPath });
+
+    const first = await tool.execute('v1', { command: 'view', path: 'App.jsx' });
+    expect(first.content[0]?.type === 'text' ? first.content[0].text : '').toBe(fullSource);
+
+    const repeat = await tool.execute('v2', { command: 'view', path: 'App.jsx' });
+    expect(repeat.content[0]?.type === 'text' ? repeat.content[0].text : '').toContain(
+      'already viewed 1 time(s)',
+    );
+    expect(repeat.details).toMatchObject({
+      command: 'view',
+      path: 'App.jsx',
+      result: { summarized: true },
+    });
+
+    // Simulate context-prune evicting the prior full view.
+    viewCountByPath.delete('App.jsx');
+
+    const reloaded = await tool.execute('v3', { command: 'view', path: 'App.jsx' });
+    expect(reloaded.content[0]?.type === 'text' ? reloaded.content[0].text : '').toBe(fullSource);
+
+    // Consecutive repeat after reload is still summarized while the reloaded copy is live.
+    const repeatAgain = await tool.execute('v4', { command: 'view', path: 'App.jsx' });
+    expect(repeatAgain.content[0]?.type === 'text' ? repeatAgain.content[0].text : '').toContain(
+      'already viewed 1 time(s)',
+    );
+  });
+
+  it('omits raw base64 image data URLs when viewing binary image files via text-editor', async () => {
+    const dataUrl = `data:image/png;base64,${'A'.repeat(2000)}`;
+    const fs = makeFs('one', { 'source.png': dataUrl, 'assets/hero.png': dataUrl });
+    const tool = makeTextEditorTool(fs);
+
+    const fullView = await tool.execute('img-1', { command: 'view', path: 'source.png' });
+    const fullText = fullView.content[0]?.type === 'text' ? fullView.content[0].text : '';
+    expect(fullText).toContain('source.png is a binary image (image/png');
+    expect(fullText).toContain('omitted from text view');
+    expect(fullText).not.toContain('AAAA');
+    expect(fullView.details).toMatchObject({
+      command: 'view',
+      path: 'source.png',
+      result: { binaryImage: true, mimeType: 'image/png' },
+    });
+
+    // Even view_range cannot leak raw base64 bytes into context.
+    const rangeView = await tool.execute('img-2', {
+      command: 'view',
+      path: 'assets/hero.png',
+      view_range: [1, 1],
+    });
+    const rangeText = rangeView.content[0]?.type === 'text' ? rangeView.content[0].text : '';
+    expect(rangeText).toContain('assets/hero.png is a binary image');
+    expect(rangeText).not.toContain('AAAA');
+
+    // Underlying virtual fs retains the raw data URL for internal tools like visual parity.
+    expect(fs.view('source.png')?.content).toBe(dataUrl);
+  });
+
+  it('attaches bounded ImageContent on demand for confirmed-vision models, deduplicates, and re-enables after eviction', async () => {
+    const viewCountByPath = new Map<string, number>();
+    const fs = makeFs('one');
+    let calls = 0;
+    fs.viewImage = async (p, opts) => {
+      if (p !== 'references/figma.png') return null;
+      if (!opts?.metadataOnly) calls += 1;
+      return {
+        mimeType: 'image/jpeg',
+        base64: opts?.metadataOnly ? '' : 'ZmFrZS1qcGVn',
+        bytes: 1234,
+        width: 1280,
+        height: 720,
+      };
+    };
+
+    const visionTool = makeTextEditorTool(fs, { viewCountByPath, supportsVision: true });
+    const first = await visionTool.execute('v-img-1', {
+      command: 'view',
+      path: 'references/figma.png',
+    });
+    expect(calls).toBe(1);
+    expect(first.content).toEqual([
+      {
+        type: 'text',
+        text: 'references/figma.png (image/jpeg, 1280x720, 1234 bytes) — attached as visual reference.',
+      },
+      { type: 'image', mimeType: 'image/jpeg', data: 'ZmFrZS1qcGVn' },
+    ]);
+    expect(first.details).toMatchObject({
+      command: 'view',
+      path: 'references/figma.png',
+      result: { binaryImage: true, visualAttached: true, width: 1280, height: 720 },
+    });
+
+    // Repeat view while live returns dedup text notice without re-attaching image pixels.
+    const second = await visionTool.execute('v-img-2', {
+      command: 'view',
+      path: 'references/figma.png',
+    });
+    expect(calls).toBe(1);
+    expect(second.content).toHaveLength(1);
+    expect(second.details).toMatchObject({
+      command: 'view',
+      path: 'references/figma.png',
+      result: { binaryImage: true, summarized: true },
+    });
+
+    // view_range on image stays metadata-only even for vision models.
+    const rangeView = await visionTool.execute('v-img-range', {
+      command: 'view',
+      path: 'references/figma.png',
+      view_range: [1, 10],
+    });
+    expect(rangeView.content).toHaveLength(1);
+    expect(rangeView.content[0]?.type === 'text' ? rangeView.content[0].text : '').toContain(
+      'references/figma.png is a binary image',
+    );
+
+    // Evicting the path re-enables one fresh visual load.
+    viewCountByPath.delete('references/figma.png');
+    const reloaded = await visionTool.execute('v-img-3', {
+      command: 'view',
+      path: 'references/figma.png',
+    });
+    expect(calls).toBe(2);
+    expect(reloaded.content[1]).toEqual({
+      type: 'image',
+      mimeType: 'image/jpeg',
+      data: 'ZmFrZS1qcGVn',
+    });
+
+    // Text-only models never receive ImageContent.
+    const textOnlyTool = makeTextEditorTool(fs, { supportsVision: false });
+    const textOnlyRes = await textOnlyTool.execute('v-img-text', {
+      command: 'view',
+      path: 'references/figma.png',
+    });
+    expect(textOnlyRes.content).toHaveLength(1);
+    expect(textOnlyRes.content[0]?.type).toBe('text');
+  });
+
+  it('reserves viewCountByPath before awaiting async viewImage and clears reservation on failure', async () => {
+    const viewCountByPath = new Map<string, number>();
+    const fs = makeFs('one');
+    let fail = true;
+    fs.viewImage = async (p) => {
+      if (p !== 'references/slow.png') return null;
+      if (fail) {
+        fail = false;
+        return {
+          mimeType: 'application/octet-stream',
+          base64: '',
+          bytes: 0,
+          invalidReason: 'Corrupt PNG',
+        };
+      }
+      return { mimeType: 'image/png', base64: 'cG5n', bytes: 3, width: 10, height: 10 };
+    };
+
+    const tool = makeTextEditorTool(fs, { viewCountByPath, supportsVision: true });
+    const failed = await tool.execute('f1', { command: 'view', path: 'references/slow.png' });
+    expect(failed.content).toHaveLength(1);
+    expect(failed.content[0]?.type === 'text' ? failed.content[0].text : '').toContain(
+      'Corrupt PNG',
+    );
+    expect(viewCountByPath.has('references/slow.png')).toBe(false);
+
+    // Retry succeeds because failed reservation was cleared.
+    const okRes = await tool.execute('f2', { command: 'view', path: 'references/slow.png' });
+    expect(okRes.content[1]).toEqual({ type: 'image', mimeType: 'image/png', data: 'cG5n' });
+  });
+
+  it('serves paged virtual references read-only and blocks writes before view/retry gates', async () => {
+    const fs = makeFs('one');
+    fs.isReadOnlyPath = (p) => p.toLowerCase().startsWith('references/_extracted/');
+    fs.listVirtualDir = (dir) =>
+      dir === '.'
+        ? ['references/_extracted/prd.txt']
+        : dir === 'references'
+          ? ['_extracted/prd.txt']
+          : [];
+    fs.readVirtualPage = (p, range) =>
+      p === 'references/_extracted/prd.txt'
+        ? {
+            text: `paged ${p} ${range ? range.join('-') : 'full'}`,
+            numLines: 100,
+            shownRange: range
+              ? [range[0], Math.min(range[1] === -1 ? 100 : range[1], range[0] + 19)]
+              : [1, 20],
+            truncated: true,
+            sourceLabel: 'prd.docx',
+          }
+        : null;
+
+    const tool = makeTextEditorTool(fs);
+
+    const paged = await tool.execute('vref-1', {
+      command: 'view',
+      path: 'references/_extracted/prd.txt',
+      view_range: [1, 20],
+    });
+    expect(paged.details).toMatchObject({
+      command: 'view',
+      path: 'references/_extracted/prd.txt',
+      result: {
+        virtualReference: true,
+        numLines: 100,
+        viewRange: [1, 20],
+        sourceLabel: 'prd.docx',
+      },
+    });
+
+    // Directory views merge virtual descendants cleanly.
+    const rootDir = await tool.execute('dir-1', { command: 'view', path: '.' });
+    expect(rootDir.content[0]?.type === 'text' ? rootDir.content[0].text : '').toContain(
+      'references/_extracted/prd.txt',
+    );
+
+    // All mutations are rejected BEFORE view/retry gates with read_only_reference.
+    const c = await tool.execute('ro-c', {
+      command: 'create',
+      path: 'references/_extracted/new.txt',
+      file_text: 'nope',
+    });
+    expect(c.details).toMatchObject({ result: { blocked: true, reason: 'read_only_reference' } });
+
+    const r = await tool.execute('ro-r', {
+      command: 'str_replace',
+      path: 'references/_extracted/prd.txt',
+      old_str: 'a',
+      new_str: 'b',
+    });
+    expect(r.details).toMatchObject({ result: { blocked: true, reason: 'read_only_reference' } });
+
+    const ins = await tool.execute('ro-i', {
+      command: 'insert',
+      path: 'references/_extracted/prd.txt',
+      insert_line: 1,
+      new_str: 'x',
+    });
+    expect(ins.details).toMatchObject({ result: { blocked: true, reason: 'read_only_reference' } });
+  });
 });

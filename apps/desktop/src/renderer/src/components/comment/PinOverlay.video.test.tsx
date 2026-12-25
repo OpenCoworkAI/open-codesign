@@ -23,6 +23,22 @@ describe('video frame comment badges & PinOverlay displayIndices', () => {
         fps: 30,
       }),
     ).toBe('F30 · 00:01.0');
+    expect(
+      formatCommentVideoBadge({
+        frame: 45,
+        fps: 30,
+        stageId: 'poster-visual',
+        stageName: 'Hero Visual',
+        sceneName: 'Reveal',
+      }),
+    ).toBe('Hero Visual · F45 · 00:01.5 · Reveal');
+    expect(
+      formatCommentVideoBadge({
+        frame: 12,
+        fps: 30,
+        stageId: 'hero-demo',
+      }),
+    ).toBe('hero-demo · F12 · 00:00.4');
   });
 
   it('preserves global panel index numbers on filtered canvas pins and includes frame tooltip', () => {

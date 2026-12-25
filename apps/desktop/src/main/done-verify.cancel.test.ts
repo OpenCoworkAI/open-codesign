@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import type { LaunchOptions } from 'puppeteer-core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeRuntimeVerifier } from './done-verify';
+import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 
 const chrome = vi.hoisted(() => ({
   find: vi.fn(async () => 'synthetic-chrome'),
@@ -14,6 +15,10 @@ vi.mock('./logger', () => ({ getLogger: () => ({ warn: vi.fn(), error: vi.fn() }
 beforeEach(() => {
   chrome.find.mockClear();
   chrome.launch.mockReset();
+});
+
+afterEach(async () => {
+  await shutdownHeadlessBrowserPool();
 });
 
 describe('done browser executor cancellation', () => {
@@ -30,7 +35,7 @@ describe('done browser executor cancellation', () => {
     expect(chrome.launch).not.toHaveBeenCalled();
   });
 
-  it('passes cancellation to the owned browser launch and cleans its disposable profile', async () => {
+  it('aborts the pooled cold launch and cleans its disposable profile when the sole caller cancels', async () => {
     const controller = new AbortController();
     chrome.launch.mockImplementation(
       (options) =>
@@ -47,10 +52,12 @@ describe('done browser executor cancellation', () => {
     const rejected = expect(running).rejects.toThrow('Stopped');
     await vi.waitFor(() => expect(chrome.launch).toHaveBeenCalledOnce());
     const options = chrome.launch.mock.calls[0]?.[0];
-    expect(options?.signal).toBe(controller.signal);
+    expect(options?.signal).toBeInstanceOf(AbortSignal);
+    expect(options?.signal?.aborted).toBe(false);
     expect(options?.userDataDir).toBeTypeOf('string');
     controller.abort(new Error('Stopped'));
     await rejected;
+    expect(options?.signal?.aborted).toBe(true);
     expect(existsSync(options?.userDataDir ?? '')).toBe(false);
   });
 });

@@ -53,7 +53,7 @@ export type WireApi = z.infer<typeof WireApiSchema>;
  */
 export const CHATGPT_CODEX_PROVIDER_ID = 'chatgpt-codex';
 
-// ── Secrets & StoredDesignSystem ─────────────────────────────────────────────
+// ── Secrets & Base URLs ─────────────────────────────────────────────────────
 
 export const SecretRef = z
   .object({
@@ -76,31 +76,6 @@ export const BaseUrlRef = z
   })
   .strict();
 export type BaseUrlRef = z.infer<typeof BaseUrlRef>;
-
-export const STORED_DESIGN_SYSTEM_SCHEMA_VERSION = 1 as const;
-
-const StoredDesignSystemShape = z
-  .object({
-    schemaVersion: z.literal(STORED_DESIGN_SYSTEM_SCHEMA_VERSION),
-    rootPath: z.string().min(1),
-    summary: z.string().min(1),
-    extractedAt: z.string().min(1),
-    sourceFiles: z.array(z.string().min(1)).max(24).default([]),
-    colors: z.array(z.string().min(1)).max(24).default([]),
-    fonts: z.array(z.string().min(1)).max(16).default([]),
-    spacing: z.array(z.string().min(1)).max(16).default([]),
-    radius: z.array(z.string().min(1)).max(16).default([]),
-    shadows: z.array(z.string().min(1)).max(16).default([]),
-  })
-  .strict();
-
-export const StoredDesignSystem = z.preprocess((raw) => {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
-  const record = raw as Record<string, unknown>;
-  if ('schemaVersion' in record) return record;
-  return { schemaVersion: STORED_DESIGN_SYSTEM_SCHEMA_VERSION, ...record };
-}, StoredDesignSystemShape);
-export type StoredDesignSystem = z.infer<typeof StoredDesignSystem>;
 
 // ── ProviderEntry (v3) ───────────────────────────────────────────────────────
 
@@ -430,7 +405,7 @@ export const BUILTIN_PROVIDERS: Readonly<Record<SupportedOnboardingProvider, Pro
  * consumers keep working without rewrites. These derived fields are NOT
  * persisted. Writers must use v3 fields only.
  */
-export const ConfigV3Schema = z
+const ConfigV3ObjectSchema = z
   .object({
     version: z.literal(3),
     // `activeProvider` / `activeModel` are ALLOWED to be empty: that's the
@@ -444,7 +419,6 @@ export const ConfigV3Schema = z
     activeModel: z.string(),
     secrets: z.record(z.string(), SecretRef).default({}),
     providers: z.record(z.string(), ProviderEntrySchema).default({}),
-    designSystem: StoredDesignSystem.optional(),
     imageGeneration: ImageGenerationSettingsSchema.optional(),
     webSearch: z
       .object({
@@ -493,6 +467,13 @@ export const ConfigV3Schema = z
       });
     }
   });
+
+export const ConfigV3Schema = z.preprocess((raw) => {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+  if (!Object.prototype.hasOwnProperty.call(raw, 'designSystem')) return raw;
+  const { designSystem: _legacyDesignSystem, ...rest } = raw as Record<string, unknown>;
+  return rest;
+}, ConfigV3ObjectSchema);
 export type ConfigV3 = z.infer<typeof ConfigV3Schema>;
 
 /**
@@ -517,7 +498,6 @@ const LegacyConfigSchema = z.object({
   modelFast: z.string().optional(),
   secrets: z.partialRecord(ProviderIdEnum, SecretRef).default({}),
   baseUrls: z.partialRecord(ProviderIdEnum, BaseUrlRef).default({}),
-  designSystem: StoredDesignSystem.optional(),
 });
 type LegacyConfig = z.infer<typeof LegacyConfigSchema>;
 
@@ -525,14 +505,118 @@ function cloneBuiltin(id: SupportedOnboardingProvider): ProviderEntry {
   return { ...BUILTIN_PROVIDERS[id] };
 }
 
+type LegacyProviderId = z.infer<typeof ProviderIdEnum>;
+type LegacyNonShortlistProviderId = Exclude<LegacyProviderId, SupportedOnboardingProvider>;
+
+interface LegacyMigrationTemplate {
+  name: string;
+  wire: WireApi;
+  baseUrl: string;
+  defaultModel: string;
+  envKey?: string;
+}
+
 /**
- * Pure: migrate a validated v1/v2 config to v3. Seeds the three builtin
- * providers and overlays any stored baseUrls onto them.
+ * Migration defaults for legacy v1/v2 providers that are no longer part of the
+ * v3 onboarding shortlist. Keeps upgraded configs schema-valid and editable in
+ * Settings instead of failing boot with CONFIG_SCHEMA_INVALID.
+ */
+const LEGACY_NON_SHORTLIST_PROVIDERS: Record<
+  LegacyNonShortlistProviderId,
+  LegacyMigrationTemplate
+> = {
+  google: {
+    name: 'Google',
+    wire: 'openai-chat',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.5-flash',
+    envKey: 'GEMINI_API_KEY',
+  },
+  groq: {
+    name: 'Groq',
+    wire: 'openai-chat',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'llama-3.3-70b-versatile',
+    envKey: 'GROQ_API_KEY',
+  },
+  cerebras: {
+    name: 'Cerebras',
+    wire: 'openai-chat',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    defaultModel: 'llama-3.3-70b',
+    envKey: 'CEREBRAS_API_KEY',
+  },
+  xai: {
+    name: 'xAI',
+    wire: 'openai-chat',
+    baseUrl: 'https://api.x.ai/v1',
+    defaultModel: 'grok-2',
+    envKey: 'XAI_API_KEY',
+  },
+  mistral: {
+    name: 'Mistral',
+    wire: 'openai-chat',
+    baseUrl: 'https://api.mistral.ai/v1',
+    defaultModel: 'mistral-large-latest',
+    envKey: 'MISTRAL_API_KEY',
+  },
+  'amazon-bedrock': {
+    name: 'Amazon Bedrock',
+    wire: 'openai-chat',
+    baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
+    defaultModel: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
+  },
+  'azure-openai-responses': {
+    name: 'Azure OpenAI',
+    wire: 'openai-responses',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o',
+  },
+  'vercel-ai-gateway': {
+    name: 'Vercel AI Gateway',
+    wire: 'openai-chat',
+    baseUrl: 'https://gateway.ai.vercel.app/v1',
+    defaultModel: 'openai/gpt-4o',
+    envKey: 'AI_GATEWAY_API_KEY',
+  },
+};
+
+function isLegacyNonShortlistProvider(id: string): id is LegacyNonShortlistProviderId {
+  return Object.prototype.hasOwnProperty.call(LEGACY_NON_SHORTLIST_PROVIDERS, id);
+}
+
+/**
+ * Pure: migrate a validated v1/v2 config to v3. Seeds the onboarding builtin
+ * providers, materializes any referenced non-shortlist legacy providers as
+ * editable custom entries, and overlays stored baseUrls and secrets.
  */
 export function migrateLegacyToV3(legacy: LegacyConfig): ConfigV3 {
   const providers: Record<string, ProviderEntry> = {};
   for (const key of SUPPORTED_ONBOARDING_PROVIDERS) {
     providers[key] = cloneBuiltin(key);
+  }
+  const referencedLegacyIds = new Set<string>([
+    legacy.provider,
+    ...Object.keys(legacy.baseUrls ?? {}),
+    ...Object.keys(legacy.secrets ?? {}),
+  ]);
+  for (const id of referencedLegacyIds) {
+    if (providers[id] !== undefined || !isLegacyNonShortlistProvider(id)) continue;
+    const template = LEGACY_NON_SHORTLIST_PROVIDERS[id];
+    const customBaseUrl = legacy.baseUrls?.[id]?.baseUrl;
+    const defaultModel =
+      id === legacy.provider && legacy.modelPrimary.trim().length > 0
+        ? legacy.modelPrimary
+        : template.defaultModel;
+    providers[id] = {
+      id,
+      name: template.name,
+      builtin: false,
+      wire: template.wire,
+      baseUrl: customBaseUrl ?? template.baseUrl,
+      defaultModel,
+      ...(template.envKey !== undefined ? { envKey: template.envKey } : {}),
+    };
   }
   for (const [id, ref] of Object.entries(legacy.baseUrls ?? {})) {
     if (ref === undefined) continue;
@@ -552,7 +636,6 @@ export function migrateLegacyToV3(legacy: LegacyConfig): ConfigV3 {
     secrets,
     providers,
   };
-  if (legacy.designSystem !== undefined) out.designSystem = legacy.designSystem;
   return out;
 }
 
@@ -605,7 +688,6 @@ export function toPersistedV3(cfg: Config | ConfigV3): ConfigV3 {
     secrets: cfg.secrets,
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
     providers: cfg.providers,
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
     ...(cfg.imageGeneration !== undefined ? { imageGeneration: cfg.imageGeneration } : {}),
   };
 }
@@ -617,7 +699,6 @@ export interface OnboardingState {
   provider: string | null;
   modelPrimary: string | null;
   baseUrl: string | null;
-  designSystem: StoredDesignSystem | null;
 }
 
 export interface ProviderShortlist {

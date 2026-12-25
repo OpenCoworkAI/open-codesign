@@ -7,8 +7,10 @@ import {
   buildAppPaths,
   buildAppPathsForLocations,
   coerceWindowsDriveBase,
+  getActiveStorageLocations,
   getStorageRecoveryWarnings,
   initStorageSettings,
+  initStorageSettingsForBoot,
   isWindowsDriveRoot,
   patchForStorageKind,
   readPersistedStorageLocations,
@@ -86,6 +88,41 @@ describe('buildAppPaths', () => {
     expect(() => initStorageSettings(root)).toThrow(
       expect.objectContaining({ code: ERROR_CODES.STORAGE_SETTINGS_PARSE_FAILED }),
     );
+  });
+
+  it('recovers gracefully during boot when storage-settings.json is malformed without overwriting it', async () => {
+    const root = await tempRoot();
+    const corrupt = '{"dataDir":';
+    await writeFile(storageSettingsPath(root), corrupt, 'utf8');
+
+    const resolved = initStorageSettingsForBoot(root);
+    expect(resolved).toEqual({});
+    expect(getActiveStorageLocations()).toEqual({});
+    expect(getStorageRecoveryWarnings()).toHaveLength(1);
+    expect(getStorageRecoveryWarnings()[0]).toContain('storage-settings.json');
+    expect(await readFile(storageSettingsPath(root), 'utf8')).toBe(corrupt);
+  });
+
+  it('recovers gracefully during boot when a custom dataDir is unreachable without changing storage-settings.json', async () => {
+    const root = await tempRoot();
+    const missingDataDir = join(root, 'offline-drive', 'data');
+    const raw = JSON.stringify({ schemaVersion: 1, dataDir: missingDataDir });
+    await writeFile(storageSettingsPath(root), raw, 'utf8');
+
+    const applied: string[] = [];
+    const resolved = initStorageSettingsForBoot(root, {
+      ensureDir: () => {
+        throw Object.assign(new Error('ENOENT: drive offline'), { code: 'ENOENT' });
+      },
+      applyDataDir: (dir) => applied.push(dir),
+    });
+
+    expect(resolved).toEqual({});
+    expect(getActiveStorageLocations()).toEqual({});
+    expect(applied).toEqual([]);
+    expect(getStorageRecoveryWarnings()).toHaveLength(1);
+    expect(getStorageRecoveryWarnings()[0]).toContain(missingDataDir);
+    expect(await readFile(storageSettingsPath(root), 'utf8')).toBe(raw);
   });
 });
 

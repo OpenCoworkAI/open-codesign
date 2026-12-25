@@ -309,7 +309,22 @@ function TweakPanelEditor({
         if (!canWrite()) return;
         baselineRef.current = result.content;
         acknowledgedSourceRef.current = result.content;
-        initialTokensRef.current = inspectTweakSource(result.content).block?.tokens ?? null;
+        // Keep the pre-tweak baseline intact across our own auto-saves so "Reset"
+        // remains enabled after debounced persistence completes.
+        const savedTokens = inspectTweakSource(result.content).block?.tokens ?? null;
+        if (!savedTokens) {
+          initialTokensRef.current = null;
+        } else if (!initialTokensRef.current) {
+          initialTokensRef.current = { ...savedTokens };
+        } else {
+          const nextInitial: EditmodeTokens = {};
+          for (const [key, value] of Object.entries(savedTokens)) {
+            nextInitial[key] = Object.prototype.hasOwnProperty.call(initialTokensRef.current, key)
+              ? (initialTokensRef.current[key] as EditmodeTokenValue)
+              : value;
+          }
+          initialTokensRef.current = nextInitial;
+        }
         setLiveTokens((draft) => draft && rebaseTweakDraft(result.content, nextTokens, draft));
         // Do not publish an old ACK over an independently refreshed source.
         if (

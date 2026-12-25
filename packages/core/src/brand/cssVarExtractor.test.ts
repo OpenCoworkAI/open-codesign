@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { extractFromCssVars } from './cssVarExtractor.js';
+import { extractFromCssVars, extractFromCssVarsText } from './cssVarExtractor.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dir, '__fixtures__/tokens.css');
@@ -152,5 +152,128 @@ describe('extractFromCssVars()', () => {
       ['#111111', '[data-theme=contrast]'],
     ]);
     expect('block' in (tokens[0] ?? {})).toBe(false);
+  });
+
+  describe('extractFromCssVarsText() semantic names, bare HSL, and SCSS', () => {
+    it('classifies shadcn/ui semantic color names and bare HSL values without misclassifying dimensions', () => {
+      const tokens = extractFromCssVarsText(
+        [
+          ':root {',
+          '  --background: 0 0% 100%;',
+          '  --primary: 222.2 47.4% 11.2%;',
+          '  --secondary: 210 40% 96.1%;',
+          '  --muted: var(--secondary);',
+          '  --destructive: 0 84.2% 60.2%;',
+          '  --card: 0 0% 100%;',
+          '  --popover: 0 0% 100%;',
+          '  --input: 214.3 31.8% 91.4%;',
+          '  --sidebar-background: 0 0% 98%;',
+          '  --chart-1: 12 76% 61%;',
+          '  --surface: 210 40% 98% / 0.5;',
+          '  --border: 214.3 31.8% 91.4%;',
+          '  --input-height: 2.5rem;',
+          '  --sidebar-width: 16rem;',
+          '  --card-radius: 0.5rem;',
+          '  --card-shadow: 0 1px 2px #000;',
+          '  --popover-spacing: 0.75rem;',
+          '  --primary-font-size: 1rem;',
+          '  --plain-number: 42;',
+          '}',
+        ].join('\n'),
+      );
+
+      const byName = new Map(tokens.map((t) => [t.name, t]));
+      for (const colorName of [
+        'background',
+        'primary',
+        'secondary',
+        'muted',
+        'destructive',
+        'card',
+        'popover',
+        'input',
+        'sidebar-background',
+        'chart-1',
+        'surface',
+        'border',
+      ]) {
+        expect(byName.get(colorName)?.type).toBe('color');
+      }
+      expect(byName.get('card-radius')?.type).toBe('radius');
+      expect(byName.get('card-shadow')?.type).toBe('shadow');
+      expect(byName.get('popover-spacing')?.type).toBe('spacing');
+      expect(byName.get('primary-font-size')?.type).toBe('fontSize');
+      expect(byName.has('input-height')).toBe(false);
+      expect(byName.has('sidebar-width')).toBe(false);
+      expect(byName.has('plain-number')).toBe(false);
+    });
+
+    it('extracts :root inside @layer base', () => {
+      const tokens = extractFromCssVarsText(
+        ['@layer base {', '  :root {', '    --primary: 222.2 47.4% 11.2%;', '  }', '}'].join('\n'),
+      );
+      expect(tokens.map((t) => [t.name, t.value, t.type])).toEqual([
+        ['primary', '222.2 47.4% 11.2%', 'color'],
+      ]);
+    });
+
+    it('strips SCSS comments without breaking URLs or strings, skips nested blocks & interpolation, and tolerates missing trailing semicolons', () => {
+      const scss = [
+        '// Top-level SCSS comment',
+        '/* Block comment with :root { --fake: #000; } */',
+        ':root {',
+        '  // Commented out var: --ignored: #000000;',
+        '  --primary: 222.2 47.4% 11.2%; // inline comment',
+        '  --font-sans: "Inter // Pro", sans-serif; // keep // inside string',
+        '  --bg-url: url(https://example.com/bg.png); // keep https://',
+        '  --interp-val: #{$brand-color};',
+        '  --#{$prefix}-color: #ff0000;',
+        '  .dark {',
+        '    --primary: 210 40% 98%;',
+        '  }',
+        '  &[data-theme="dark"] {',
+        '    --secondary: #000000;',
+        '  }',
+        '  @media (prefers-color-scheme: dark) {',
+        '    --muted: #111111;',
+        '  }',
+        '  --accent: #123456',
+        '}',
+        '[data-theme="dark"] {',
+        '  --primary: 210 40% 98%',
+        '}',
+      ].join('\n');
+
+      const tokens = extractFromCssVarsText(scss, { scss: true });
+
+      expect(tokens.map((t) => [t.name, t.value, t.block])).toEqual([
+        ['primary', '222.2 47.4% 11.2%', undefined],
+        ['font-sans', '"Inter // Pro", sans-serif', undefined],
+        ['bg-url', 'url(https://example.com/bg.png)', undefined],
+        ['accent', '#123456', undefined],
+        ['primary', '210 40% 98%', '[data-theme="dark"]'],
+      ]);
+    });
+
+    it('preserves http:// in SCSS values when stripping line comments', () => {
+      const scss = [
+        ':root {',
+        '  --font-sans: "Inter", url(http://example.com/font.woff2); // trailing comment',
+        '}',
+      ].join('\n');
+      const tokens = extractFromCssVarsText(scss, { scss: true });
+      expect(tokens[0]?.value).toBe('"Inter", url(http://example.com/font.woff2)');
+    });
+
+    it('handles long malformed SCSS input in linear time without ReDoS', () => {
+      const longMalformed =
+        `:root { /* ${'a'.repeat(100_000)}\n` +
+        ':root { '.repeat(5_000) +
+        `--primary: #112233; // ${'b'.repeat(100_000)}`;
+      const start = performance.now();
+      const tokens = extractFromCssVarsText(longMalformed, { scss: true });
+      expect(performance.now() - start).toBeLessThan(250);
+      expect(tokens).toEqual([]);
+    });
   });
 });

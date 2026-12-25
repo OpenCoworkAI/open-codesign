@@ -1,21 +1,39 @@
-import { useT } from '@open-codesign/i18n';
+import { useT, useTranslation } from '@open-codesign/i18n';
 import { buildPreviewDocument } from '@open-codesign/runtime';
-import type { LibraryDesignSystem, LibraryDesignSystemDetail } from '@open-codesign/shared';
-import { Copy, Download, Plus, Upload, X } from 'lucide-react';
+import type {
+  DesignSystemImportSummary,
+  LibraryDesignSystem,
+  LibraryDesignSystemDetail,
+} from '@open-codesign/shared';
+import { Copy, Download, FolderSearch, Plus, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ibmThumbnail from '../../assets/design-systems/ibm.png';
-import stripeThumbnail from '../../assets/design-systems/stripe.png';
-import vercelThumbnail from '../../assets/design-systems/vercel.png';
 import { useCodesignStore } from '../../store';
 import { DesignSystemDetail } from './DesignSystemDetail';
-import { editLibrarySystem, groupDesignSystems } from './design-system-actions';
+import {
+  collectBuiltinCategories,
+  editLibrarySystem,
+  formatAnalyzeCodebasePrompt,
+  groupDesignSystems,
+} from './design-system-actions';
 import './DesignSystemsTab.css';
 
-const builtinThumbnails: Record<string, string> = {
-  'builtin:ibm': ibmThumbnail,
-  'builtin:vercel': vercelThumbnail,
-  'builtin:stripe': stripeThumbnail,
-};
+interface EmptyCodebaseState {
+  directoryName: string;
+  analysisToken: string;
+  summary: DesignSystemImportSummary;
+}
+
+const thumbnailModules = import.meta.glob<string>('../../assets/design-systems/*.png', {
+  eager: true,
+  import: 'default',
+});
+
+const builtinThumbnails: Record<string, string> = Object.fromEntries(
+  Object.entries(thumbnailModules).flatMap(([filePath, url]) => {
+    const match = /\/([^/]+)\.png$/i.exec(filePath);
+    return match?.[1] ? [[`builtin:${match[1]}`, url]] : [];
+  }),
+);
 
 export function SystemDialog({
   children,
@@ -59,16 +77,21 @@ export function SystemDialog({
 
 export function DesignSystemsTab() {
   const t = useT();
+  const { i18n } = useTranslation();
   const hubTab = useCodesignStore((s) => s.hubTab);
   const designs = useCodesignStore((s) => s.designs);
   const generating = useCodesignStore((s) => s.generationByDesign);
   const openNewDesign = useCodesignStore((s) => s.openNewDesignDialog);
   const [systems, setSystems] = useState<LibraryDesignSystem[]>([]);
   const [detail, setDetail] = useState<LibraryDesignSystemDetail | null>(null);
-  const [form, setForm] = useState<'create' | 'import' | 'rename' | 'delete' | null>(null);
+  const [form, setForm] = useState<
+    'create' | 'import' | 'rename' | 'delete' | 'reset-sample' | 'empty-codebase' | null
+  >(null);
+  const [emptyImport, setEmptyImport] = useState<EmptyCodebaseState | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [sourceId, setSourceId] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -105,6 +128,13 @@ export function DesignSystemsTab() {
     };
   }, [hubTab, refresh]);
   const groups = groupDesignSystems(systems);
+  const categories = useMemo(() => collectBuiltinCategories(systems), [systems]);
+  const activeCategory =
+    categoryFilter === 'all' || categories.includes(categoryFilter) ? categoryFilter : 'all';
+  const visibleBuiltins =
+    activeCategory === 'all'
+      ? groups.builtin
+      : groups.builtin.filter((system) => system.category === activeCategory);
   const running = detail?.system.sessionDesignId
     ? Boolean(generating[detail.system.sessionDesignId])
     : false;
@@ -113,6 +143,7 @@ export function DesignSystemsTab() {
     try {
       return buildPreviewDocument(detail.previewSource, {
         path: 'App.jsx',
+        disableRemoteFonts: true,
         ...(detail.system.sessionDesignId
           ? { baseHref: `workspace://${detail.system.sessionDesignId}/` }
           : {}),
@@ -121,6 +152,18 @@ export function DesignSystemsTab() {
       return '';
     }
   }, [detail]);
+
+  function categoryLabel(category: string): string {
+    const key = `library.categories.${category}`;
+    return i18n.exists(key) ? t(key) : category;
+  }
+
+  function cardDescription(system: LibraryDesignSystem): string {
+    if (!system.builtin) return system.description;
+    const slug = system.id.split(':')[1];
+    const key = slug ? `library.brand.${slug}` : undefined;
+    return key && i18n.exists(key) ? t(key) : system.description;
+  }
 
   function show(system: LibraryDesignSystem) {
     setForm(null);
@@ -141,7 +184,12 @@ export function DesignSystemsTab() {
           >
             <div className="system-card-art">
               {(system.thumbnail ?? builtinThumbnails[system.id]) ? (
-                <img src={system.thumbnail ?? builtinThumbnails[system.id]} alt="" loading="lazy" />
+                <img
+                  src={system.thumbnail ?? builtinThumbnails[system.id]}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                />
               ) : (
                 <span>{system.name}</span>
               )}
@@ -153,7 +201,7 @@ export function DesignSystemsTab() {
                   {t(system.status === 'ready' ? 'library.ready' : 'library.draft')}
                 </span>
               </div>
-              <p>{system.description}</p>
+              <p>{cardDescription(system)}</p>
               <small>{system.source.name}</small>
             </div>
           </button>
@@ -171,6 +219,14 @@ export function DesignSystemsTab() {
     if (!busy) {
       setDetail(null);
       setForm(null);
+      setEmptyImport(null);
+      setError('');
+    }
+  }
+  function closeDialog() {
+    if (!busy) {
+      setForm(null);
+      setEmptyImport(null);
       setError('');
     }
   }
@@ -184,6 +240,30 @@ export function DesignSystemsTab() {
             <p>{t('library.subtitle')}</p>
           </div>
           <div className="system-library-actions">
+            <button
+              type="button"
+              className="system-action"
+              disabled={busy}
+              onClick={() =>
+                void work(async () => {
+                  if (!api?.importDirectory) return;
+                  const result = await api.importDirectory();
+                  if (result.status === 'imported') {
+                    setDetail(result.detail);
+                  } else if (result.status === 'empty') {
+                    setEmptyImport({
+                      directoryName: result.directoryName,
+                      analysisToken: result.analysisToken,
+                      summary: result.summary,
+                    });
+                    setForm('empty-codebase');
+                  }
+                })
+              }
+            >
+              <FolderSearch size={16} />
+              {t('library.importCodebase')}
+            </button>
             <button
               type="button"
               className="system-action"
@@ -230,8 +310,30 @@ export function DesignSystemsTab() {
         )}
         {!loaded && <p role="status">{t('library.loading')}</p>}
         <section className="system-group">
-          <h3>{t('library.builtin')}</h3>
-          {cards(groups.builtin)}
+          <div className="system-group-header">
+            <h3>{t('library.builtin')}</h3>
+            {categories.length > 1 && (
+              <div
+                role="tablist"
+                aria-label={t('library.builtin')}
+                className="system-category-filters"
+              >
+                {['all', ...categories].map((category) => (
+                  <button
+                    key={category}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCategory === category}
+                    className="system-category-pill"
+                    onClick={() => setCategoryFilter(category)}
+                  >
+                    {categoryLabel(category)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {cards(visibleBuiltins)}
         </section>
         <section className="system-group">
           <h3>{t('library.mine')}</h3>
@@ -280,20 +382,51 @@ export function DesignSystemsTab() {
             {t('library.fork')}
           </button>
           {!detail.system.builtin && (
-            <button
-              type="button"
-              className="system-action"
-              disabled={busy || running}
-              onClick={() =>
-                void work(async () => {
-                  const id = detail.system.id;
-                  setDetail(null);
-                  await editLibrarySystem(id);
-                })
-              }
-            >
-              {t('library.edit')}
-            </button>
+            <>
+              <button
+                type="button"
+                className="system-action"
+                disabled={busy || running}
+                onClick={() =>
+                  void work(async () => {
+                    const id = detail.system.id;
+                    setDetail(null);
+                    await editLibrarySystem(id);
+                  })
+                }
+              >
+                {t('library.edit')}
+              </button>
+              <button
+                type="button"
+                className="system-action"
+                disabled={busy || running}
+                onClick={() =>
+                  void work(async () => {
+                    const id = detail.system.id;
+                    setDetail(null);
+                    await editLibrarySystem(id, t('library.refineBoardPrompt'));
+                  })
+                }
+              >
+                <Sparkles size={16} />
+                {t('library.refineBoard')}
+              </button>
+              {detail.system.sampleMode === 'custom' && (
+                <button
+                  type="button"
+                  className="system-action"
+                  disabled={busy || running}
+                  onClick={() => {
+                    setError('');
+                    setForm('reset-sample');
+                  }}
+                >
+                  <RotateCcw size={16} />
+                  {t('library.resetSample')}
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -351,9 +484,17 @@ export function DesignSystemsTab() {
       {form && (
         <SystemDialog
           title={t(
-            `library.${form === 'create' ? 'new' : form === 'import' ? 'fromDesign' : form}`,
+            form === 'create'
+              ? 'library.new'
+              : form === 'import'
+                ? 'library.fromDesign'
+                : form === 'reset-sample'
+                  ? 'library.resetSampleTitle'
+                  : form === 'empty-codebase'
+                    ? 'library.emptyCodebaseTitle'
+                    : `library.${form}`,
           )}
-          onClose={close}
+          onClose={closeDialog}
         >
           <form
             onSubmit={(event) => {
@@ -382,6 +523,16 @@ export function DesignSystemsTab() {
                   await api.remove(detail.system.id);
                   setDetail(null);
                   setForm(null);
+                } else if (form === 'reset-sample' && detail && api.resetSample) {
+                  const refreshed = await api.resetSample(detail.system.id, detail.fingerprint);
+                  setDetail(refreshed);
+                  setForm(null);
+                } else if (form === 'empty-codebase' && emptyImport && api.analyzeCodebase) {
+                  const analyzed = await api.analyzeCodebase(emptyImport.analysisToken);
+                  setForm(null);
+                  setEmptyImport(null);
+                  setDetail(null);
+                  await editLibrarySystem(analyzed.systemId, formatAnalyzeCodebasePrompt(analyzed));
                 }
               });
             }}
@@ -433,17 +584,48 @@ export function DesignSystemsTab() {
               </label>
             )}
             {form === 'delete' && <p>{t('library.deleteHint')}</p>}
+            {form === 'reset-sample' && <p>{t('library.resetSampleConfirm')}</p>}
+            {form === 'empty-codebase' && emptyImport && (
+              <div>
+                <p>
+                  {t('library.emptyCodebaseBody', {
+                    name: emptyImport.directoryName,
+                    visited: emptyImport.summary.visitedFiles,
+                  })}
+                </p>
+                <p>{t('library.emptyCodebaseHint')}</p>
+                <p className="system-import-report-meta">
+                  {t('library.importReportSkipped', emptyImport.summary.reportCounts)}
+                </p>
+                {emptyImport.summary.examples.length > 0 && (
+                  <ul className="system-import-examples">
+                    {emptyImport.summary.examples.slice(0, 6).map((item, idx) => (
+                      <li key={`${idx}:${item.kind}:${item.label}`}>
+                        <span className="system-import-example-kind">[{item.kind}]</span>
+                        <strong>{item.label}</strong> — {item.detail}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {error && (
               <p role="alert" className="system-error">
                 {error}
               </p>
             )}
             <div className="system-library-actions">
-              <button type="button" className="system-action" disabled={busy} onClick={close}>
+              <button type="button" className="system-action" disabled={busy} onClick={closeDialog}>
                 {t('library.cancel')}
               </button>
               <button type="submit" className="system-action primary" disabled={busy}>
-                {t(busy ? 'library.loading' : 'library.confirm')}
+                {t(
+                  busy
+                    ? 'library.loading'
+                    : form === 'empty-codebase'
+                      ? 'library.analyzeWithAi'
+                      : 'library.confirm',
+                )}
               </button>
             </div>
           </form>

@@ -391,4 +391,73 @@ describe('CodexTokenStore', () => {
     );
     expect(leftovers).toEqual([]);
   });
+
+  it('does not resurrect credentials on disk when clear() runs during an in-flight refresh', async () => {
+    let resolveRefresh!: (tokens: TokenSet) => void;
+    const refreshFn = vi.fn(
+      () =>
+        new Promise<TokenSet>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    const { store, filePath } = makeStore({ refreshFn });
+    await store.write(baseAuth({ expiresAt: NOW - 1000 }));
+
+    const pendingToken = store.getValidAccessToken();
+    await vi.waitFor(() => expect(refreshFn).toHaveBeenCalledTimes(1));
+
+    await store.clear();
+
+    resolveRefresh({
+      accessToken: 'resurrected-token',
+      refreshToken: 'resurrected-refresh',
+      idToken: ID_TOKEN_WITH_OTHER_EMAIL,
+      expiresAt: NOW + 3600_000,
+      accountId: 'acct-resurrected',
+    });
+
+    await expect(pendingToken).rejects.toMatchObject({
+      code: ERROR_CODES.CODEX_TOKEN_NOT_LOGGED_IN,
+    });
+    expect(await store.read()).toBeNull();
+    await expect(readFile(filePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not let a stale invalid_grant refresh failure wipe a newer login', async () => {
+    let rejectRefresh!: (err: Error) => void;
+    const refreshFn = vi.fn(
+      () =>
+        new Promise<TokenSet>((_resolve, reject) => {
+          rejectRefresh = reject;
+        }),
+    );
+    const { store, filePath } = makeStore({ refreshFn });
+    await store.write(baseAuth({ accessToken: 'user-a', expiresAt: NOW - 1000 }));
+
+    const staleRefresh = store.getValidAccessToken();
+    await vi.waitFor(() => expect(refreshFn).toHaveBeenCalledTimes(1));
+
+    await store.clear();
+    const userB = baseAuth({ accessToken: 'user-b', expiresAt: NOW + 3600_000 });
+    await store.write(userB);
+
+    rejectRefresh(new Error('Codex OAuth refresh failed: 400 {"error":"invalid_grant"}'));
+    await expect(staleRefresh).rejects.toMatchObject({
+      code: ERROR_CODES.CODEX_TOKEN_NOT_LOGGED_IN,
+    });
+
+    expect(await store.getValidAccessToken()).toBe('user-b');
+    const persisted = JSON.parse(await readFile(filePath, 'utf8')) as StoredCodexAuth;
+    expect(persisted.accessToken).toBe('user-b');
+  });
+
+  it('serializes clear() after a queued write() so credentials stay deleted', async () => {
+    const { store, filePath } = makeStore();
+    const pendingWrite = store.write(baseAuth({ accessToken: 'about-to-clear' }));
+    const pendingClear = store.clear();
+    await Promise.all([pendingWrite, pendingClear]);
+
+    expect(await store.read()).toBeNull();
+    await expect(readFile(filePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });

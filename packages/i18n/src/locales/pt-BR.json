@@ -222,7 +222,9 @@
       "loopScene": "Repetir cena",
       "speed": "Velocidade de reprodução",
       "exportHtml": "Exportar HTML reproduzível",
-      "commentMarker": "Comentário #{{index}} no quadro {{frame}}"
+      "commentMarker": "Comentário #{{index}} no quadro {{frame}}",
+      "stages": "Palcos animados",
+      "stageCanvas": "Tela principal"
     }
   },
   "tweaks": {
@@ -286,6 +288,7 @@
       "spacing": "Espaçamento",
       "color": "Cor",
       "layout": "Layout",
+      "motion": "Temporização",
       "classes": "Classes",
       "accessibility": "Acessibilidade"
     },
@@ -329,14 +332,21 @@
       "aria-label": "Rótulo ARIA",
       "href": "URL do link",
       "src": "URL da origem",
-      "className": "Classes"
+      "className": "Classes",
+      "motionFps": "FPS do palco",
+      "motionDurationInFrames": "Duração (quadros)",
+      "motionPosterFrame": "Quadro de capa",
+      "motionLoop": "Repetir",
+      "sequenceFrom": "Início da sequência",
+      "sequenceDurationInFrames": "Duração da sequência"
     },
     "provenance": {
       "authored": "Definido no código",
       "token": "Vinculado a um token",
       "tokenNamed": "Token: {{name}}",
       "computed": "Estilo computado (edite para aplicar inline)",
-      "locked": "Controlado pelo código"
+      "locked": "Controlado pelo código",
+      "motionDriven": "Animado por quadros (edite via comentário ou código)"
     },
     "options": {
       "display": {
@@ -371,6 +381,10 @@
       "flexWrap": {
         "nowrap": "Sem quebra",
         "wrap": "Quebrar"
+      },
+      "motionLoop": {
+        "on": "Repetir",
+        "off": "Uma vez"
       },
       "textAlign": {
         "left": "Esquerda",
@@ -525,14 +539,10 @@
   "sidebar": {
     "localContext": "Contexto local",
     "attachLocalFiles": "Anexar arquivos locais",
-    "linkDesignSystemRepo": "Vincular repositório do design system",
-    "refreshDesignSystemRepo": "Atualizar repositório do design system",
     "referenceUrl": "URL de referência",
     "attachedFiles": "Arquivos anexados",
     "removeFile": "Remover {{name}}",
-    "activeDesignSystem": "Design system ativo",
     "clear": "Limpar",
-    "designSystemHint": "Vincule um repositório para extrair cores, tipografia, espaçamento e outros elementos de estilo para gerações futuras.",
     "startHint": "Comece com um resumo e depois adicione arquivos, uma URL ou um repositório local para embasar o resultado.",
     "empty": {
       "title": "O que vamos criar?",
@@ -549,10 +559,15 @@
       "claudeLabel": "Claude",
       "noModel": "Nenhum modelo selecionado",
       "thinking": "Pensando",
-      "tokensLine": "~{{count}} tokens",
+      "turnUsage": "{{tokens}} tokens",
+      "turnUsageWithCache": "{{tokens}} tokens · {{cacheHit}} em cache",
+      "turnUsageWithCost": "{{tokens}} tokens · {{cost}}",
+      "turnUsageWithCacheAndCost": "{{tokens}} tokens · {{cacheHit}} em cache · {{cost}}",
       "usageLabel": "Uso deste design",
       "usageLoadFailed": "Não foi possível ler os totais de uso",
       "usageDesign": "Design {{tokens}} tokens · {{cost}}",
+      "usageBreakdown": "Entrada {{input}} · Saída {{output}}",
+      "usageBreakdownWithCache": "Entrada {{input}} · Cache {{cacheRead}} ({{cacheHit}}) · Escrita em cache {{cacheWrite}} · Saída {{output}}",
       "usageWindow": "Hoje {{todayTokens}} · {{todayCost}} · Semana {{weekTokens}} · {{weekCost}}",
       "artifactDelivered": "entregue",
       "artifactDefaultLabel": "design.html",
@@ -684,6 +699,7 @@
         "defaultModel": "Modelo padrão",
         "compatibilityHintTitle": "Aviso de compatibilidade",
         "compatibilityHintBody": "Alguns coding plans, relays e gateways compatíveis com OpenAI só permitem clientes específicos, como Claude Code, openclaw ou Hermes. Mesmo que a API pareça compatível, o Open CoDesign ainda pode ser bloqueado por uma lista de apps permitidos.",
+        "allowPrivateNetwork": "Permitir testar URLs de provedores locais ou em rede privada a partir deste computador",
         "test": "Testar conexão",
         "testOk": "OK — {{count}} modelos disponíveis",
         "testOkNoListing": "Sem listagem de modelos — informe um ID. A inferência ainda pode funcionar.",
@@ -1097,10 +1113,6 @@
     }
   },
   "notifications": {
-    "designSystemLinked": "Design system vinculado",
-    "designSystemScanFailed": "Falha ao analisar o design system",
-    "designSystemCleared": "Design system removido",
-    "clearDesignSystemFailed": "Não foi possível remover o design system",
     "generationFailed": "Falha na geração",
     "systemDesignReady": "Design pronto",
     "systemGenerationFailed": "Falha na geração",
@@ -1242,7 +1254,6 @@
     "exporterNotReady": "O exportador ainda está carregando. Tente novamente em um instante.",
     "rendererDisconnected": "O renderer não está conectado ao processo principal.",
     "onboardingIncomplete": "O onboarding não foi concluído.",
-    "designSystemRequiresOnboarding": "Conclua o onboarding antes de vincular um design system.",
     "providerMissingKey": "O provedor ativo \"{{provider}}\" não tem chave de API. Abra Configurações para adicionar uma.",
     "modelListFailed": "Não foi possível carregar a lista de modelos.",
     "unknown": "Erro desconhecido",
@@ -1707,7 +1718,45 @@
     "brand": {
       "ibm": "Grades estruturadas, hierarquia clara e dados compactos para ferramentas profissionais e produtos empresariais.",
       "vercel": "Superfícies monocromáticas, bordas precisas e espaço generoso para ferramentas de desenvolvimento.",
-      "stripe": "Tipografia expressiva, superfícies em camadas e ações claras para marcas e produtos de negócios."
+      "stripe": "Tipografia expressiva, superfícies em camadas e ações claras para marcas e produtos de negócios.",
+      "linear": "Superfícies escuras em ardósia pensadas para teclado, linhas finas e acento azul-violeta focado.",
+      "figma": "Interface limpa que recua para destacar o conteúdo, equilibrada com acentos coloridos vibrantes.",
+      "notion": "Superfícies quentes como papel, texto neutro suave e ritmo editorial calmo para documentos e wikis.",
+      "apple": "Espaço em branco generoso, tipografia óptica de destaque e botões em pílula para experiências refinadas.",
+      "airbnb": "Grades acolhedoras guiadas por fotografia com superfícies suaves e acento coral para hospitalidade.",
+      "spotify": "Tela escura marcante, tipografia de alto contraste e verde vibrante para destacar áudio e capas.",
+      "cursor": "Superfícies editoriais em preto puro, títulos precisos e interface mínima para ferramentas de código.",
+      "supabase": "Interface escura quente para desenvolvedores, clareza monoespaçada e verde menta característico.",
+      "posthog": "Fundo creme de papel, bordas pretas nítidas e energia neobrutalista para ferramentas de análise.",
+      "framer": "Tipografia de destaque ampla, cantos arredondados generosos e azul vibrante para experiências web.",
+      "runwayml": "Estética cinematográfica em preto puro com tipografia branca e interface mínima focada em mídia.",
+      "mistral": "Fundo creme editorial combinado com laranja intenso e tipografia composta para produtos de IA.",
+      "elevenlabs": "Hierarquia editorial monocromática e respiro generoso criados para clareza em voz e áudio.",
+      "coinbase": "Superfícies financeiras limpas, azul real confiante e tipografia acessível para fintechs.",
+      "revolut": "Banco digital moderno com contraste nítido, números marcantes e layouts limpos em cartões.",
+      "nike": "Grades editoriais precisas, manchetes ousadas e contraste monocromático com energia esportiva.",
+      "ferrari": "Superfícies pretas cinematográficas, tipografia industrial refinada e vermelho de corrida contido.",
+      "spacex": "Fundo escuro de controle de missão, tipografia técnica em caixa alta e navegação essencial.",
+      "starbucks": "Verde profundo clássico suavizado por faixas marfim quentes e tipografia amigável para varejo.",
+      "shopify": "Superfícies calmas e estruturadas com verde característico para lojas e gestão comercial.",
+      "raycast": "Estética refinada de paleta de comandos escura com camadas precisas e acento vermelho coral.",
+      "cal-com": "Superfícies monocromáticas calmas para agendamento combinando títulos geométricos e controles limpos."
+    },
+    "categories": {
+      "all": "Todos",
+      "Dev Tools": "Desenvolvimento",
+      "Productivity": "Produtividade",
+      "Fintech": "Fintech",
+      "Design Tools": "Design",
+      "Consumer": "Consumo",
+      "Media": "Mídia",
+      "AI": "IA",
+      "Retail": "Varejo",
+      "Luxury": "Luxo",
+      "Tech": "Tecnologia",
+      "E-commerce": "E-commerce",
+      "Enterprise": "Empresarial",
+      "SaaS": "SaaS"
     },
     "title": "Sistemas de design",
     "subtitle": "Escolha uma base, adapte-a ao seu estilo e reutilize-a em seus designs.",
@@ -1716,6 +1765,7 @@
     "new": "Novo sistema de design",
     "fromDesign": "Importar de um design",
     "importFile": "Importar DESIGN.md",
+    "importCodebase": "Importar base de código",
     "empty": "Crie seu próprio sistema, importe uma especificação ou comece com um sistema integrado.",
     "loading": "Carregando…",
     "ready": "Pronto",
@@ -1723,6 +1773,26 @@
     "use": "Usar este sistema",
     "fork": "Criar minha própria cópia",
     "edit": "Editar sistema",
+    "refineBoard": "Refinar painel com IA",
+    "refineBoardPrompt": "Leia a versão completa mais recente de DESIGN.md e App.jsx, carregue skill(\"design-system-board\") e refine App.jsx em um painel interativo no estilo Show-don't-tell que incorpore cada princípio de layout, tipografia, superfície e componente de DESIGN.md sem listas de texto Do/Don't. Cubra todos os tokens declarados com âncoras data-design-system detalhadas, mantenha data-design-system-canvas no contêiner intrínseco, mantenha o painel 100% offline sem fontes ou URLs externas, verifique com preview() e finalize com done().",
+    "resetSample": "Redefinir exemplo a partir do DESIGN.md",
+    "resetSampleTitle": "Redefinir painel de exemplo",
+    "resetSampleConfirm": "Regenerar App.jsx a partir do DESIGN.md atual? Edições personalizadas em App.jsx serão substituídas e a validação em cache será limpa.",
+    "sampleModeCustom": "Painel personalizado",
+    "sampleModeCustomHint": "Este painel possui JSX personalizado fora dos dados gerados e não será sobrescrito automaticamente.",
+    "checkWarnings": "Avisos · {{count}}",
+    "warningsHint": "Observações não bloqueantes da verificação da prévia. O sistema ainda pode ser marcado como pronto.",
+    "importReport": "Relatório de importação",
+    "importReportScanned": "{{visited}} arquivos analisados · {{matched}} correspondentes",
+    "importReportTruncated": "análise truncada no limite de segurança",
+    "importReportExtracted": "Extraído: {{colors}} cores, {{typography}} tipografias, {{rounded}} raios, {{spacing}} espaçamentos, {{sections}} seções",
+    "importReportSkipped": "Ajustado/ignorado: {{clamped}} ajustados, {{unsupported}} não suportados, {{unresolved}} não resolvidos, {{otherThemes}} outros temas, {{shadowed}} sobrepostos, {{skippedFiles}} arquivos ignorados",
+    "importReportCompleteness": "Notas de integridade",
+    "importReportExamples": "Exemplos encontrados",
+    "emptyCodebaseTitle": "Nenhum token estático encontrado",
+    "emptyCodebaseBody": "Nenhum token de design estático foi extraído de \"{{name}}\" ({{visited}} arquivos analisados).",
+    "emptyCodebaseHint": "Você pode deixar a IA analisar trechos de estilo limitados e sem segredos desta base de código para rascunhar DESIGN.md e um painel interativo.",
+    "analyzeWithAi": "Analisar com IA",
     "validate": "Verificar e salvar",
     "checking": "Verificando…",
     "export": "Exportar DESIGN.md",
@@ -1744,6 +1814,6 @@
     "createFailed": "Não foi possível criar o design. Tente novamente.",
     "saveFromDesign": "Salvar como sistema de design",
     "back": "Voltar aos sistemas",
-    "createPrompt": "Crie um sistema de design reutilizável neste espaço de trabalho com os requisitos a seguir. Atualize DESIGN.md e App.jsx em conjunto, implemente as regras de componentes e layout, preserve os mapeamentos de data-design-system, teste as interações com preview() e finalize com done(). Os materiais de referência podem ser anexados à conversa."
+    "createPrompt": "Crie um sistema de design reutilizável neste espaço de trabalho com os requisitos a seguir. Carregue skill(\"design-system-board\"), defina tokens e princípios canônicos em DESIGN.md e construa um painel App.jsx no estilo Show-don't-tell que incorpore esses princípios em seu layout, hierarquia e em um trecho interativo representativo (sem listas de texto Do/Don't nem modelos genéricos 2×2). Cubra todos os tokens com âncoras data-design-system, preserve data-design-system-canvas no contêiner intrínseco, mantenha 100% offline sem URLs externas, verifique com preview() e finalize com done(). Os materiais de referência podem ser anexados à conversa."
   }
 }

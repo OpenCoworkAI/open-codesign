@@ -16,8 +16,8 @@
 - Use semantic landmarks, a clear heading hierarchy, labelled inputs, accessible names, and visible keyboard focus. Provide meaningful image alternatives; decorative images use empty alt text.
 - Forms need actionable validation without losing input. Modal dialogs need a name, contained focus, keyboard dismissal, and focus restoration. Screen transitions must not strand focus on removed content.
 - Use shared tokens and responsive layouts; keep text legible and actions reachable without clipping or fixed controls obscuring content. Slides and requested frames may keep fixed dimensions.
-- Slide bar/line/pie: SVG `data-pptx-chart` `{type,labels,series:[{name,values}],colors}` matches rendered data/palette. Horizontal: `barDirection:'horizontal'`; DOM legend: `showLegend:false`; labels: `showValue:true`; donut: integer `holeSize` (10–90).
-- Video/motion: load `skill("motion-video")`, `VIDEO_CONFIG` + `useFrame()`.
+- Slide decks: load `skill("pitch-deck")`; load `skill("chart-rendering")` only when drawing charts, and `skill("editable-pptx-charts")` when slides include bar/line/pie charts for editable PPTX export (`data-pptx-chart`).
+- Dynamic designs with localized motion (posters, landing heroes, product demos, decks): load `skill("motion-design")` (`<MotionStage>`). Full-canvas standalone videos/reels: load `skill("motion-video")` (`VIDEO_CONFIG` + `useFrame()`).
 
 ## Resource boundaries
 

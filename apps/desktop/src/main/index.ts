@@ -23,7 +23,10 @@ import { applyLinuxPasswordStore } from './linux-password-store';
 import { registerLocaleIpc } from './locale-ipc';
 import { getLogger, initLogger } from './logger';
 import { registerMemoryIpc } from './memory-ipc';
-import { isTrustedMainWindowNavigationUrl } from './navigation-policy';
+import {
+  isTrustedMainWindowNavigationUrl,
+  shouldBlockSubframeNavigation,
+} from './navigation-policy';
 import { loadConfigOnBoot, registerOnboardingIpc } from './onboarding-ipc';
 import { isAllowedExternalUrl } from './open-external';
 import {
@@ -38,8 +41,9 @@ import {
   registerSnapshotsUnavailableIpc,
   registerWorkspaceIpc,
 } from './snapshots-ipc';
-import { getStorageRecoveryWarnings, initStorageSettings } from './storage-settings';
+import { getStorageRecoveryWarnings, initStorageSettingsForBoot } from './storage-settings';
 import { getUpdateErrorMessage, isMissingUpdateMetadataError } from './update-errors';
+import { applyWindowsGpuWorkarounds } from './windows-gpu-workarounds';
 import { registerWorkspaceProtocolHandler, registerWorkspaceScheme } from './workspace-protocol';
 
 // Re-exports kept for index.workspace.test.ts and any external callers.
@@ -64,11 +68,9 @@ if (IS_SMOKE_TEST && smokeUserDataDir !== undefined && smokeUserDataDir.trim().l
 }
 
 const defaultUserDataDir = app.getPath('userData');
-const storageLocations = initStorageSettings(defaultUserDataDir);
-if (storageLocations.dataDir !== undefined) {
-  mkdirSync(storageLocations.dataDir, { recursive: true });
-  app.setPath('userData', storageLocations.dataDir);
-}
+initStorageSettingsForBoot(defaultUserDataDir, {
+  applyDataDir: (dataDir) => app.setPath('userData', dataDir),
+});
 
 const passwordStoreSelection = applyLinuxPasswordStore(
   process.platform,
@@ -80,6 +82,8 @@ if (passwordStoreSelection.warning !== undefined) {
     message: passwordStoreSelection.warning,
   });
 }
+
+applyWindowsGpuWorkarounds(process.platform, app.commandLine);
 
 type NavigationEvent = { preventDefault: () => void };
 
@@ -155,6 +159,18 @@ function createWindow(): void {
 
   mainWindow.webContents.on('will-navigate', (event: NavigationEvent, url: string) => {
     handleMainWindowNavigation(event, url, rendererEntryUrl);
+  });
+
+  mainWindow.webContents.on('will-frame-navigate', (details) => {
+    if (
+      shouldBlockSubframeNavigation({
+        isMainFrame: details.isMainFrame,
+        frameUrl: details.frame?.url,
+        targetUrl: details.url,
+      })
+    ) {
+      details.preventDefault();
+    }
   });
 
   mainWindow.webContents.on(
@@ -256,6 +272,9 @@ if (!IS_VITEST) {
 
     try {
       initLogger();
+      if (storageWarnings.length > 0) {
+        getLogger('main:boot').warn('storage.boot.recovery', { warnings: storageWarnings });
+      }
       // Single-instance lock. Two simultaneous Electron instances would race
       // `cleanupStaleTmps` vs `writeAtomic` (B's cleanup unlinks A's in-flight
       // tmp → ENOENT rename) and collide on local JSON writes. macOS usually

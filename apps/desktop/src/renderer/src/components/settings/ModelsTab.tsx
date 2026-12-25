@@ -466,6 +466,7 @@ export function ModelsTab() {
         wire: 'anthropic',
         baseUrl: 'http://127.0.0.1:8317',
         apiKey: '',
+        requiresApiKey: false,
         allowPrivateNetwork: true,
       })
       .then((res) => {

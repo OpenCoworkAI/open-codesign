@@ -156,11 +156,16 @@ describe('inspector element-model', () => {
   it('builds live preview drafts for styles, removedStyles, attributes, texts, className, and visibility', () => {
     const textOp = operationWithValue({ kind: 'set-text', value: 'Old' }, 'New');
     const namedTextOp = operationWithValue({ kind: 'set-text', textId: '1:5', value: 'A' }, 'B');
+    const mapTextOp = operationWithValue(
+      { kind: 'set-map-item-text', itemIndex: 1, fieldKey: 'title', value: 'First' },
+      'Second',
+    );
     expect(textOp).toEqual({ kind: 'set-text', value: 'New' });
     expect(
       previewDraftFor([
         textOp,
         namedTextOp,
+        mapTextOp,
         { kind: 'set-style', property: 'color', value: '#ff0000' },
         { kind: 'remove-style', property: 'gap' },
         { kind: 'set-attribute', name: 'placeholder', value: 'Search…' },
@@ -171,9 +176,14 @@ describe('inspector element-model', () => {
       styles: { color: '#ff0000' },
       removedStyles: ['gap'],
       attributes: { placeholder: 'Search…' },
-      texts: { only: 'New', '1:5': 'B' },
+      texts: { 'text:only': 'New', 'text:1:5': 'B', 'map-text:1:title': 'Second' },
       className: 'btn primary',
       hidden: true,
+    });
+    expect(previewDraftFor([mapTextOp], { mapFieldTextKeys: { title: 'custom-key' } })).toEqual({
+      styles: {},
+      attributes: {},
+      texts: { 'custom-key': 'Second' },
     });
   });
 
@@ -386,6 +396,89 @@ describe('inspector element-model', () => {
     };
     expect(buildElementInspectorSections(svgTarget, baseSnapshot)).toEqual([]);
     expect(buildElementInspectorSections(null, baseSnapshot)).toEqual([]);
+  });
+
+  it('marks locked frame-driven style bindings as motionDriven while keeping static siblings editable', () => {
+    const motionTarget: SourceEditTarget = {
+      ...baseTarget,
+      capabilities: {
+        canUpsertStyle: true,
+        canUpsertAttribute: true,
+        canEditClassName: true,
+        canReorderUp: false,
+        canReorderDown: false,
+        canDuplicate: false,
+        canDelete: false,
+        sharedDefinition: false,
+        styleMode: 'inline',
+      },
+      editableFields: [{ kind: 'set-style', property: 'color', value: '#111111' }],
+      styleBindings: [
+        {
+          property: 'opacity',
+          expression: 'interpolate(frame, [0, 20], [0, 1])',
+          editable: false,
+        },
+        {
+          property: 'borderRadius',
+          expression: 'theme.radius',
+          editable: false,
+        },
+      ],
+    };
+    const sections = buildElementInspectorSections(motionTarget, baseSnapshot);
+    const byKey = new Map(sections.flatMap((s) => s.fields).map((f) => [f.key, f]));
+    expect(byKey.get('style:opacity')).toMatchObject({
+      provenance: 'locked',
+      motionDriven: true,
+    });
+    expect(byKey.get('style:borderRadius')?.motionDriven).toBeUndefined();
+    expect(byKey.get('style:color')?.provenance).toBe('authored');
+  });
+
+  it('exposes Motion Timing section for direct MotionStage and Sequence timing operations', () => {
+    const timingTarget: SourceEditTarget = {
+      ...baseTarget,
+      editableFields: [
+        { kind: 'set-motion-stage-number', prop: 'fps', value: 30 },
+        { kind: 'set-motion-stage-number', prop: 'durationInFrames', value: 180 },
+        { kind: 'set-motion-stage-number', prop: 'posterFrame', value: 90 },
+        { kind: 'set-motion-stage-loop', value: true },
+        { kind: 'set-sequence-timing', prop: 'from', value: 15 },
+      ],
+      motionStageOwner: { targetId: '10:400', id: 'hero', name: 'Hero' },
+      sequenceOwner: { targetId: '40:300', name: 'Intro' },
+    };
+    const fieldStates = [
+      { key: 'motion-stage:fps', status: 'ready' as const },
+      { key: 'motion-stage:durationInFrames', status: 'ready' as const },
+      { key: 'motion-stage:posterFrame', status: 'ready' as const },
+      { key: 'motion-stage:loop', status: 'ready' as const },
+      { key: 'sequence:from', status: 'ready' as const },
+    ];
+    const sections = buildElementInspectorSections(timingTarget, baseSnapshot, fieldStates);
+    const motionSection = sections.find((s) => s.group === 'motion');
+    expect(motionSection).toBeDefined();
+    expect(motionSection?.fields.map((f) => f.key)).toEqual([
+      'motion-stage:fps',
+      'motion-stage:durationInFrames',
+      'motion-stage:posterFrame',
+      'motion-stage:loop',
+      'sequence:from',
+    ]);
+    const fpsField = motionSection?.fields[0];
+    const loopField = motionSection?.fields[3];
+    if (!fpsField || !loopField) throw new Error('Missing timing fields');
+    expect(isInspectorFieldEditable(timingTarget, fpsField, fieldStates)).toBe(true);
+    expect(operationWithValue(fpsField.operation, '60')).toEqual({
+      kind: 'set-motion-stage-number',
+      prop: 'fps',
+      value: 60,
+    });
+    expect(operationWithValue(loopField.operation, 'false')).toEqual({
+      kind: 'set-motion-stage-loop',
+      value: false,
+    });
   });
 
   it('maintains 100% key parity under inspector.* across all 4 locales', () => {

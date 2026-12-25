@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const STOP_WORDS = new Set([
   'about',
@@ -541,6 +542,98 @@ export function printUsage(label, usage) {
   console.log(JSON.stringify(safeUsage, null, 2));
 }
 
+const LOW_SIGNAL_BASENAMES = new Set([
+  'pnpm-lock.yaml',
+  'package-lock.json',
+  'yarn.lock',
+  'npm-shrinkwrap.json',
+  'cargo.lock',
+  'gemfile.lock',
+  'poetry.lock',
+  'composer.lock',
+  'flake.lock',
+]);
+
+const LOW_SIGNAL_EXTENSIONS = ['.snap', '.min.js', '.min.mjs', '.min.cjs', '.min.css', '.map'];
+
+export function isMainModule(metaUrl, argv1 = process.argv[1]) {
+  if (!argv1) {
+    return false;
+  }
+  return pathToFileURL(path.resolve(argv1)).href === metaUrl;
+}
+
+export function isLowSignalDiffPath(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    return false;
+  }
+  const normalized = filePath.trim().replaceAll('\\', '/').replace(/^\.\//, '');
+  const base = path.posix.basename(normalized.toLowerCase());
+  if (LOW_SIGNAL_BASENAMES.has(base)) {
+    return true;
+  }
+  return LOW_SIGNAL_EXTENSIONS.some((ext) => base.endsWith(ext));
+}
+
+function extractDiffFilePath(headerLine, section) {
+  const plusMatch = section.match(/^\+\+\+ (?:"b\/([^"\n]+)"|b\/([^\n]+))$/m);
+  if (plusMatch) {
+    return (plusMatch[1] || plusMatch[2] || '').trim();
+  }
+  const minusMatch = section.match(/^--- (?:"a\/([^"\n]+)"|a\/([^\n]+))$/m);
+  if (minusMatch) {
+    return (minusMatch[1] || minusMatch[2] || '').trim();
+  }
+  const quotedHeader = headerLine.match(/^diff --git "a\/.+?" "b\/(.+?)"$/);
+  if (quotedHeader?.[1]) {
+    return quotedHeader[1];
+  }
+  const plainHeader = headerLine.match(/^diff --git a\/.+ b\/(.+)$/);
+  if (plainHeader?.[1]) {
+    return plainHeader[1];
+  }
+  return '';
+}
+
+export function filterUnifiedDiff(diffText) {
+  if (!diffText) {
+    return '';
+  }
+  const sections = diffText.split(/(?=^diff --git )/m);
+  return sections
+    .map((section) => {
+      if (!section.startsWith('diff --git ')) {
+        return section;
+      }
+      const newlineIndex = section.indexOf('\n');
+      const headerLine = newlineIndex === -1 ? section : section.slice(0, newlineIndex);
+      const filePath = extractDiffFilePath(headerLine, section);
+      if (!isLowSignalDiffPath(filePath)) {
+        return section;
+      }
+      return `${headerLine}\n[diff omitted for low-signal/generated file; see changed files summary]\n`;
+    })
+    .join('')
+    .trim();
+}
+
+export function stripCodexCliSections(prompt) {
+  if (!prompt) {
+    return '';
+  }
+  let cleaned = prompt
+    .replace(/\r\n/g, '\n')
+    .replace(/(^|\n)## Post (?:Response )?to GitHub[^\n]*(?:\n(?!## )[^\n]*)*/g, '$1');
+  cleaned = cleaned.replace(/^[ \t]*```bash\n([\s\S]*?)\n[ \t]*```[ \t]*$/gm, (block, body) =>
+    /\b(?:gh|jq)\b/.test(body) ? '' : block,
+  );
+  cleaned = cleaned.replace(
+    /(^|\n)## (?:PR|Issue) Context \(required\)[ \t]*(?:\n[ \t]*)*(?=\n## |$)/g,
+    '$1',
+  );
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function loadRepoDocs(relativePaths, maxChars = 6000) {
   return relativePaths
     .map((relativePath) => {
@@ -556,13 +649,57 @@ export function loadRepoDocs(relativePaths, maxChars = 6000) {
     .filter(Boolean);
 }
 
+export function loadRepoDocsWithSpecs(specs, readFile = readTextFileIfExists) {
+  const docs = [];
+  for (const spec of specs) {
+    const candidates = spec.fallbackPaths ?? [spec.path];
+    const maxChars = spec.maxChars ?? 6000;
+    for (const relativePath of candidates) {
+      if (!relativePath) {
+        continue;
+      }
+      const content = readFile(relativePath);
+      if (!content) {
+        continue;
+      }
+      docs.push({
+        path: relativePath,
+        content: truncate(content, maxChars, relativePath),
+      });
+      break;
+    }
+  }
+  return docs;
+}
+
+export function serializeDocs(docs) {
+  if (docs.length === 0) {
+    return 'No repo docs were found in this checkout.';
+  }
+  return docs.map((doc) => `## ${doc.path}\n${doc.content}`).join('\n\n');
+}
+
+export function buildCacheFriendlySystemPrompt({ basePrompt, implementationNotes, docs = [] }) {
+  const sections = [stripCodexCliSections(basePrompt)];
+  if (implementationNotes?.length > 0) {
+    sections.push(
+      ['Implementation note:', ...implementationNotes.map((line) => `- ${line}`)].join('\n'),
+    );
+  }
+  if (docs.length > 0) {
+    sections.push(`Repository reference docs (trusted base checkout):\n\n${serializeDocs(docs)}`);
+  }
+  return sections.join('\n\n');
+}
+
 export function listPullRequestFiles(repo, prNumber) {
   return JSON.parse(runGh(['api', `repos/${repo}/pulls/${prNumber}/files?per_page=100`]));
 }
 
 export function loadPullRequestFileExcerpts(prNumber, filePaths, maxFiles = 8, maxChars = 5000) {
   const excerpts = [];
-  for (const filePath of [...new Set(filePaths)].slice(0, maxFiles)) {
+  const candidates = [...new Set(filePaths)].filter((filePath) => !isLowSignalDiffPath(filePath));
+  for (const filePath of candidates.slice(0, maxFiles)) {
     try {
       const content = execFileSync(
         'git',

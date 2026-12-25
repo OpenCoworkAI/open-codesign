@@ -5,7 +5,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { omittedMark } from './document-text';
-import { preparePromptContext } from './prompt-context';
+import { preparePromptContext, readAttachmentHandleBounded } from './prompt-context';
 
 const VALID_DESIGN_MD = `---
 version: alpha
@@ -254,6 +254,137 @@ describe('preparePromptContext', () => {
       name: 'CodesignError',
       code: 'ATTACHMENT_TOO_LARGE',
     });
+  });
+
+  it('reads full text attachment content when the file grew after import (stale positive size)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codesign-grown-text-'));
+    try {
+      const filePath = path.join(dir, 'notes.md');
+      const initialText = 'Initial 50-byte text content before edit..........';
+      const grownText = `${initialText} Plus 30 more appended bytes!!`;
+      expect(Buffer.byteLength(initialText)).toBe(50);
+      expect(Buffer.byteLength(grownText)).toBeGreaterThan(50);
+      await fs.writeFile(filePath, grownText, 'utf8');
+
+      const result = await preparePromptContext({
+        attachments: [{ path: filePath, name: 'notes.md', size: Buffer.byteLength(initialText) }],
+      });
+
+      expect(result.attachments[0]?.excerpt).toBe(grownText);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads full image attachment bytes when the file grew after import (stale positive size)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codesign-grown-image-'));
+    try {
+      const filePath = path.join(dir, 'shot.png');
+      const pngHeader = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      ]);
+      const fullImage = Buffer.concat([pngHeader, Buffer.alloc(128, 0x42)]);
+      await fs.writeFile(filePath, fullImage);
+
+      const result = await preparePromptContext({
+        attachments: [{ path: filePath, name: 'shot.png', size: 16 }],
+      });
+
+      expect(result.attachments[0]).toMatchObject({
+        name: 'shot.png',
+        mediaType: 'image/png',
+        imageDataUrl: `data:image/png;base64,${fullImage.toString('base64')}`,
+      });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects text and unknown-extension text files that grew past 256KB even with stale small size', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codesign-grown-oversize-'));
+    try {
+      const txtPath = path.join(dir, 'notes.txt');
+      const binPath = path.join(dir, 'notes.bin');
+      const oversized = 'x'.repeat(256_001);
+      await fs.writeFile(txtPath, oversized, 'utf8');
+      await fs.writeFile(binPath, oversized, 'utf8');
+
+      await expect(
+        preparePromptContext({
+          attachments: [{ path: txtPath, name: 'notes.txt', size: 50 }],
+        }),
+      ).rejects.toMatchObject({
+        name: 'CodesignError',
+        code: 'ATTACHMENT_TOO_LARGE',
+      });
+
+      await expect(
+        preparePromptContext({
+          attachments: [{ path: binPath, name: 'notes.bin', size: 50 }],
+        }),
+      ).rejects.toMatchObject({
+        name: 'CodesignError',
+        code: 'ATTACHMENT_TOO_LARGE',
+      });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads an existing text file that shrunk below the limit despite a stale oversized attachment size', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codesign-shrunk-text-'));
+    try {
+      const filePath = path.join(dir, 'brief.txt');
+      await fs.writeFile(filePath, 'Short updated brief', 'utf8');
+
+      const result = await preparePromptContext({
+        attachments: [{ path: filePath, name: 'brief.txt', size: 300_000 }],
+      });
+
+      expect(result.attachments[0]?.excerpt).toBe('Short updated brief');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads bounded chunks across short reads and rejects on the overflow byte', async () => {
+    const payload = Buffer.from('0123456789abcdef', 'utf8');
+    const makeShortReadHandle = (data: Buffer, maxPerRead: number) => ({
+      read: vi.fn(
+        async (
+          target: NodeJS.ArrayBufferView,
+          offset: number,
+          length: number,
+          position: number | null,
+        ) => {
+          const pos = position ?? 0;
+          if (pos >= data.length) {
+            return { bytesRead: 0, buffer: target };
+          }
+          const sliceLen = Math.min(length, maxPerRead, data.length - pos);
+          const view = Buffer.from(target.buffer, target.byteOffset + offset, sliceLen);
+          data.copy(view, 0, pos, pos + sliceLen);
+          return { bytesRead: sliceLen, buffer: target };
+        },
+      ),
+    });
+
+    const exactHandle = makeShortReadHandle(payload, 3);
+    const exactResult = await readAttachmentHandleBounded(
+      exactHandle as unknown as Parameters<typeof readAttachmentHandleBounded>[0],
+      payload.length,
+    );
+    expect(exactResult.exceededLimit).toBe(false);
+    expect(exactResult.buffer.toString('utf8')).toBe('0123456789abcdef');
+    expect(exactHandle.read.mock.calls.length).toBeGreaterThan(1);
+
+    const overflowHandle = makeShortReadHandle(Buffer.concat([payload, Buffer.from('!')]), 3);
+    const overflowResult = await readAttachmentHandleBounded(
+      overflowHandle as unknown as Parameters<typeof readAttachmentHandleBounded>[0],
+      payload.length,
+    );
+    expect(overflowResult.exceededLimit).toBe(true);
+    expect(overflowResult.buffer.length).toBe(0);
   });
 
   it('throws a CodesignError for oversized reference responses', async () => {

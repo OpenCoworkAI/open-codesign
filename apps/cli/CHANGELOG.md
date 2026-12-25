@@ -1,5 +1,43 @@
 # @open-codesign/cli
 
+## 0.2.3
+
+### Patch Changes
+
+- Updated dependencies [e36d6c3]
+  - @open-codesign/exporters@0.3.1
+
+## 0.2.2
+
+### Patch Changes
+
+- Updated dependencies [5ff6f5c]
+- Updated dependencies [8895609]
+- Updated dependencies [8c9d5f4]
+- Updated dependencies [ad5bf61]
+- Updated dependencies [a1d546d]
+- Updated dependencies [7a7d7b2]
+- Updated dependencies [799778e]
+- Updated dependencies [a8c61d9]
+- Updated dependencies [c4b80d9]
+- Updated dependencies [dcc1799]
+- Updated dependencies [0f22df7]
+- Updated dependencies [98ec9c9]
+- Updated dependencies [63516d2]
+- Updated dependencies [977bf5a]
+- Updated dependencies [654bcf8]
+- Updated dependencies [053e6bc]
+- Updated dependencies [984a508]
+- Updated dependencies [2f7e6dd]
+- Updated dependencies [cdfb242]
+- Updated dependencies [c23f894]
+- Updated dependencies [713cbee]
+- Updated dependencies [e3bc45c]
+- Updated dependencies [37dfdd4]
+  - @open-codesign/exporters@0.3.0
+  - @open-codesign/shared@0.5.0
+  - @open-codesign/core@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

@@ -90,6 +90,7 @@ export type FieldGroup =
   | 'typography'
   | 'spacing'
   | 'layout'
+  | 'motion'
   | 'classes'
   | 'color'
   | 'accessibility';
@@ -125,6 +126,8 @@ export interface InspectorField {
   authored: boolean;
   /** Optional token name or source binding expression shown in provenance hints. */
   bindingLabel?: string;
+  /** Advisory flag when a locked style expression is driven by frame-based motion primitives. */
+  motionDriven?: boolean;
   /** Label key under `inspector.fields`. */
   labelKey: string;
   /** Explicit raw label for dynamic `.map()` item keys. */
@@ -156,6 +159,7 @@ export const FIELD_GROUP_ORDER: readonly FieldGroup[] = [
   'typography',
   'spacing',
   'layout',
+  'motion',
   'classes',
   'color',
   'accessibility',
@@ -432,6 +436,11 @@ export function operationValue(operation: SourceEditOperation): string {
       return operation.value;
     case 'toggle-visibility':
       return operation.hidden ? 'none' : 'visible';
+    case 'set-motion-stage-number':
+    case 'set-sequence-timing':
+      return String(operation.value);
+    case 'set-motion-stage-loop':
+      return operation.value ? 'true' : 'false';
     default:
       return '';
   }
@@ -554,6 +563,13 @@ export function isInspectorFieldEditable(
       return target.capabilities?.canEditClassName === true;
     case 'set-map-item-text':
       return Boolean(target.mapSource);
+    case 'set-motion-stage-number':
+    case 'set-motion-stage-loop':
+    case 'set-sequence-timing':
+      return (
+        field.authored &&
+        sourceEditFieldState(target, field.operation, fieldStates).status === 'ready'
+      );
     default:
       return false;
   }
@@ -636,6 +652,13 @@ function buildAttributeField(
   };
 }
 
+const MOTION_DRIVEN_EXPR_RE =
+  /\b(?:interpolate|spring|useFrame|useGlobalFrame|seededRandom|Easing|frame)\b/;
+
+export function isMotionDrivenBinding(expression: string | undefined): boolean {
+  return typeof expression === 'string' && MOTION_DRIVEN_EXPR_RE.test(expression);
+}
+
 function buildStyleField(
   target: SourceEditTarget,
   property: SourceEditStyleProperty,
@@ -675,6 +698,10 @@ function buildStyleField(
     provenance = 'computed';
   }
   const bindingLabel = binding?.tokenName ?? tweakVar ?? binding?.expression;
+  const motionDriven =
+    provenance === 'locked' && binding !== undefined && !binding.editable
+      ? isMotionDrivenBinding(binding.expression)
+      : false;
   return {
     key,
     group: semanticStyleGroup(property, tagName),
@@ -684,6 +711,7 @@ function buildStyleField(
     provenance,
     authored: Boolean(authoredOp),
     ...(bindingLabel ? { bindingLabel } : {}),
+    ...(motionDriven ? { motionDriven: true } : {}),
     labelKey: property,
     shared: false,
   };
@@ -933,6 +961,71 @@ export function buildElementInspectorSections(
     });
   }
 
+  // 5. Direct enclosing MotionStage / Sequence literal timing props
+  const motionTimingOps = target.editableFields.filter(
+    (
+      op,
+    ): op is Extract<
+      SourceEditOperation,
+      { kind: 'set-motion-stage-number' | 'set-motion-stage-loop' | 'set-sequence-timing' }
+    > =>
+      op.kind === 'set-motion-stage-number' ||
+      op.kind === 'set-motion-stage-loop' ||
+      op.kind === 'set-sequence-timing',
+  );
+  for (const op of motionTimingOps) {
+    const key = sourceEditFieldKey(op);
+    const status = sourceEditFieldState(target, op, fieldStates).status;
+    if (op.kind === 'set-motion-stage-loop') {
+      fields.push({
+        key,
+        group: 'motion',
+        control: 'segmented',
+        operation: op,
+        initialValue: op.value ? 'true' : 'false',
+        provenance: status === 'ready' ? 'authored' : 'locked',
+        authored: true,
+        labelKey: 'motionLoop',
+        shared: true,
+        options: [
+          { value: 'true', labelKey: 'options.motionLoop.on' },
+          { value: 'false', labelKey: 'options.motionLoop.off' },
+        ],
+      });
+    } else if (op.kind === 'set-motion-stage-number') {
+      const labelKey =
+        op.prop === 'fps'
+          ? 'motionFps'
+          : op.prop === 'durationInFrames'
+            ? 'motionDurationInFrames'
+            : 'motionPosterFrame';
+      fields.push({
+        key,
+        group: 'motion',
+        control: 'attribute',
+        operation: op,
+        initialValue: String(op.value),
+        provenance: status === 'ready' ? 'authored' : 'locked',
+        authored: true,
+        labelKey,
+        shared: true,
+      });
+    } else {
+      const labelKey = op.prop === 'from' ? 'sequenceFrom' : 'sequenceDurationInFrames';
+      fields.push({
+        key,
+        group: 'motion',
+        control: 'attribute',
+        operation: op,
+        initialValue: String(op.value),
+        provenance: status === 'ready' ? 'authored' : 'locked',
+        authored: true,
+        labelKey,
+        shared: true,
+      });
+    }
+  }
+
   // Group into ordered sections and determine defaultOpen state.
   const isMedia = MEDIA_TAGS.has(tagName);
   const isTextFirst = TEXT_FIRST_TAGS.has(tagName);
@@ -984,6 +1077,20 @@ export function operationWithValue(
       return { ...operation, value };
     case 'toggle-visibility':
       return { ...operation, hidden: value === 'none' || value === 'true' };
+    case 'set-motion-stage-number': {
+      const parsed = Number.parseInt(value.trim(), 10);
+      return Number.isFinite(parsed) && parsed >= 0
+        ? { ...operation, value: Math.min(36_000, parsed) }
+        : operation;
+    }
+    case 'set-motion-stage-loop':
+      return { ...operation, value: value === 'true' };
+    case 'set-sequence-timing': {
+      const parsed = Number.parseInt(value.trim(), 10);
+      return Number.isFinite(parsed) && parsed >= 0
+        ? { ...operation, value: Math.min(36_000, parsed) }
+        : operation;
+    }
     default:
       return operation;
   }
@@ -1017,10 +1124,10 @@ export function previewDraftFor(
     } else if (operation.kind === 'set-attribute') {
       attributes[operation.name] = operation.value;
     } else if (operation.kind === 'set-text') {
-      texts[operation.textId ?? 'only'] = operation.value;
+      texts[sourceEditFieldKey(operation)] = operation.value;
     } else if (operation.kind === 'set-map-item-text') {
       const mapped = draftMeta?.mapFieldTextKeys?.[operation.fieldKey];
-      if (mapped) texts[mapped] = operation.value;
+      texts[mapped ?? sourceEditFieldKey(operation)] = operation.value;
     } else if (operation.kind === 'set-class-name') {
       className = operation.value;
     } else if (operation.kind === 'toggle-visibility') {

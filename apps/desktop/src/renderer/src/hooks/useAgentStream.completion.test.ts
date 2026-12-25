@@ -81,7 +81,6 @@ beforeEach(() => {
       provider: 'custom-local',
       modelPrimary: 'gpt-6-astra',
       baseUrl: null,
-      designSystem: null,
     },
     configLoaded: true,
     designs: [design],
@@ -499,10 +498,7 @@ describe('agent stream / IPC completion ordering', () => {
     await useCodesignStore.getState().sendPrompt({ prompt: 'Create an Aurora design' });
 
     expect(useCodesignStore.getState().previewSource).toBe('<main>Aurora</main>');
-    expect(useCodesignStore.getState().lastUsage).toMatchObject({
-      inputTokens: 100,
-      outputTokens: 200,
-    });
+    expect(useCodesignStore.getState().usageRefreshVersion).toBeGreaterThan(0);
     expect(useCodesignStore.getState().isGenerating).toBe(false);
     await vi.advanceTimersByTimeAsync(1500);
     expect(useCodesignStore.getState().tryAutoPolish).toHaveBeenCalledWith(design.id, 'en');
@@ -645,7 +641,7 @@ describe('durable run refresh recovery', () => {
     ]);
     expect(useCodesignStore.getState().isGenerating).toBe(false);
     expect(useCodesignStore.getState().generationStage).toBe('done');
-    expect(useCodesignStore.getState().lastUsage?.inputTokens).toBe(10);
+    expect(useCodesignStore.getState().settledGenerationIds.has('durable')).toBe(true);
     expect(useCodesignStore.getState().previewSource).toBe('Edited after generation');
     expect(append).not.toHaveBeenCalled();
     expect(window.codesign?.chat.updateToolStatus).not.toHaveBeenCalled();
@@ -774,5 +770,96 @@ describe('durable run refresh recovery', () => {
     expect(useCodesignStore.getState().cancelledGenerationIds.has('durable')).toBe(false);
     listener?.(durable('turn_start', 5));
     expect(useCodesignStore.getState().isGenerating).toBe(false);
+  });
+
+  it('clears background design generation entry without perturbing viewed design liveUsage or refresh version', () => {
+    const visibleLiveUsage = { inputTokens: 120, outputTokens: 30, costUsd: 0.01 };
+    useCodesignStore.setState({
+      usageRefreshVersion: 3,
+      generationByDesign: {
+        [design.id]: {
+          generationId: 'visible-run',
+          stage: 'streaming',
+          awaitingResponse: false,
+          liveUsage: visibleLiveUsage,
+        },
+        'other-design': {
+          generationId: 'durable',
+          stage: 'streaming',
+          awaitingResponse: false,
+          liveUsage: { inputTokens: 888, outputTokens: 222, costUsd: 0.04 },
+        },
+      },
+    });
+    listener?.({
+      ...durable('run_settled', 11, {
+        outcome: 'completed',
+        response: {
+          message: 'Done',
+          artifacts: [],
+          inputTokens: 888,
+          outputTokens: 222,
+          costUsd: 0.04,
+        },
+      }),
+      designId: 'other-design',
+    });
+    expect(useCodesignStore.getState().generationByDesign['other-design']).toBeUndefined();
+    expect(useCodesignStore.getState().generationByDesign[design.id]?.liveUsage).toEqual(
+      visibleLiveUsage,
+    );
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(3);
+  });
+
+  it('tracks liveUsage per design on turn_end, refreshes visible budget, and ignores malformed payloads', () => {
+    useCodesignStore.setState({ usageRefreshVersion: 0 });
+
+    // Background design turn_end stores its own liveUsage without bumping viewed design refresh version.
+    listener?.({
+      ...durable('turn_end', 10, {
+        finalText: '',
+        usage: { inputTokens: 888, outputTokens: 222, costUsd: 0.04 },
+      }),
+      designId: 'other-design',
+    });
+    expect(useCodesignStore.getState().generationByDesign['other-design']?.liveUsage).toEqual({
+      inputTokens: 888,
+      outputTokens: 222,
+      costUsd: 0.04,
+    });
+    expect(useCodesignStore.getState().generationByDesign[design.id]?.liveUsage).toBeUndefined();
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(0);
+
+    // Visible design valid turn_end updates its own liveUsage and bumps usageRefreshVersion.
+    listener?.(
+      durable('turn_end', 11, {
+        finalText: '',
+        usage: { inputTokens: 500, outputTokens: 150, costUsd: 0.02 },
+      }),
+    );
+    expect(useCodesignStore.getState().generationByDesign[design.id]?.liveUsage).toEqual({
+      inputTokens: 500,
+      outputTokens: 150,
+      costUsd: 0.02,
+    });
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(1);
+
+    // Malformed payload on visible design must not clobber valid liveUsage.
+    listener?.(
+      durable('turn_end', 12, {
+        finalText: '',
+        usage: { inputTokens: 'bad', outputTokens: 10, costUsd: 0 } as unknown as {
+          inputTokens: number;
+          outputTokens: number;
+          costUsd: number;
+        },
+      }),
+    );
+    expect(useCodesignStore.getState().generationByDesign[design.id]?.liveUsage).toEqual({
+      inputTokens: 500,
+      outputTokens: 150,
+      costUsd: 0.02,
+    });
+    expect(useCodesignStore.getState().usageRefreshVersion).toBe(1);
   });
 });

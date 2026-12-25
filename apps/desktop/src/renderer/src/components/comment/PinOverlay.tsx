@@ -84,8 +84,14 @@ export function PinOverlay({
           comment.kind === 'note'
             ? t('pinOverlay.note', { n: pinNumber })
             : t('pinOverlay.edit', { n: pinNumber });
+        const stageLabel = comment.videoAnchor
+          ? (comment.videoAnchor.stageName ??
+            (comment.videoAnchor.stageId && comment.videoAnchor.stageId !== 'root'
+              ? comment.videoAnchor.stageId
+              : undefined))
+          : undefined;
         const title = comment.videoAnchor
-          ? `F${comment.videoAnchor.frame}${comment.videoAnchor.sceneName ? ` · ${comment.videoAnchor.sceneName}` : ''} — ${comment.text}`
+          ? `${stageLabel ? `${stageLabel} · ` : ''}F${comment.videoAnchor.frame}${comment.videoAnchor.sceneName ? ` · ${comment.videoAnchor.sceneName}` : ''} — ${comment.text}`
           : comment.text;
         return (
           <button

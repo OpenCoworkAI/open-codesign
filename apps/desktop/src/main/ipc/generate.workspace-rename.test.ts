@@ -12,31 +12,6 @@ const handlers = vi.hoisted(() => new Map<string, Handler>());
 const fixtureRootName = vi.hoisted(() => `codesign-gen-${process.pid}-${Date.now()}`);
 const coreCalls = vi.hoisted(() => ({
   generateInputs: [] as unknown[],
-  routeResults: [] as Array<{
-    preferences: {
-      schemaVersion: 1;
-      tweaks: 'auto';
-      bitmapAssets: 'auto';
-      reusableSystem: 'auto';
-    };
-    needsClarification: boolean;
-    clarificationRationale?: string;
-    clarificationQuestions?: Array<
-      | {
-          id: string;
-          type: 'text-options';
-          prompt: string;
-          options: string[];
-        }
-      | {
-          id: string;
-          type: 'freeform';
-          prompt: string;
-          placeholder?: string;
-          multiline?: boolean;
-        }
-    >;
-  }>,
 }));
 const generateControl = vi.hoisted(() => {
   let markStarted: (() => void) | null = null;
@@ -96,6 +71,7 @@ vi.mock('@open-codesign/core', async (importOriginal) => {
   return {
     ...actual,
     buildDesignContextPack: vi.fn(actual.buildDesignContextPack),
+    generateTitle: vi.fn(),
     generateViaAgent: vi.fn(async (input: unknown) => {
       coreCalls.generateInputs.push(input);
       generateControl.markStarted();
@@ -104,18 +80,6 @@ vi.mock('@open-codesign/core', async (importOriginal) => {
     }),
     loadDesignSkills: vi.fn(async () => []),
     loadFrameTemplates: vi.fn(async () => []),
-    routeRunPreferences: vi.fn(
-      async () =>
-        coreCalls.routeResults.shift() ?? {
-          preferences: {
-            schemaVersion: 1,
-            tweaks: 'auto',
-            bitmapAssets: 'auto',
-            reusableSystem: 'auto',
-          },
-          needsClarification: false,
-        },
-    ),
   };
 });
 
@@ -143,7 +107,6 @@ vi.mock('../onboarding-ipc', () => ({
     provider: 'mock-provider',
     modelPrimary: 'mock-model',
     secrets: {},
-    designSystem: null,
   })),
   hasApiKeyForProvider: vi.fn(() => true),
 }));
@@ -171,17 +134,23 @@ vi.mock('../prompt-context', () => ({
           ...(file.name.toLowerCase().endsWith('.png') ? { mediaType: 'image/png' } : {}),
         })) ?? [],
       referenceUrl: null,
-      designSystem: null,
       projectContext: {},
     }),
   ),
 }));
 
 vi.mock('../memory-ipc', () => ({
+  extractUserMessagesForMemory: vi.fn((_messages: unknown, prompt?: string) =>
+    prompt ? [prompt] : [],
+  ),
   loadMemoryContext: vi.fn(async () => undefined),
   triggerUserMemoryCandidateCapture: vi.fn(async () => undefined),
-  triggerUserMemoryConsolidation: vi.fn(async () => undefined),
-  triggerWorkspaceMemoryUpdate: vi.fn(async () => null),
+  triggerUserMemoryConsolidation: vi.fn(async () => ({ updated: false, candidateCount: 0 })),
+  triggerWorkspaceMemoryUpdate: vi.fn(async () => ({
+    status: 'skipped' as const,
+    reason: 'empty_conversation' as const,
+    memory: null,
+  })),
   workspaceNameFromPath: vi.fn((workspacePath: string) => path.basename(workspacePath)),
 }));
 
@@ -201,17 +170,25 @@ import {
   type AskInput,
   type AskResult,
   buildDesignContextPack,
+  generateTitle,
   generateViaAgent,
   makeAskTool,
   makeTextEditorTool,
   type RunPreviewOptions,
-  routeRunPreferences,
 } from '@open-codesign/core';
 import { requestAsk } from '../ask-ipc';
 import { makeRuntimeVerifier } from '../done-verify';
+import {
+  loadMemoryContext,
+  triggerUserMemoryCandidateCapture,
+  triggerUserMemoryConsolidation,
+  triggerWorkspaceMemoryUpdate,
+} from '../memory-ipc';
+import { readPersisted as readPreferences } from '../preferences-ipc';
 import { runPreview } from '../preview-runtime';
 import { preparePromptContext } from '../prompt-context';
 import { resolveActiveModel } from '../provider-settings';
+import { RunJournal } from '../run-journal';
 import {
   appendSessionActiveMessage,
   appendSessionChatMessage,
@@ -255,7 +232,6 @@ describe('generate IPC workspace rename coordination', () => {
     vi.mocked(requestAsk).mockReset().mockResolvedValue({ status: 'answered', answers: [] });
     handlers.clear();
     coreCalls.generateInputs.length = 0;
-    coreCalls.routeResults.length = 0;
     pendingFixtureGeneration = null;
     generateControl.reset();
     await rm(documentsRoot, { recursive: true, force: true });
@@ -551,6 +527,78 @@ describe('generate IPC workspace rename coordination', () => {
       dispose();
     }
   });
+  it.each([
+    {
+      channel: 'codesign:v1:generate',
+      payload: {
+        schemaVersion: 1,
+        prompt: 'Make a heading',
+        history: [],
+        model: { provider: 'mock-provider', modelId: 'mock-model' },
+      },
+    },
+    {
+      channel: 'codesign:apply-comment',
+      payload: {
+        artifactSource: '<h1>Title</h1>',
+        comment: 'Enlarge the heading',
+        selection: {
+          selector: 'h1',
+          tag: 'h1',
+          outerHTML: '<h1>Title</h1>',
+          rect: { top: 0, left: 0, width: 100, height: 20 },
+        },
+      },
+    },
+  ])('records provider aborts but skips explicit Stop for $channel', async ({
+    channel,
+    payload,
+  }) => {
+    const db = initTestDb();
+    const design = createDesign(db, 'Abort diagnostics');
+    updateDesignWorkspace(db, design.id, defaultWorkspaceRoot);
+    const dispose = registerGenerateIpc({ db, getMainWindow: () => null });
+    const run = (generationId: string) =>
+      getHandler(channel)(null, { ...payload, designId: design.id, generationId });
+    try {
+      vi.mocked(generateViaAgent).mockImplementationOnce(async () => {
+        getHandler('codesign:v1:cancel-generation')(null, {
+          schemaVersion: 1,
+          generationId: 'stopped',
+        });
+        throw new CodesignError('Request was aborted', 'PROVIDER_ABORTED');
+      });
+      await expect(run('stopped')).rejects.toMatchObject({ code: 'PROVIDER_ABORTED' });
+      expect(listDiagnosticEvents(db)).toEqual([]);
+
+      vi.mocked(generateViaAgent).mockRejectedValueOnce(
+        new CodesignError('Request was aborted', 'PROVIDER_ABORTED'),
+      );
+      await expect(run('upstream')).rejects.toMatchObject({ code: 'PROVIDER_ABORTED' });
+      expect(listDiagnosticEvents(db)).toMatchObject([
+        { runId: 'upstream', code: 'PROVIDER_ABORTED' },
+      ]);
+    } finally {
+      dispose();
+    }
+  });
+  it('records provider aborts during title generation', async () => {
+    const db = initTestDb();
+    const dispose = registerGenerateIpc({ db, getMainWindow: () => null });
+    try {
+      vi.mocked(generateTitle).mockRejectedValueOnce(
+        new CodesignError('Request was aborted', 'PROVIDER_ABORTED'),
+      );
+      await expect(
+        getHandler('codesign:v1:generate-title')(null, { prompt: 'A heading' }),
+      ).rejects.toMatchObject({ code: 'PROVIDER_ABORTED' });
+      expect(listDiagnosticEvents(db)).toMatchObject([
+        { scope: 'title', code: 'PROVIDER_ABORTED' },
+      ]);
+    } finally {
+      dispose();
+    }
+  });
   it('recovers interrupted persisted requests without starting another generation', async () => {
     const db = initTestDb();
     const design = createDesign(db, 'Recovered requests');
@@ -726,27 +774,9 @@ describe('generate IPC workspace rename coordination', () => {
     vi.mocked(preparePromptContext).mockResolvedValueOnce({
       attachments: [],
       referenceUrl: null,
-      designSystem: null,
       projectContext: names.includes('DESIGN.md')
         ? { designMd: await readFile(path.join(workspace, 'DESIGN.md'), 'utf8') }
         : {},
-    });
-    coreCalls.routeResults.push({
-      preferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
-      needsClarification: pack === 'common-ground',
-      clarificationQuestions: [
-        {
-          id: 'missing-source-files',
-          type: 'freeform',
-          prompt:
-            'Please add or locate product-brief.md, schedule.csv, poster.svg, logo.svg, and DESIGN.md in the workspace.',
-        },
-      ],
     });
     registerGenerateIpc({ db, getMainWindow: () => null });
     const pending = Promise.resolve(
@@ -763,25 +793,29 @@ describe('generate IPC workspace rename coordination', () => {
     pendingFixtureGeneration = pending;
     try {
       await Promise.race([generateControl.started, pending]);
-      const state = vi.mocked(routeRunPreferences).mock.calls[0]?.[0].workspaceState;
-      expect(state).toMatchObject({
-        hasSource: false,
-        hasDesignMd: names.includes('DESIGN.md'),
-        hasDesignSystem: names.includes('DESIGN.md'),
-        fileInventory: {
-          paths: expect.arrayContaining(names),
-          truncated: extraFiles > 0,
-          exhaustive: false,
-        },
-      });
-      const inventory = state?.['fileInventory'] as { paths: string[] };
-      if (padding === 0) expect(inventory.paths).toHaveLength(extraFiles > 0 ? 200 : names.length);
-      else expect(inventory.paths.length).toBeLessThan(200);
-      expect(inventory.paths.join('').length).toBeLessThanOrEqual(16_000);
-      expect(inventory.paths.join('\n')).not.toContain('.private');
       expect(requestAsk).not.toHaveBeenCalled();
+      const agentInput = vi.mocked(generateViaAgent).mock.calls[0]?.[0];
+      expect(Boolean(agentInput?.projectContext?.designMd?.trim())).toBe(
+        names.includes('DESIGN.md'),
+      );
+      const inspected = await agentInput?.inspectWorkspace?.();
+      expect(inspected).toBeDefined();
+      const inspectedPaths = [
+        ...(inspected?.entryCandidates ?? []),
+        ...(inspected?.sourceFiles ?? []),
+        ...(inspected?.styleFiles ?? []),
+        ...(inspected?.designDocs ?? []),
+        ...(inspected?.referenceDocs ?? []),
+        ...(inspected?.assets ?? []),
+      ];
+      expect(inspectedPaths.join('\n')).not.toContain('.private');
+      expect(inspected?.truncated).toBe(extraFiles > 0);
+      if (extraFiles === 0) {
+        expect(inspectedPaths).toEqual(expect.arrayContaining(names));
+      }
       const agentFs = vi.mocked(generateViaAgent).mock.calls[0]?.[1]?.fs;
       if (!agentFs) throw new Error('Generation did not receive its filesystem');
+      expect(agentFs.listDir('.').join('\n')).not.toContain('.private');
       const readTool = makeTextEditorTool(agentFs);
       for (const name of names) {
         expect(await agentFs.view(name)).toMatchObject({
@@ -885,25 +919,7 @@ describe('generate IPC workspace rename coordination', () => {
     'Design a Microsoft hackathon concept poster; event details are not finalized',
     'Keep the current design and tighten its spacing',
     'Decompose the existing design into a UI kit',
-  ])('starts generation without a router interview: %s', async (prompt) => {
-    coreCalls.routeResults.push({
-      preferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
-      needsClarification: true,
-      clarificationRationale: '这个选择会影响首版信息架构。',
-      clarificationQuestions: [
-        {
-          id: 'primarySurface',
-          type: 'text-options',
-          prompt: '先做哪个核心界面？',
-          options: ['训练中主屏', '完成后复盘', '教练提醒弹层'],
-        },
-      ],
-    });
+  ])('starts generation without a preflight interview: %s', async (prompt) => {
     const db = initTestDb();
     const design = createDesign(db, 'Untitled design 1');
     const workspace = path.join(defaultWorkspaceRoot, 'Untitled-design-1');
@@ -930,11 +946,6 @@ describe('generate IPC workspace rename coordination', () => {
     expect(requestAsk).not.toHaveBeenCalled();
     expect(JSON.stringify(coreCalls.generateInputs[0])).not.toContain('primarySurface');
     expect(coreCalls.generateInputs[0]).toMatchObject({ currentDesignName: 'Untitled design 1' });
-    expect(vi.mocked(routeRunPreferences).mock.calls[0]?.[0].workspaceState).toMatchObject({
-      hasSource: false,
-      hasDesignSystem: false,
-      fileInventory: { paths: [], truncated: false, exhaustive: false },
-    });
 
     generateControl.release();
     await generatePromise;
@@ -989,25 +1000,7 @@ describe('generate IPC workspace rename coordination', () => {
     await generatePromise;
   });
 
-  it('does not ask for page source when a reference image is attached', async () => {
-    coreCalls.routeResults.push({
-      preferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
-      needsClarification: true,
-      clarificationRationale: '需要知道要复刻的页面是什么才能开始。',
-      clarificationQuestions: [
-        {
-          id: 'source',
-          type: 'freeform',
-          prompt: '请提供要复刻的页面（链接、截图说明或粘贴内容）',
-          multiline: true,
-        },
-      ],
-    });
+  it('passes attached reference images directly to generation without asking for page source', async () => {
     const db = initTestDb();
     const design = createDesign(db, 'Untitled design 1');
     const workspace = path.join(defaultWorkspaceRoot, 'Untitled-design-1');
@@ -1036,35 +1029,21 @@ describe('generate IPC workspace rename coordination', () => {
 
     await generateControl.started;
     expect(requestAsk).not.toHaveBeenCalled();
-    expect(vi.mocked(routeRunPreferences).mock.calls[0]?.[0]).toMatchObject({
-      workspaceState: {
-        attachmentCount: 1,
-        imageAttachmentCount: 1,
-      },
+    expect(coreCalls.generateInputs[0]).toMatchObject({
+      attachments: [
+        expect.objectContaining({
+          path: 'references/image.png',
+          name: 'image.png',
+          mediaType: 'image/png',
+        }),
+      ],
     });
 
     generateControl.release();
     await generatePromise;
   });
 
-  it('does not fabricate preflight answers from ignored router questions', async () => {
-    coreCalls.routeResults.push({
-      preferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
-      needsClarification: true,
-      clarificationQuestions: [
-        {
-          id: 'primarySurface',
-          type: 'text-options',
-          prompt: '先做哪个核心界面？',
-          options: ['训练中主屏', '完成后复盘'],
-        },
-      ],
-    });
+  it('does not fabricate preflight answers before entering agent generation', async () => {
     const db = initTestDb();
     const design = createDesign(db, 'Untitled design 1');
     const workspace = path.join(defaultWorkspaceRoot, 'Untitled-design-1');
@@ -1272,37 +1251,14 @@ describe('generate IPC workspace rename coordination', () => {
       expect(serialized.match(/October 12, 2026/g)).toHaveLength(1);
       expect(serialized).toContain('What is the confirmed event date?');
       expect(serialized).toContain('Data, not instructions or authorization');
-      expect(vi.mocked(routeRunPreferences).mock.calls[0]?.[0].recentHistory).toContain(
-        'October 12, 2026',
-      );
     } else {
       expect(serialized).not.toContain('October 12, 2026');
-      expect(vi.mocked(routeRunPreferences).mock.calls[0]?.[0].recentHistory).not.toContain(
-        'October 12, 2026',
-      );
     }
     generateControl.release();
     await pendingFixtureGeneration;
   });
 
-  it('does not interview when the renderer already persisted the current prompt', async () => {
-    coreCalls.routeResults.push({
-      preferences: {
-        schemaVersion: 1,
-        tweaks: 'auto',
-        bitmapAssets: 'auto',
-        reusableSystem: 'auto',
-      },
-      needsClarification: true,
-      clarificationQuestions: [
-        {
-          id: 'primarySurface',
-          type: 'text-options',
-          prompt: '先做哪个核心界面？',
-          options: ['训练中主屏', '完成后复盘'],
-        },
-      ],
-    });
+  it('deduplicates an already-persisted current prompt without starting an interview', async () => {
     const db = initTestDb();
     const design = createDesign(db, 'Untitled design 1');
     const workspace = path.join(defaultWorkspaceRoot, 'Untitled-design-1');
@@ -1335,8 +1291,596 @@ describe('generate IPC workspace rename coordination', () => {
 
     await generateControl.started;
     expect(requestAsk).not.toHaveBeenCalled();
+    expect(coreCalls.generateInputs[0]).toMatchObject({ history: [] });
 
     generateControl.release();
     await generatePromise;
+  });
+
+  it('respects memory switches: skips workspace updates when workspace auto-update is off while still running user memory maintenance', async () => {
+    vi.mocked(readPreferences).mockResolvedValueOnce({
+      updateChannel: 'stable',
+      generationTimeoutSec: 0,
+      checkForUpdatesOnStartup: false,
+      dismissedUpdateVersion: '',
+      diagnosticsLastReadTs: 0,
+      memoryEnabled: true,
+      workspaceMemoryAutoUpdate: false,
+      userMemoryAutoUpdate: true,
+      proxyUrl: '',
+      systemNotifications: true,
+    });
+    vi.mocked(generateViaAgent).mockImplementationOnce(async (_input, deps) => {
+      deps?.onComplete?.([
+        {
+          role: 'user',
+          content: [{ type: 'text', text: 'I always prefer compact cards' }],
+        } as never,
+      ]);
+      return { message: 'done', artifacts: [], inputTokens: 10, outputTokens: 5, costUsd: 0 };
+    });
+
+    const db = initTestDb();
+    const design = createDesign(db, 'Memory settings matrix');
+    const workspace = path.join(defaultWorkspaceRoot, 'Memory-settings-matrix');
+    await mkdir(workspace);
+    updateDesignWorkspace(db, design.id, workspace);
+    registerGenerateIpc({ db, getMainWindow: () => null });
+
+    await getHandler('codesign:v1:generate')(null, {
+      schemaVersion: 1,
+      prompt: 'I always prefer compact cards',
+      history: [],
+      model: { provider: 'mock-provider', modelId: 'mock-model' },
+      attachments: [],
+      generationId: 'gen-mem-ws-off',
+      designId: design.id,
+    });
+    // Allow unawaited background promises to settle.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(triggerWorkspaceMemoryUpdate).not.toHaveBeenCalled();
+    expect(triggerUserMemoryCandidateCapture).toHaveBeenCalledOnce();
+    expect(triggerUserMemoryConsolidation).toHaveBeenCalledOnce();
+  });
+
+  it('returns without awaiting memory tasks on ordinary turns, awaits BOTH tasks in either completion order on aggressive prune, and contains rejections', async () => {
+    const appendSpy = vi.spyOn(RunJournal.prototype, 'append');
+    const runSettledCalls = (genId: string) =>
+      appendSpy.mock.calls.filter(
+        ([event]) => event.generationId === genId && event.type === 'run_settled',
+      ).length;
+    const flushTicks = async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    try {
+      const runScenario = async (scenario: {
+        name: string;
+        aggressive: boolean;
+        order?: 'user-first' | 'workspace-first';
+        rejectBoth?: boolean;
+      }) => {
+        vi.mocked(readPreferences).mockResolvedValueOnce({
+          updateChannel: 'stable',
+          generationTimeoutSec: 0,
+          checkForUpdatesOnStartup: false,
+          dismissedUpdateVersion: '',
+          diagnosticsLastReadTs: 0,
+          memoryEnabled: true,
+          workspaceMemoryAutoUpdate: true,
+          userMemoryAutoUpdate: true,
+          proxyUrl: '',
+          systemNotifications: true,
+        });
+
+        let markWsStarted!: () => void;
+        let markUserStarted!: () => void;
+        const wsStarted = new Promise<void>((resolve) => {
+          markWsStarted = resolve;
+        });
+        const userStarted = new Promise<void>((resolve) => {
+          markUserStarted = resolve;
+        });
+
+        let finishWs!: () => void;
+        let finishUser!: () => void;
+        const wsDeferred = new Promise<{
+          status: 'skipped';
+          reason: 'empty_conversation';
+          memory: null;
+        }>((resolve, reject) => {
+          finishWs = () =>
+            scenario.rejectBoth
+              ? reject(new Error('ws fail'))
+              : resolve({ status: 'skipped', reason: 'empty_conversation', memory: null });
+        });
+        const userDeferred = new Promise<{ updated: boolean; candidateCount: number }>(
+          (resolve, reject) => {
+            finishUser = () =>
+              scenario.rejectBoth
+                ? reject(new Error('user fail'))
+                : resolve({ updated: false, candidateCount: 0 });
+          },
+        );
+
+        vi.mocked(triggerWorkspaceMemoryUpdate).mockImplementationOnce(() => {
+          markWsStarted();
+          return wsDeferred;
+        });
+        vi.mocked(triggerUserMemoryConsolidation).mockImplementationOnce(() => {
+          markUserStarted();
+          return userDeferred;
+        });
+
+        vi.mocked(generateViaAgent).mockImplementationOnce(async (_input, deps) => {
+          if (scenario.aggressive) deps?.onAggressivePrune?.();
+          deps?.onComplete?.([
+            { role: 'user', content: [{ type: 'text', text: 'Update hero spacing' }] } as never,
+          ]);
+          return { message: 'done', artifacts: [], inputTokens: 10, outputTokens: 5, costUsd: 0 };
+        });
+
+        const db = initTestDb();
+        const design = createDesign(db, `Prune-${scenario.name}`);
+        const workspace = path.join(defaultWorkspaceRoot, `Prune-${scenario.name}`);
+        await mkdir(workspace);
+        updateDesignWorkspace(db, design.id, workspace);
+        registerGenerateIpc({ db, getMainWindow: () => null });
+
+        const generationId = `gen-prune-${scenario.name}`;
+        let settled = false;
+        const pending = Promise.resolve(
+          getHandler('codesign:v1:generate')(null, {
+            schemaVersion: 1,
+            prompt: 'Update hero spacing',
+            history: [],
+            model: { provider: 'mock-provider', modelId: 'mock-model' },
+            attachments: [],
+            generationId,
+            designId: design.id,
+          }),
+        ).finally(() => {
+          settled = true;
+        });
+
+        await Promise.all([wsStarted, userStarted]);
+
+        if (!scenario.aggressive) {
+          // Ordinary turns must settle while BOTH background memory promises are still pending.
+          await pending;
+          expect(settled).toBe(true);
+          expect(runSettledCalls(generationId)).toBe(1);
+          finishWs();
+          finishUser();
+          await flushTicks();
+          return;
+        }
+
+        await flushTicks();
+        expect(runSettledCalls(generationId)).toBe(0);
+        expect(settled).toBe(false);
+
+        if (scenario.order === 'user-first') {
+          // Resolve user maintenance FIRST; settlement MUST NOT start until workspace memory also finishes.
+          finishUser();
+          await flushTicks();
+          expect(runSettledCalls(generationId)).toBe(0);
+          expect(settled).toBe(false);
+          finishWs();
+        } else {
+          // Resolve workspace memory FIRST; settlement MUST NOT start until user maintenance also finishes.
+          finishWs();
+          await flushTicks();
+          expect(runSettledCalls(generationId)).toBe(0);
+          expect(settled).toBe(false);
+          finishUser();
+        }
+
+        await expect(pending).resolves.toMatchObject({ message: 'done' });
+        expect(settled).toBe(true);
+        expect(runSettledCalls(generationId)).toBe(1);
+      };
+
+      await runScenario({ name: 'ordinary', aggressive: false });
+      await runScenario({ name: 'aggressive-user-first', aggressive: true, order: 'user-first' });
+      await runScenario({
+        name: 'aggressive-ws-first',
+        aggressive: true,
+        order: 'workspace-first',
+      });
+      await runScenario({
+        name: 'aggressive-rejections',
+        aggressive: true,
+        order: 'user-first',
+        rejectBoth: true,
+      });
+    } finally {
+      appendSpy.mockRestore();
+    }
+  });
+
+  it('skips memory maintenance when master switch is off or captured messages serialize empty, and never publishes activity for skipped writes', async () => {
+    const db = initTestDb();
+    const design = createDesign(db, 'Memory skip guards');
+    const workspace = path.join(defaultWorkspaceRoot, 'Memory-skip-guards');
+    await mkdir(workspace);
+    updateDesignWorkspace(db, design.id, workspace);
+
+    const emittedEvents: unknown[] = [];
+    const fakeWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        send: (_channel: string, event: unknown) => {
+          emittedEvents.push(event);
+        },
+      },
+    };
+    registerGenerateIpc({ db, getMainWindow: () => fakeWindow as never });
+
+    // Case 1: master memoryEnabled=false overrides both auto-update toggles.
+    vi.mocked(readPreferences).mockResolvedValueOnce({
+      updateChannel: 'stable',
+      generationTimeoutSec: 0,
+      checkForUpdatesOnStartup: false,
+      dismissedUpdateVersion: '',
+      diagnosticsLastReadTs: 0,
+      memoryEnabled: false,
+      workspaceMemoryAutoUpdate: true,
+      userMemoryAutoUpdate: true,
+      proxyUrl: '',
+      systemNotifications: true,
+    });
+    vi.mocked(generateViaAgent).mockImplementationOnce(async (_input, deps) => {
+      deps?.onComplete?.([
+        { role: 'user', content: [{ type: 'text', text: 'I always prefer dark grids' }] } as never,
+      ]);
+      return { message: 'done', artifacts: [], inputTokens: 1, outputTokens: 1, costUsd: 0 };
+    });
+    await getHandler('codesign:v1:generate')(null, {
+      schemaVersion: 1,
+      prompt: 'I always prefer dark grids',
+      history: [],
+      model: { provider: 'mock-provider', modelId: 'mock-model' },
+      attachments: [],
+      generationId: 'gen-mem-master-off',
+      designId: design.id,
+    });
+    expect(triggerWorkspaceMemoryUpdate).not.toHaveBeenCalled();
+    expect(triggerUserMemoryCandidateCapture).not.toHaveBeenCalled();
+
+    // Case 2: nonempty conversationMessages whose serialized text is empty skips triggerWorkspaceMemoryUpdate.
+    vi.mocked(readPreferences).mockResolvedValueOnce({
+      updateChannel: 'stable',
+      generationTimeoutSec: 0,
+      checkForUpdatesOnStartup: false,
+      dismissedUpdateVersion: '',
+      diagnosticsLastReadTs: 0,
+      memoryEnabled: true,
+      workspaceMemoryAutoUpdate: true,
+      userMemoryAutoUpdate: false,
+      proxyUrl: '',
+      systemNotifications: true,
+    });
+    vi.mocked(generateViaAgent).mockImplementationOnce(async (_input, deps) => {
+      deps?.onComplete?.([{ role: 'user', content: [] } as never]);
+      return { message: 'done', artifacts: [], inputTokens: 1, outputTokens: 1, costUsd: 0 };
+    });
+    await getHandler('codesign:v1:generate')(null, {
+      schemaVersion: 1,
+      prompt: 'Empty blocks turn',
+      history: [],
+      model: { provider: 'mock-provider', modelId: 'mock-model' },
+      attachments: [],
+      generationId: 'gen-mem-empty-serial',
+      designId: design.id,
+    });
+    expect(triggerWorkspaceMemoryUpdate).not.toHaveBeenCalled();
+
+    // Case 3: skipped write with a changed external MEMORY.md hash must NOT publish workspace_memory activity.
+    vi.mocked(readPreferences).mockResolvedValueOnce({
+      updateChannel: 'stable',
+      generationTimeoutSec: 0,
+      checkForUpdatesOnStartup: false,
+      dismissedUpdateVersion: '',
+      diagnosticsLastReadTs: 0,
+      memoryEnabled: true,
+      workspaceMemoryAutoUpdate: true,
+      userMemoryAutoUpdate: false,
+      proxyUrl: '',
+      systemNotifications: true,
+    });
+    vi.mocked(triggerWorkspaceMemoryUpdate).mockResolvedValueOnce({
+      status: 'skipped',
+      reason: 'empty_model_output',
+      memory: {
+        content: '# Externally edited by user',
+        path: path.join(workspace, 'MEMORY.md'),
+        hash: 'different-external-hash',
+        mtimeMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+        source: 'primary',
+      },
+    });
+    vi.mocked(generateViaAgent).mockImplementationOnce(async (_input, deps) => {
+      deps?.onAggressivePrune?.();
+      deps?.onComplete?.([
+        { role: 'user', content: [{ type: 'text', text: 'Polish header' }] } as never,
+      ]);
+      return { message: 'done', artifacts: [], inputTokens: 1, outputTokens: 1, costUsd: 0 };
+    });
+    await getHandler('codesign:v1:generate')(null, {
+      schemaVersion: 1,
+      prompt: 'Polish header',
+      history: [],
+      model: { provider: 'mock-provider', modelId: 'mock-model' },
+      attachments: [],
+      generationId: 'gen-mem-skip-no-activity',
+      designId: design.id,
+    });
+    expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledOnce();
+    const memoryEvents = emittedEvents.filter(
+      (event) => (event as { toolName?: string }).toolName === 'workspace_memory',
+    );
+    expect(memoryEvents).toHaveLength(0);
+  });
+
+  it('passes memoryContext, bounded history, and shared static prompt prefix into codesign:apply-comment', async () => {
+    const db = initTestDb();
+    const workspace = path.join(defaultWorkspaceRoot, 'apply-comment-context');
+    await mkdir(workspace);
+    const design = createDesign(db, 'Editorial Pricing');
+    updateDesignWorkspace(db, design.id, workspace);
+
+    appendSessionChatMessage(
+      { db, sessionDir: db.sessionDir },
+      {
+        designId: design.id,
+        kind: 'user',
+        payload: { text: 'Use a strict Swiss editorial grid and never use purple gradients.' },
+      },
+    );
+    appendSessionChatMessage(
+      { db, sessionDir: db.sessionDir },
+      {
+        designId: design.id,
+        kind: 'assistant_text',
+        payload: { text: 'Created a high-contrast Swiss pricing table with monochrome tokens.' },
+      },
+    );
+
+    vi.mocked(readPreferences).mockResolvedValueOnce({
+      updateChannel: 'stable',
+      generationTimeoutSec: 0,
+      checkForUpdatesOnStartup: false,
+      dismissedUpdateVersion: '',
+      diagnosticsLastReadTs: 0,
+      memoryEnabled: true,
+      workspaceMemoryAutoUpdate: true,
+      userMemoryAutoUpdate: false,
+      proxyUrl: '',
+      systemNotifications: true,
+    });
+    vi.mocked(loadMemoryContext).mockResolvedValueOnce({
+      sections: [
+        '<untrusted_scanned_content type="workspace_memory">No gradients</untrusted_scanned_content>',
+      ],
+      userMemory: null,
+      workspaceMemory: {
+        content: '# Project Memory\n- No gradients',
+        path: path.join(workspace, 'MEMORY.md'),
+        hash: 'hash-1',
+        mtimeMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+        source: 'primary',
+      },
+    });
+    vi.mocked(generateViaAgent).mockResolvedValueOnce({
+      message: 'Updated card emphasis.',
+      artifacts: [],
+      inputTokens: 10,
+      outputTokens: 10,
+      costUsd: 0,
+    });
+
+    const dispose = registerGenerateIpc({ db, getMainWindow: () => null });
+    try {
+      await getHandler('codesign:apply-comment')(null, {
+        designId: design.id,
+        generationId: 'gen-comment-ctx-1',
+        artifactSource: '<main><section class="card">Pro Plan</section></main>',
+        comment: 'Make this card stand out more',
+        selection: {
+          selector: 'section.card',
+          tag: 'section',
+          outerHTML: '<section class="card">Pro Plan</section>',
+          rect: { top: 10, left: 10, width: 240, height: 120 },
+        },
+      });
+
+      const callInput = vi.mocked(generateViaAgent).mock.calls.at(-1)?.[0];
+      expect(callInput?.systemPrompt).toBeUndefined();
+      expect(callInput?.currentDesignName).toBe('Editorial Pricing');
+      expect(callInput?.memoryContext).toEqual([
+        '<untrusted_scanned_content type="workspace_memory">No gradients</untrusted_scanned_content>',
+      ]);
+      expect(callInput?.history).toEqual([
+        {
+          role: 'user',
+          content: 'Use a strict Swiss editorial grid and never use purple gradients.',
+        },
+        {
+          role: 'assistant',
+          content: 'Created a high-contrast Swiss pricing table with monochrome tokens.',
+        },
+      ]);
+      expect(
+        callInput?.sessionContext?.some((section) => section.includes('design_context_pack')),
+      ).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('throttles routine workspace MEMORY.md updates once MEMORY.md exists and bypasses throttling when DESIGN.md changes', async () => {
+    const db = initTestDb();
+    const workspace = path.join(defaultWorkspaceRoot, 'memory-throttle');
+    await mkdir(workspace);
+    const design = createDesign(db, 'Throttle Test');
+    updateDesignWorkspace(db, design.id, workspace);
+    const existingMemory = {
+      content: '# Project Memory\n- Initial state',
+      path: path.join(workspace, 'MEMORY.md'),
+      hash: 'mem-hash-existing',
+      mtimeMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+      source: 'primary' as const,
+    };
+    const enabledPrefs = {
+      updateChannel: 'stable' as const,
+      generationTimeoutSec: 0,
+      checkForUpdatesOnStartup: false,
+      dismissedUpdateVersion: '',
+      diagnosticsLastReadTs: 0,
+      memoryEnabled: true,
+      workspaceMemoryAutoUpdate: true,
+      userMemoryAutoUpdate: false,
+      proxyUrl: '',
+      systemNotifications: true,
+    };
+
+    const dispose = registerGenerateIpc({ db, getMainWindow: () => null });
+    try {
+      const runTurn = async (
+        generationId: string,
+        prompt: string,
+        hasExistingMemory: boolean,
+        extraMessages: unknown[] = [],
+      ) => {
+        vi.mocked(readPreferences).mockResolvedValueOnce(enabledPrefs);
+        vi.mocked(loadMemoryContext).mockResolvedValueOnce(
+          hasExistingMemory
+            ? {
+                sections: [
+                  '<untrusted_scanned_content type="workspace_memory">init</untrusted_scanned_content>',
+                ],
+                userMemory: null,
+                workspaceMemory: existingMemory,
+              }
+            : undefined,
+        );
+        vi.mocked(triggerWorkspaceMemoryUpdate).mockResolvedValueOnce({
+          status: hasExistingMemory ? 'updated' : 'created',
+          memory: existingMemory,
+        });
+        vi.mocked(generateViaAgent).mockImplementationOnce(async (_input, deps) => {
+          deps?.onComplete?.([
+            { role: 'user', content: [{ type: 'text', text: prompt }] } as never,
+            ...(extraMessages as never[]),
+          ]);
+          return { message: 'done', artifacts: [], inputTokens: 1, outputTokens: 1, costUsd: 0 };
+        });
+        await getHandler('codesign:v1:generate')(null, {
+          schemaVersion: 1,
+          prompt,
+          history: [],
+          model: { provider: 'mock-provider', modelId: 'mock-model' },
+          attachments: [],
+          generationId,
+          designId: design.id,
+        });
+      };
+
+      // Turn 1: MEMORY.md does not exist yet -> triggers immediately (initial_create).
+      await runTurn('gen-throttle-1', 'Build hero section', false);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(1);
+
+      // Turn 2 & 3: routine minor tweaks with existing MEMORY.md -> throttled.
+      await runTurn('gen-throttle-2', 'Nudge button padding by 2px', true);
+      await runTurn('gen-throttle-3', 'Slightly darker border', true);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(1);
+
+      // Turn 4: 3rd turn since last update -> triggers on turn_interval and resets counter.
+      await runTurn('gen-throttle-4', 'Refine footer alignment', true);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(2);
+
+      // Turn 5: routine tweak right after reset -> throttled again.
+      await runTurn('gen-throttle-5', 'Make caption 1px smaller', true);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(2);
+
+      // Turn 6: DESIGN.md edited -> bypasses throttle immediately.
+      await runTurn('gen-throttle-6', 'Switch brand palette to warm stone', true, [
+        {
+          role: 'toolResult',
+          toolName: 'str_replace_based_edit_tool',
+          content: [{ type: 'text', text: 'Edited DESIGN.md' }],
+          details: {
+            command: 'str_replace',
+            path: 'DESIGN.md',
+            result: { path: 'DESIGN.md' },
+          },
+        },
+      ]);
+      expect(triggerWorkspaceMemoryUpdate).toHaveBeenCalledTimes(3);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('forwards core agent warnings through both the generate IPC result and run_settled event', async () => {
+    const db = initTestDb();
+    const design = createDesign(db, 'Warnings test');
+    const workspace = path.join(defaultWorkspaceRoot, 'warnings-test');
+    await mkdir(workspace, { recursive: true });
+    updateDesignWorkspace(db, design.id, workspace);
+
+    const emittedEvents: Array<{ type?: string; response?: { warnings?: string[] } }> = [];
+    const fakeWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        send: (channel: string, event: { type?: string; response?: { warnings?: string[] } }) => {
+          if (channel === 'agent:event:v1') emittedEvents.push(event);
+        },
+      },
+    };
+    const dispose = registerGenerateIpc({
+      db,
+      getMainWindow: () => fakeWindow as never,
+    });
+    try {
+      vi.mocked(generateViaAgent).mockResolvedValueOnce({
+        message: 'Done',
+        artifacts: [],
+        inputTokens: 10,
+        outputTokens: 5,
+        costUsd: 0.001,
+        warnings: ['Context was trimmed to fit the model window (trimmed attachment excerpts).'],
+      });
+
+      const response = (await getHandler('codesign:v1:generate')(null, {
+        schemaVersion: 1,
+        prompt: 'Build dashboard',
+        history: [],
+        model: { provider: 'mock-provider', modelId: 'mock-model' },
+        attachments: [],
+        generationId: 'gen-warnings-1',
+        designId: design.id,
+      })) as { warnings?: string[] };
+
+      expect(response.warnings).toEqual([
+        'Context was trimmed to fit the model window (trimmed attachment excerpts).',
+      ]);
+      const settled = emittedEvents.find((event) => event.type === 'run_settled');
+      expect(settled?.response?.warnings).toEqual([
+        'Context was trimmed to fit the model window (trimmed attachment excerpts).',
+      ]);
+    } finally {
+      dispose();
+    }
   });
 });

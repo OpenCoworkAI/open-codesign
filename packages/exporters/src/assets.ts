@@ -57,11 +57,29 @@ export async function inlineLocalAssetsInHtml(
   return applyReplacements(html, replacements);
 }
 
+export async function readCanonicalWorkspaceFile(
+  candidatePath: string,
+  rootPath: string,
+): Promise<{ realPath: string; content: Buffer } | null> {
+  const fs = await import('node:fs/promises');
+  const resolvedRoot = path.resolve(rootPath);
+  const resolvedCandidate = path.resolve(candidatePath);
+  if (!isInsideRoot(resolvedCandidate, resolvedRoot)) return null;
+  const [realRoot, realCandidate] = await Promise.all([
+    fs.realpath(resolvedRoot),
+    fs.realpath(resolvedCandidate),
+  ]);
+  if (!isInsideRoot(realCandidate, realRoot)) return null;
+  const info = await fs.stat(realCandidate);
+  if (!info.isFile()) return null;
+  const content = await fs.readFile(realCandidate);
+  return { realPath: realCandidate, content };
+}
+
 export async function collectLocalAssetsFromHtml(
   html: string,
   opts: LocalAssetOptions = {},
 ): Promise<CollectedAsset[]> {
-  const fs = await import('node:fs/promises');
   const root = resolveRoot(opts);
   if (root === null) return [];
 
@@ -83,14 +101,15 @@ export async function collectLocalAssetsFromHtml(
   ): Promise<void> {
     if (out.has(ref.archivePath)) return;
     try {
-      const content = await fs.readFile(ref.absolutePath);
-      out.set(ref.archivePath, { path: ref.archivePath, content });
+      const file = await readCanonicalWorkspaceFile(ref.absolutePath, rootPaths.rootPath);
+      if (file === null) return;
+      out.set(ref.archivePath, { path: ref.archivePath, content: file.content });
       if (
         path.extname(ref.absolutePath).toLowerCase() === '.css' &&
         !cssSeen.has(ref.absolutePath)
       ) {
         cssSeen.add(ref.absolutePath);
-        const css = content.toString('utf8');
+        const css = file.content.toString('utf8');
         const nested = collectCssReferences(css, rootPaths, path.dirname(ref.absolutePath));
         for (const child of nested) {
           await collectAssetTree(child, rootPaths, out, cssSeen);
@@ -105,6 +124,7 @@ export async function collectLocalAssetsFromHtml(
 export function rewriteHtmlLocalAssetReferences(
   html: string,
   opts: LocalAssetOptions = {},
+  archivePathMap?: ReadonlyMap<string, string>,
 ): string {
   const root = resolveRoot(opts);
   if (root === null) return html;
@@ -122,7 +142,7 @@ export function rewriteHtmlLocalAssetReferences(
         replacements.push({
           start: valueStart,
           end: valueStart + raw.length,
-          value: archiveAssetUrl(resolved),
+          value: archiveAssetUrl(resolved, archivePathMap),
         });
       }
     }
@@ -133,7 +153,7 @@ export function rewriteHtmlLocalAssetReferences(
   let srcset: RegExpExecArray | null = srcsetRe.exec(html);
   while (srcset !== null) {
     const raw = srcset[2] ?? '';
-    const rewritten = rewriteSrcset(raw, root, root.basePath);
+    const rewritten = rewriteSrcset(raw, root, root.basePath, archivePathMap);
     if (rewritten !== raw) {
       const valueStart = srcset.index + (srcset[0]?.lastIndexOf(raw) ?? -1);
       if (valueStart >= srcset.index) {
@@ -153,13 +173,48 @@ export function rewriteHtmlLocalAssetReferences(
       replacements.push({
         start,
         end: start + raw.length,
-        value: archiveAssetUrl(resolved),
+        value: archiveAssetUrl(resolved, archivePathMap),
       });
     }
     css = urlRe.exec(html);
   }
 
   return applyReplacements(html, replacements);
+}
+
+export function rewriteCssLocalAssetReferences(
+  css: string,
+  opts: LocalAssetOptions,
+  cssArchivePath: string,
+  archivePathMap: ReadonlyMap<string, string>,
+): string {
+  if (archivePathMap.size === 0) return css;
+  const root = resolveRoot(opts);
+  if (root === null) return css;
+  const cssDir = path.posix.dirname(cssArchivePath);
+  const contextDir = path.resolve(root.rootPath, cssDir === '.' ? '' : cssDir);
+  const targetArchiveDir = path.posix.dirname(archivePathMap.get(cssArchivePath) ?? cssArchivePath);
+  const replacements: Replacement[] = [];
+  const urlRe = cloneGlobalRe(URL_FUNC_RE);
+  let match: RegExpExecArray | null = urlRe.exec(css);
+  while (match !== null) {
+    const raw = (match[2] ?? '').trim();
+    const resolved = resolveAssetReference(raw, root, contextDir);
+    if (resolved !== null) {
+      const mapped = archivePathMap.get(resolved.archivePath);
+      if (mapped !== undefined) {
+        const rel = path.posix.relative(targetArchiveDir === '.' ? '' : targetArchiveDir, mapped);
+        const start = match.index + (match[0]?.lastIndexOf(raw) ?? 0);
+        replacements.push({
+          start,
+          end: start + raw.length,
+          value: `${encodeArchiveUrlPath(rel)}${resolved.suffix}`,
+        });
+      }
+    }
+    match = urlRe.exec(css);
+  }
+  return applyReplacements(css, replacements);
 }
 
 interface ResolvedRoot {
@@ -285,18 +340,14 @@ async function readReferenceAsDataUri(
   contextDir: string,
   seen: Set<string>,
 ): Promise<string | null> {
-  const fs = await import('node:fs/promises');
   const ref = resolveAssetReference(raw, root, contextDir);
   if (ref === null) return null;
   try {
     // Lexical containment alone does not constrain workspace symlinks/junctions.
-    const [realRoot, realAsset] = await Promise.all([
-      fs.realpath(root.rootPath),
-      fs.realpath(ref.absolutePath),
-    ]);
-    if (!isInsideRoot(realAsset, realRoot)) return null;
+    const file = await readCanonicalWorkspaceFile(ref.absolutePath, root.rootPath);
+    if (file === null) return null;
     const ext = path.extname(ref.absolutePath).toLowerCase();
-    let content = await fs.readFile(ref.absolutePath);
+    let content = file.content;
     if (ext === '.css' && !seen.has(ref.absolutePath)) {
       seen.add(ref.absolutePath);
       const css = await inlineCssUrls(
@@ -349,18 +400,22 @@ async function rewriteSrcsetToDataUri(
   return rewritten.join(', ');
 }
 
-function rewriteSrcset(raw: string, root: ResolvedRoot, contextDir: string): string {
+function rewriteSrcset(
+  raw: string,
+  root: ResolvedRoot,
+  contextDir: string,
+  archivePathMap?: ReadonlyMap<string, string>,
+): string {
   return parseSrcset(raw)
     .map((candidate) => {
       const ref = resolveAssetReference(candidate.url, root, contextDir);
-      return `${ref ? archiveAssetUrl(ref) : candidate.url}${candidate.descriptor}`;
+      return `${ref ? archiveAssetUrl(ref, archivePathMap) : candidate.url}${candidate.descriptor}`;
     })
     .join(', ');
 }
 
-function archiveAssetUrl(ref: ResolvedAssetReference): string {
-  // Keep decoded filesystem names separate from URLs embedded in CSS, HTML, or JSX strings.
-  const urlPath = ref.archivePath
+function encodeArchiveUrlPath(archivePath: string): string {
+  return archivePath
     .split('/')
     .map((segment) =>
       encodeURIComponent(segment).replace(
@@ -369,7 +424,15 @@ function archiveAssetUrl(ref: ResolvedAssetReference): string {
       ),
     )
     .join('/');
-  return `${urlPath}${ref.suffix}`;
+}
+
+function archiveAssetUrl(
+  ref: ResolvedAssetReference,
+  archivePathMap?: ReadonlyMap<string, string>,
+): string {
+  // Keep decoded filesystem names separate from URLs embedded in CSS, HTML, or JSX strings.
+  const mappedPath = archivePathMap?.get(ref.archivePath) ?? ref.archivePath;
+  return `${encodeArchiveUrlPath(mappedPath)}${ref.suffix}`;
 }
 
 function parseSrcset(raw: string): Array<{ url: string; descriptor: string }> {
@@ -478,6 +541,8 @@ function mimeForPath(filePath: string): string {
     case '.html':
     case '.htm':
       return 'text/html';
+    case '.ico':
+      return 'image/x-icon';
     case '.jpg':
     case '.jpeg':
       return 'image/jpeg';
@@ -486,6 +551,12 @@ function mimeForPath(filePath: string): string {
       return 'text/javascript';
     case '.json':
       return 'application/json';
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.mp4':
+      return 'video/mp4';
+    case '.ogg':
+      return 'audio/ogg';
     case '.otf':
       return 'font/otf';
     case '.png':
@@ -496,6 +567,10 @@ function mimeForPath(filePath: string): string {
       return 'font/ttf';
     case '.txt':
       return 'text/plain';
+    case '.wav':
+      return 'audio/wav';
+    case '.webm':
+      return 'video/webm';
     case '.webp':
       return 'image/webp';
     case '.woff':

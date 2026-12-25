@@ -8,6 +8,8 @@ import {
   type SourceEditSelection,
   type VideoConfigMeta,
   type VideoMetaMessage,
+  type VideoStageEntry,
+  type VideoStagesMessage,
   type VideoStateMessage,
 } from '@open-codesign/runtime';
 import {
@@ -75,6 +77,7 @@ import {
   postClearPinToPreviewWindow,
   postModeToPreviewWindow,
   postPinSelectorToPreviewWindow,
+  postScrollToStageToPreviewWindow,
   postSourceEditAncestorToPreviewWindow,
   postSourceEditHudStateToPreviewWindow,
   postSourceEditPreviewToPreviewWindow,
@@ -93,6 +96,7 @@ import {
 import {
   readWorkspacePreviewSource,
   resolveDesignPreviewSource,
+  workspaceBaseHrefForFile,
 } from '../preview/workspace-source';
 import { sameCommentVideoTarget, useCodesignStore } from '../store';
 import { PinOverlay } from './comment/PinOverlay';
@@ -104,9 +108,15 @@ import { InspectorRail, PageColorsSection } from './inspector/InspectorPanel';
 import { buildPalette, colorKey, designMdColors, tweakColorTokens } from './inspector/palette';
 import { toNativeColorInputValue } from './TweakPanel.inputs';
 import {
-  buildCommentVideoAnchor,
+  applyVideoStageState,
+  buildCommentVideoAnchorFromSelection,
   isCommentPinVisibleAtVideoFrame,
+  isFullVideoStage,
   nextPlaybackRate,
+  resolveActiveVideoStage,
+  resolveCommentStage,
+  stageIdOf,
+  upsertVideoStageMeta,
   type VideoPlaybackSnapshot,
   type VideoTimelineCommentMarker,
   VideoTransportBar,
@@ -956,22 +966,7 @@ export function externalAppManagedFallbackPath(input: {
   );
 }
 
-export function workspaceBaseHrefForFile(input: {
-  designId: string | null | undefined;
-  workspacePath: string | null | undefined;
-  filePath: string | null | undefined;
-}): string | undefined {
-  if (!input.designId || !input.workspacePath) return undefined;
-  const normalizedPath = (input.filePath ?? '').replaceAll('\\', '/');
-  const slashIndex = normalizedPath.lastIndexOf('/');
-  const dir = slashIndex >= 0 ? normalizedPath.slice(0, slashIndex + 1) : '';
-  const encodedDir = dir
-    .split('/')
-    .filter((segment) => segment.length > 0)
-    .map(encodeURIComponent)
-    .join('/');
-  return `workspace://${input.designId}/${encodedDir}${encodedDir.length > 0 ? '/' : ''}`;
-}
+export { workspaceBaseHrefForFile };
 
 function workspaceUrlForFile(input: {
   designId: string | null | undefined;
@@ -1070,6 +1065,8 @@ interface WorkspaceFilePreviewMessageHandlerInput {
   comments?: CommentRow[] | undefined;
   currentSnapshotId?: string | null | undefined;
   getVideoContext?: (() => { meta: VideoConfigMeta | null; frame: number }) | undefined;
+  getVideoStages?: (() => readonly VideoStageEntry[]) | undefined;
+  onVideoStages?: ((msg: VideoStagesMessage) => void) | undefined;
   onVideoMeta?: ((msg: VideoMetaMessage) => void) | undefined;
   onVideoState?: ((msg: VideoStateMessage) => void) | undefined;
   selectCanvasElement: ReturnType<typeof useCodesignStore.getState>['selectCanvasElement'];
@@ -1114,6 +1111,8 @@ export function createWorkspaceFilePreviewMessageHandlers({
   comments = [],
   currentSnapshotId = null,
   getVideoContext,
+  getVideoStages,
+  onVideoStages,
   onVideoMeta,
   onVideoState,
   selectCanvasElement,
@@ -1125,6 +1124,7 @@ export function createWorkspaceFilePreviewMessageHandlers({
     onPreviewEscape: sourceEditMode ? () => onSourceEditExit?.() : handlePreviewFullscreenEscape,
     onSelectionCleared: () => onSelectionCleared?.(),
     ...(onInlineEditRequest ? { onInlineEditRequest } : {}),
+    ...(onVideoStages ? { onVideoStages } : {}),
     ...(onVideoMeta ? { onVideoMeta } : {}),
     ...(onVideoState ? { onVideoState } : {}),
     onElementSelected: (msg) => {
@@ -1138,19 +1138,42 @@ export function createWorkspaceFilePreviewMessageHandlers({
             ? { parentOuterHTML: msg.parentOuterHTML }
             : {}),
           ...(msg.elementSnapshot !== undefined ? { elementSnapshot: msg.elementSnapshot } : {}),
+          ...(msg.stageId !== undefined ? { stageId: msg.stageId } : {}),
+          ...(msg.stageName !== undefined ? { stageName: msg.stageName } : {}),
+          ...(msg.videoFrame !== undefined ? { videoFrame: msg.videoFrame } : {}),
+          ...(msg.sequenceName !== undefined ? { sequenceName: msg.sequenceName } : {}),
+          ...(msg.sequenceFrom !== undefined ? { sequenceFrom: msg.sequenceFrom } : {}),
+          ...(msg.sequenceDurationInFrames !== undefined
+            ? { sequenceDurationInFrames: msg.sequenceDurationInFrames }
+            : {}),
         });
         return;
       }
-      const videoCtx = getVideoContext?.();
-      const videoAnchor = videoCtx?.meta
-        ? buildCommentVideoAnchor({
-            meta: videoCtx.meta,
-            frame: videoCtx.frame,
-            sequenceName: msg.sequenceName,
-            sequenceFrom: msg.sequenceFrom,
-            sequenceDurationInFrames: msg.sequenceDurationInFrames,
-          })
-        : undefined;
+      const stagesFromRef = getVideoStages?.();
+      const legacyCtx = !stagesFromRef ? getVideoContext?.() : undefined;
+      const effectiveStages: readonly VideoStageEntry[] =
+        stagesFromRef ??
+        (legacyCtx?.meta
+          ? [
+              {
+                meta: legacyCtx.meta,
+                state: {
+                  frame: legacyCtx.frame,
+                  playing: false,
+                  rate: 1,
+                  loop: legacyCtx.meta.loop,
+                },
+              },
+            ]
+          : []);
+      const videoAnchor = buildCommentVideoAnchorFromSelection(effectiveStages, {
+        stageId: msg.stageId,
+        stageName: msg.stageName,
+        videoFrame: msg.videoFrame,
+        sequenceName: msg.sequenceName,
+        sequenceFrom: msg.sequenceFrom,
+        sequenceDurationInFrames: msg.sequenceDurationInFrames,
+      });
       selectCanvasElement({
         ...(sourcePath ? { sourcePath } : {}),
         selector: msg.selector,
@@ -1925,28 +1948,52 @@ export function WorkspaceFilePreview({
   const isVideoSource = Boolean(
     activePreviewSource && renderable && needsVideoRuntime(activePreviewSource.content),
   );
-  const [videoMeta, setVideoMeta] = useState<VideoConfigMeta | null>(null);
-  const [videoState, setVideoState] = useState<VideoPlaybackSnapshot>({
+  const activePreviewKey = workspacePreviewSourceStableKey(activePreviewSource);
+  const [videoStages, setVideoStages] = useState<VideoStageEntry[]>([]);
+  const [activeVideoStageId, setActiveVideoStageId] = useState<string | null>(null);
+  const [iframeLoadTick, setIframeLoadTick] = useState(0);
+  const activeVideoStages = useMemo(
+    () => (isVideoSource ? videoStages : []),
+    [isVideoSource, videoStages],
+  );
+  const activeVideoStage = resolveActiveVideoStage(activeVideoStages, activeVideoStageId);
+  const activeVideoMeta = activeVideoStage?.meta ?? null;
+  const resolvedActiveStageId = activeVideoMeta ? stageIdOf(activeVideoMeta) : null;
+  const videoState: VideoPlaybackSnapshot = activeVideoStage?.state ?? {
     frame: 0,
     playing: true,
     rate: 1,
-    loop: true,
-  });
-  const [iframeLoadTick, setIframeLoadTick] = useState(0);
-  const activeVideoMeta = isVideoSource ? videoMeta : null;
+    loop: activeVideoMeta?.loop ?? true,
+  };
+  const fullVideoStage = activeVideoStages.find((entry) => isFullVideoStage(entry.meta));
   const latestVideoContextRef = useRef<{ meta: VideoConfigMeta | null; frame: number }>({
-    meta: activeVideoMeta,
-    frame: videoState.frame,
+    meta: fullVideoStage?.meta ?? null,
+    frame: fullVideoStage?.state.frame ?? 0,
   });
   latestVideoContextRef.current = {
-    meta: activeVideoMeta,
-    frame: videoState.frame,
+    meta: fullVideoStage?.meta ?? null,
+    frame: fullVideoStage?.state.frame ?? 0,
   };
+  const latestVideoStagesRef = useRef<VideoStageEntry[]>(activeVideoStages);
+  latestVideoStagesRef.current = activeVideoStages;
+  const [rectsMeasured, setRectsMeasured] = useState(false);
+  const lastNavigatedBubbleRef = useRef<string | null>(null);
+  const pendingRestoreStageFramesRef = useRef<{
+    swapKey: string;
+    framesByStageId: Record<string, number>;
+    expiresAt: number;
+  } | null>(null);
+  const prevPreviewKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!isVideoSource) {
-      setVideoMeta(null);
+    const prevKey = prevPreviewKeyRef.current;
+    prevPreviewKeyRef.current = activePreviewKey;
+    setRectsMeasured(false);
+    if (!isVideoSource || (prevKey !== undefined && prevKey !== activePreviewKey)) {
+      setVideoStages([]);
+      setActiveVideoStageId(null);
+      pendingRestoreStageFramesRef.current = null;
     }
-  }, [isVideoSource]);
+  }, [isVideoSource, activePreviewKey]);
   useEffect(() => {
     if (
       interactive &&
@@ -2016,10 +2063,23 @@ export function WorkspaceFilePreview({
       return iframeRef.current?.contentWindow === win ? result : null;
     },
     onAfterCommit: async (nextInspect, restoreTargetSelector, signal) => {
+      const swapKey = previewSwapKeyRef.current;
+      // Snapshot current per-stage frames before attempting hot-swap or fallback reload
+      // so failed swaps or full-iframe reloads still return each stage to its exact frame.
+      if (latestVideoStagesRef.current.length > 0) {
+        const framesByStageId: Record<string, number> = {};
+        for (const entry of latestVideoStagesRef.current) {
+          framesByStageId[stageIdOf(entry.meta)] = entry.state.frame;
+        }
+        pendingRestoreStageFramesRef.current = {
+          swapKey,
+          framesByStageId,
+          expiresAt: Date.now() + 2_500,
+        };
+      }
       if (!/\.(jsx|tsx)$/i.test(nextInspect.path)) return false;
       const win = iframeRef.current?.contentWindow;
       if (!win) return false;
-      const swapKey = previewSwapKeyRef.current;
       const baseDoc = lastBaseSrcDocRef.current;
       if (!baseDoc || baseDoc.swapKey !== swapKey) return false;
       const prepared = prepareInteractivePreviewHotSwap(nextInspect.source, {
@@ -2046,6 +2106,7 @@ export function WorkspaceFilePreview({
       ) {
         return false;
       }
+      pendingRestoreStageFramesRef.current = null;
       swappedPreviewRef.current = {
         swapKey,
         baseSrcDoc: baseDoc.srcDoc,
@@ -2130,24 +2191,71 @@ export function WorkspaceFilePreview({
           comments,
           currentSnapshotId,
           getVideoContext: () => latestVideoContextRef.current,
-          onVideoMeta: (msg) => {
+          getVideoStages: () => latestVideoStagesRef.current,
+          onVideoStages: (msg) => {
+            latestVideoStagesRef.current = msg.stages;
+            const fullStage = msg.stages.find((entry) => isFullVideoStage(entry.meta));
             latestVideoContextRef.current = {
-              ...latestVideoContextRef.current,
-              meta: msg.meta,
+              meta: fullStage?.meta ?? null,
+              frame: fullStage?.state.frame ?? 0,
             };
-            setVideoMeta(msg.meta);
+            const pendingRestore = pendingRestoreStageFramesRef.current;
+            if (pendingRestore) {
+              if (
+                pendingRestore.swapKey !== previewSwapKeyRef.current ||
+                Date.now() > pendingRestore.expiresAt
+              ) {
+                pendingRestoreStageFramesRef.current = null;
+              } else {
+                const win = iframeRef.current?.contentWindow;
+                for (const entry of msg.stages) {
+                  const sid = stageIdOf(entry.meta);
+                  const savedFrame = pendingRestore.framesByStageId[sid];
+                  if (savedFrame !== undefined) {
+                    const clamped = Math.min(
+                      Math.max(0, Math.floor(entry.meta.durationInFrames) - 1),
+                      Math.max(0, Math.floor(savedFrame)),
+                    );
+                    delete pendingRestore.framesByStageId[sid];
+                    postVideoCommandToPreviewWindow(win, {
+                      type: 'VIDEO_SEEK',
+                      stageId: sid,
+                      frame: clamped,
+                    });
+                  }
+                }
+                if (Object.keys(pendingRestore.framesByStageId).length === 0) {
+                  pendingRestoreStageFramesRef.current = null;
+                }
+              }
+            }
+            setVideoStages(msg.stages);
+          },
+          onVideoMeta: (msg) => {
+            if (isFullVideoStage(msg.meta)) {
+              latestVideoContextRef.current = {
+                ...latestVideoContextRef.current,
+                meta: msg.meta,
+              };
+            }
+            setVideoStages((prev) => {
+              const next = upsertVideoStageMeta(prev, msg.meta);
+              latestVideoStagesRef.current = next;
+              return next;
+            });
           },
           onVideoState: (msg) => {
-            latestVideoContextRef.current = {
-              ...latestVideoContextRef.current,
-              frame: msg.frame,
-            };
-            setVideoState({
-              frame: msg.frame,
-              playing: msg.playing,
-              rate: msg.rate,
-              loop: msg.loop,
-              ...(msg.loopRange !== undefined ? { loopRange: msg.loopRange } : {}),
+            setVideoStages((prev) => {
+              const next = applyVideoStageState(prev, msg);
+              latestVideoStagesRef.current = next;
+              const fullStage = next.find((entry) => isFullVideoStage(entry.meta));
+              if (fullStage) {
+                latestVideoContextRef.current = {
+                  meta: fullStage.meta,
+                  frame: fullStage.state.frame,
+                };
+              }
+              return next;
             });
           },
           selectCanvasElement: (selection) => {
@@ -2155,11 +2263,18 @@ export function WorkspaceFilePreview({
               selectCanvasElement(selection);
           },
           openCommentBubble: (bubble) => {
-            if (interactive && useCodesignStore.getState().interactionMode === 'comment')
+            if (interactive && useCodesignStore.getState().interactionMode === 'comment') {
+              if (bubble.videoAnchor?.stageId) {
+                setActiveVideoStageId(bubble.videoAnchor.stageId);
+              }
               openCommentBubble(bubble);
+            }
           },
           applyLiveRects: (entries) => {
-            if (interactive) applyLiveRects(entries);
+            if (interactive) {
+              setRectsMeasured(true);
+              applyLiveRects(entries);
+            }
           },
           pushIframeError,
         }),
@@ -2289,26 +2404,42 @@ export function WorkspaceFilePreview({
       commentTargetsActivePreviewPath(commentBubble.sourcePath) &&
       interactionMode === 'comment'
     ) {
-      if (isVideoSource && commentBubble.videoAnchor !== undefined) {
-        postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
-          type: 'VIDEO_SEEK',
-          frame: commentBubble.videoAnchor.frame,
-        });
+      const navKey = `${iframeLoadTick}:${commentBubble.existingCommentId ?? 'new'}:${commentBubble.selector}:${commentBubble.videoAnchor?.stageId ?? ''}:${commentBubble.videoAnchor?.frame ?? ''}`;
+      if (lastNavigatedBubbleRef.current !== navKey) {
+        lastNavigatedBubbleRef.current = navKey;
+        const win = iframeRef.current?.contentWindow;
+        if (commentBubble.videoAnchor !== undefined) {
+          const targetStage = resolveCommentStage(
+            latestVideoStagesRef.current,
+            commentBubble.videoAnchor,
+          );
+          const targetStageId = targetStage
+            ? stageIdOf(targetStage.meta)
+            : commentBubble.videoAnchor.stageId;
+          if (targetStageId) {
+            setActiveVideoStageId(targetStageId);
+            postVideoCommandToPreviewWindow(win, {
+              type: 'VIDEO_SEEK',
+              stageId: targetStageId,
+              frame: commentBubble.videoAnchor.frame,
+            });
+            if (targetStage && !isFullVideoStage(targetStage.meta)) {
+              postScrollToStageToPreviewWindow(win, targetStageId);
+            }
+          }
+        }
+        postPinSelectorToPreviewWindow(win, commentBubble.selector, pushIframeError);
       }
-      postPinSelectorToPreviewWindow(
-        iframeRef.current?.contentWindow,
-        commentBubble.selector,
-        pushIframeError,
-      );
       return;
     }
+    lastNavigatedBubbleRef.current = null;
     postClearPinToPreviewWindow(iframeRef.current?.contentWindow, pushIframeError);
   }, [
     commentBubble,
     commentTargetsActivePreviewPath,
+    iframeLoadTick,
     interactionMode,
     interactive,
-    isVideoSource,
     pushIframeError,
     sourceEdit.active,
   ]);
@@ -2407,6 +2538,8 @@ export function WorkspaceFilePreview({
     [activePreviewSource],
   );
 
+  const disableRemoteFonts = Boolean(currentDesign?.designSystemId);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only the default preview masks tweak changes; source editing always uses exact bytes and a new inspected revision.
   const srcDoc = useMemo(() => {
     if (!activePreviewSource || !renderable || workspaceDevServerRequired) return null;
@@ -2428,6 +2561,7 @@ export function WorkspaceFilePreview({
       const built = buildInteractivePreviewDocument(activePreviewSource.content, {
         path: activePreviewSource.path,
         baseHref,
+        ...(disableRemoteFonts ? { disableRemoteFonts: true } : {}),
         ...(sourceEdit.inspection ? { sourceEdit: sourceEdit.inspection } : {}),
       });
       lastBaseSrcDocRef.current = { swapKey: previewSwapKey, srcDoc: built };
@@ -2442,6 +2576,7 @@ export function WorkspaceFilePreview({
     previewSwapKey,
     currentDesign?.workspacePath,
     currentDesignId,
+    disableRemoteFonts,
     activePreviewSource?.path,
     previewSourceStableKey,
     sourceEdit.active ? activePreviewSource?.content : null,
@@ -2541,21 +2676,29 @@ export function WorkspaceFilePreview({
         : [],
     [comments, currentSnapshotId, commentTargetsActivePreviewPath],
   );
-  const hasLiveRectsMeasurement = Object.keys(liveRects).length > 0;
-  const visibleFilePinComments = activeVideoMeta
-    ? fileSnapshotComments.filter((c) =>
-        isCommentPinVisibleAtVideoFrame({
-          comment: c,
-          currentFrame: videoState.frame,
-          liveRects,
-          hasLiveRectsMeasurement,
-        }),
-      )
-    : fileSnapshotComments;
+  const hasLiveRectsMeasurement = rectsMeasured || Object.keys(liveRects).length > 0;
+  const visibleFilePinComments =
+    activeVideoStages.length > 0
+      ? fileSnapshotComments.filter((c) =>
+          isCommentPinVisibleAtVideoFrame({
+            comment: c,
+            stages: activeVideoStages,
+            liveRects,
+            hasLiveRectsMeasurement,
+          }),
+        )
+      : fileSnapshotComments.filter(
+          (c) =>
+            c.videoAnchor === undefined && (!hasLiveRectsMeasurement || c.selector in liveRects),
+        );
   const videoCommentMarkers: VideoTimelineCommentMarker[] = useMemo(() => {
-    if (!activeVideoMeta) return [];
+    if (!resolvedActiveStageId || activeVideoStages.length === 0) return [];
     return fileSnapshotComments
-      .filter((c) => c.videoAnchor !== undefined)
+      .filter((c) => {
+        if (c.videoAnchor === undefined) return false;
+        const resolved = resolveCommentStage(activeVideoStages, c.videoAnchor);
+        return resolved !== null && stageIdOf(resolved.meta) === resolvedActiveStageId;
+      })
       .map((c, idx) => ({
         id: c.id,
         index: panelCommentIndices.get(c.id) ?? idx + 1,
@@ -2566,7 +2709,7 @@ export function WorkspaceFilePreview({
         kind: c.kind,
         status: c.status,
       }));
-  }, [activeVideoMeta, fileSnapshotComments, panelCommentIndices]);
+  }, [resolvedActiveStageId, activeVideoStages, fileSnapshotComments, panelCommentIndices]);
 
   const openSavedFileComment = useCallback(
     (c: CommentRow) => {
@@ -2662,12 +2805,14 @@ export function WorkspaceFilePreview({
               ancestors: sourceEdit.ancestors,
             })
           : undefined;
-        const videoAnchor = activeVideoMeta
-          ? buildCommentVideoAnchor({
-              meta: activeVideoMeta,
-              frame: videoState.frame,
-            })
-          : undefined;
+        const videoAnchor = buildCommentVideoAnchorFromSelection(latestVideoStagesRef.current, {
+          stageId: picked.stageId,
+          stageName: picked.stageName,
+          videoFrame: picked.videoFrame,
+          sequenceName: picked.sequenceName,
+          sequenceFrom: picked.sequenceFrom,
+          sequenceDurationInFrames: picked.sequenceDurationInFrames,
+        });
         sourceEdit.exit();
         openCommentBubble({
           ...(sourcePath ? { sourcePath } : {}),
@@ -2737,16 +2882,29 @@ export function WorkspaceFilePreview({
                   commentBubble &&
                   commentTargetsActivePreviewPath(commentBubble.sourcePath)
                 ) {
-                  if (isVideoSource && commentBubble.videoAnchor !== undefined) {
-                    postVideoCommandToPreviewWindow(win, {
-                      type: 'VIDEO_SEEK',
-                      frame: commentBubble.videoAnchor.frame,
-                    });
+                  if (commentBubble.videoAnchor !== undefined) {
+                    const targetStage = resolveCommentStage(
+                      latestVideoStagesRef.current,
+                      commentBubble.videoAnchor,
+                    );
+                    const targetStageId = targetStage
+                      ? stageIdOf(targetStage.meta)
+                      : commentBubble.videoAnchor.stageId;
+                    if (targetStageId) {
+                      postVideoCommandToPreviewWindow(win, {
+                        type: 'VIDEO_SEEK',
+                        stageId: targetStageId,
+                        frame: commentBubble.videoAnchor.frame,
+                      });
+                      if (targetStage && !isFullVideoStage(targetStage.meta)) {
+                        postScrollToStageToPreviewWindow(win, targetStageId);
+                      }
+                    }
                   }
                   postPinSelectorToPreviewWindow(win, commentBubble.selector, pushIframeError);
                 }
               }}
-              className={`block h-full w-full border-0 ${isVideoSource ? 'bg-[#0b0d12]' : 'bg-white'}`}
+              className={`block h-full w-full border-0 ${fullVideoStage ? 'bg-[#0b0d12]' : 'bg-white'}`}
             />
             {interactive && !sourceEdit.active ? (
               <PinOverlay
@@ -2870,6 +3028,17 @@ export function WorkspaceFilePreview({
             <VideoTransportBar
               meta={activeVideoMeta}
               state={videoState}
+              stages={activeVideoStages}
+              activeStageId={resolvedActiveStageId}
+              onSelectStage={(stageId) => {
+                setActiveVideoStageId(stageId);
+                const selected = activeVideoStages.find(
+                  (entry) => stageIdOf(entry.meta) === stageId,
+                );
+                if (selected && !isFullVideoStage(selected.meta)) {
+                  postScrollToStageToPreviewWindow(iframeRef.current?.contentWindow, stageId);
+                }
+              }}
               commentMarkers={videoCommentMarkers}
               activeCommentId={commentBubble?.existingCommentId ?? null}
               keyboardShortcutsEnabled={
@@ -2878,40 +3047,47 @@ export function WorkspaceFilePreview({
               onTogglePlay={() => {
                 postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                   type: videoState.playing ? 'VIDEO_PAUSE' : 'VIDEO_PLAY',
+                  ...(resolvedActiveStageId ? { stageId: resolvedActiveStageId } : {}),
                 });
               }}
               onSeek={(frame) => {
                 postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                   type: 'VIDEO_SEEK',
                   frame,
+                  ...(resolvedActiveStageId ? { stageId: resolvedActiveStageId } : {}),
                 });
               }}
               onCycleRate={() => {
                 postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                   type: 'VIDEO_SET_RATE',
                   rate: nextPlaybackRate(videoState.rate),
+                  ...(resolvedActiveStageId ? { stageId: resolvedActiveStageId } : {}),
                 });
               }}
               onToggleLoop={() => {
                 postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                   type: 'VIDEO_SET_LOOP',
                   loop: !videoState.loop,
+                  ...(resolvedActiveStageId ? { stageId: resolvedActiveStageId } : {}),
                 });
               }}
               onSetLoopRange={(range) => {
                 postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
                   type: 'VIDEO_SET_LOOP_RANGE',
                   range,
+                  ...(resolvedActiveStageId ? { stageId: resolvedActiveStageId } : {}),
                 });
               }}
               onSelectCommentMarker={(commentId, frame) => {
-                postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
-                  type: 'VIDEO_SEEK',
-                  frame,
-                });
                 const target = fileSnapshotComments.find((c) => c.id === commentId);
                 if (target) {
                   openSavedFileComment(target);
+                } else {
+                  postVideoCommandToPreviewWindow(iframeRef.current?.contentWindow, {
+                    type: 'VIDEO_SEEK',
+                    frame,
+                    ...(resolvedActiveStageId ? { stageId: resolvedActiveStageId } : {}),
+                  });
                 }
               }}
               onExportHtml={() => {
@@ -2998,12 +3174,15 @@ export function WorkspaceFilePreview({
                 }}
                 onAskAi={askAi}
                 onSelectAncestor={(selector) => {
-                  if (
-                    !sourceEdit.inspection ||
-                    sourceEdit.busy ||
-                    !sourceEdit.ancestors.some((item) => item.selector === selector)
-                  )
-                    return;
+                  if (!sourceEdit.inspection || sourceEdit.busy) return;
+                  const isAllowedAncestor = sourceEdit.ancestors.some(
+                    (item) => item.selector === selector,
+                  );
+                  const isAllowedChild =
+                    sourceEdit.elementSnapshot?.children?.some(
+                      (child) => child.selector === selector && Boolean(child.targetId),
+                    ) ?? false;
+                  if (!isAllowedAncestor && !isAllowedChild) return;
                   postSourceEditAncestorToPreviewWindow(
                     iframeRef.current?.contentWindow,
                     selector,

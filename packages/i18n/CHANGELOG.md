@@ -1,5 +1,34 @@
 # @open-codesign/i18n
 
+## 0.4.1
+
+### Patch Changes
+
+- ab72f08: Eliminate severe post-startup UI freezes and blocked Workspace sends by adding a stat-validated read cache to `design-store.json` (`snapshots-db.ts`), skipping non-projectable events and soft-deleted designs during startup run-journal recovery (`run-journal.ts`, `run-event-chat.ts`, `generate-events.ts`), disabling `SkiaGraphite` by default on Windows (`windows-gpu-workarounds.ts`), fixing the keyless localhost CPA probe in `ModelsTab`, adding the missing `settings.providers.custom.allowPrivateNetwork` translation across locales, and decoding lazy design-system thumbnails asynchronously.
+
+## 0.4.0
+
+### Minor Changes
+
+- 5ff6f5c: Add deterministic frame-driven Code-to-Video runtime primitives, preview transport bar with automatic video aspect-ratio fitting, built-in motion-video skill and JSX video scaffolds, and self-contained playable HTML export.
+- 8895609: Add frame-anchored inline comments with video timeline prompt enrichment, dynamic frame/scene pin filtering, one-click jump-to-frame from comments and timeline markers, frame-step transport controls, keyboard shortcuts, single-scene looping, and workspace file-tab transport integration.
+- 7a7d7b2: Upgrade the design-system specimen board generator to a 4-archetype Show-don't-tell full-token engine, add offline `disableRemoteFonts` + `boardProbe` validation with non-blocking warnings, add `design-system-board.md` skill guidance, and support custom `sampleMode` detection with fingerprint-verified `resetSample` and AI board refinement.
+- 799778e: Add end-to-end codebase design-token import (CSS/SCSS custom properties, bare HSL triplets, Tailwind v3/v4, DTCG JSON) with bounded import reports and a secret-filtered AI analysis fallback when no static tokens are extracted.
+- dcc1799: Complete autonomous dynamic design support across phases 2–5:
+  - Per-stage frame-anchored comments with stage/frame HUD badges coexisting with DESIGN.md badges, single-shot comment navigation, bridge parent trust checks, and frame preservation across Source-Edit hot-swaps and reloads.
+  - Autonomous motion decision skill (`motion-design.md`), static decline guidance, curated motion poster & landing hero scaffolds, copyable `motion-primitives.jsx`, and AST Artifact Map indexing for `VIDEO_CONFIG` and `<MotionStage>`.
+  - Automatic `posterFrame` settling in headless `preview` and PNG/PDF/PPTX exporters (without hiding standalone artwork wrappers), plus opt-in vision-gated 4-frame horizontal JPEG filmstrip sampling (`motionSample: true`).
+  - Deep deterministic editing with EDITMODE JSON integrity verification, literal-only `<MotionStage>` and `<Sequence>` timing operations in Source-Edit & ElementInspector, and an opt-in zero-dependency MIT GIF89a encoder for localized `<MotionStage>` embedding in native PPTX exports (`embedMotionAsGif: true`).
+- dcc1799: Add localized embedded `<MotionStage>` components with multi-stage runtime registry, scoped Web Animations sync, poster-frame seeking, native-layout standalone HTML export, and multi-stage VideoTransportBar switching.
+- 0f22df7: Retire per-turn `routeRunPreferences` and `DesignSessionBriefV1` auxiliary LLM calls, converge session memory on workspace `MEMORY.md` + global `user.md` + host-computed `Design Context Pack`, preserve static tool schemas across explicit refusal turns, and route remaining auxiliary calls (`MEMORY.md`, `user.md`, `generateTitle`) through provider- and transport-aware lightweight reasoning with bounded title retry and usage observability.
+- 37dfdd4: Retire the legacy global `StoredDesignSystem` config field, Sidebar repo-link IPC/UI, and `design-system.ts` scanner in favor of workspace-scoped `DESIGN.md` and the Design Systems library while keeping existing `config.json` files with top-level `designSystem` backward-compatible on load.
+
+### Patch Changes
+
+- 8c9d5f4: Expose all 25 bundled brand DESIGN.md references in the design system library via `brand-refs/manifest.json` instead of limiting built-ins to IBM, Vercel, and Stripe. Add verified preview thumbnails, localized descriptions across all four locales, and category filtering in the Hub design systems view.
+- c4b80d9: Resolve model pricing from the pi-ai catalog (excluding non-metered subscription and local providers), propagate prompt-cache read/write tokens across core, shared, RunJournal, session chat, and UI (chat thread cache hit rate + keyboard-accessible sidebar breakdown tooltip), and log per-turn/per-tool timing and cache metrics.
+- a777cdc: Move per-run token usage out of the sidebar composer row into the chat thread: display settled per-turn usage beneath the end of each reply and live in-progress usage at the bottom of active turns, while keeping the design and today/week budget summary in the sidebar footer.
+
 ## 0.3.0
 
 ### Minor Changes

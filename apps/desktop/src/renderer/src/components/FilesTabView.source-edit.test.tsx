@@ -1071,4 +1071,243 @@ describe('FilesTab source edit integration', () => {
       }),
     );
   });
+
+  it('renders embedded <MotionStage> pages with light iframe background, stage switcher pills, and unanchored static comments in Phase 1', async () => {
+    read.mockResolvedValue({
+      content:
+        'function App() { return <main><h1>Poster</h1><MotionStage id="hero" name="Hero Motion" fps={30} durationInFrames={180}><div /></MotionStage></main>; }',
+      path: 'App.jsx',
+    } satisfies WorkspacePreviewReadResult);
+
+    await mount('App.jsx');
+    const frame = container.querySelector('iframe');
+    if (!frame) throw new Error('No iframe');
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'VIDEO_STAGES',
+            stages: [
+              {
+                meta: {
+                  stageId: 'hero',
+                  stageName: 'Hero Motion',
+                  mode: 'embedded',
+                  width: 560,
+                  height: 360,
+                  fps: 30,
+                  durationInFrames: 180,
+                  posterFrame: 90,
+                  loop: true,
+                  scenes: [],
+                },
+                state: { frame: 45, playing: true, rate: 1, loop: true, loopRange: null },
+              },
+              {
+                meta: {
+                  stageId: 'badge',
+                  stageName: 'Badge Pulse',
+                  mode: 'embedded',
+                  width: 220,
+                  height: 120,
+                  fps: 30,
+                  durationInFrames: 90,
+                  loop: true,
+                  scenes: [],
+                },
+                state: { frame: 12, playing: true, rate: 1, loop: true, loopRange: null },
+              },
+            ],
+          },
+        }),
+      );
+    });
+
+    // Embedded-only pages keep light iframe surface instead of dark cinema backdrop
+    expect(frame.className).toContain('bg-white');
+    expect(frame.className).not.toContain('bg-[#0b0d12]');
+
+    const transport = container.querySelector('[data-video-transport]');
+    expect(transport).not.toBeNull();
+    expect(container.querySelector('[data-video-stage-tab="hero"]')).not.toBeNull();
+    expect(container.querySelector('[data-video-stage-tab="badge"]')).not.toBeNull();
+    expect(transport?.textContent).toContain('F45/180');
+
+    // Switching stage tab updates scrubber to stage 2
+    const badgeTab = container.querySelector<HTMLButtonElement>('[data-video-stage-tab="badge"]');
+    await act(async () => {
+      badgeTab?.click();
+    });
+    expect(container.querySelector('[data-video-transport]')?.textContent).toContain('F12/90');
+
+    // Phase 1 keeps comments on embedded-only pages unanchored so static page pins never blink
+    useCodesignStore.setState({ interactionMode: 'comment' });
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'ELEMENT_SELECTED',
+            selector: '/main[1]/h1[1]',
+            tag: 'h1',
+            outerHTML: '<h1>Poster</h1>',
+            rect: { top: 20, left: 20, width: 200, height: 40 },
+          },
+        }),
+      );
+    });
+    const lastBubbleCall = openCommentBubble.mock.calls.at(-1)?.[0] as
+      | { videoAnchor?: unknown }
+      | undefined;
+    expect(lastBubbleCall?.videoAnchor).toBeUndefined();
+  });
+
+  it('selects editable direct child chips end-to-end while disabling non-editable children and sends canonical live text preview keys', async () => {
+    const parentTarget: SourceEditTarget = {
+      id: '1:50',
+      tagName: 'section',
+      start: 1,
+      end: 50,
+      insertionOffset: 9,
+      scope: 'source-definition',
+      editableFields: [{ kind: 'set-text', value: 'Section' }],
+      unsupported: [],
+    };
+    const childTarget: SourceEditTarget = {
+      id: '10:35',
+      tagName: 'span',
+      start: 10,
+      end: 35,
+      insertionOffset: 16,
+      scope: 'source-definition',
+      editableFields: [{ kind: 'set-text', value: 'Child copy' }],
+      unsupported: [],
+    };
+    inspect.mockResolvedValue({
+      schemaVersion: 1,
+      status: 'ready',
+      path: 'App.jsx',
+      sourceHash: hash,
+      targets: [parentTarget, childTarget],
+    });
+    read.mockResolvedValue({
+      path: 'App.jsx',
+      content: '<section>Section<span>Child copy</span></section>',
+    });
+
+    await mount();
+    await toggle();
+    const frame = container.querySelector('iframe');
+    if (!frame?.contentWindow) throw new Error('No iframe');
+    const post = vi.spyOn(frame.contentWindow, 'postMessage');
+    const revision = lastRevision();
+
+    // Select parent with one editable child and one non-editable child
+    await act(async () =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'ELEMENT_SELECTED',
+            selector: '/section[1]',
+            tag: 'section',
+            outerHTML: '<section>Section<span>Child copy</span></section>',
+            rect: { top: 0, left: 0, width: 320, height: 120 },
+            sourceEdit: {
+              targetId: parentTarget.id,
+              sourceHash: revision.sourceHash,
+              previewRevision: revision.previewRevision,
+            },
+            elementSnapshot: {
+              computedStyle: { display: 'block' },
+              boxModel: {
+                width: 320,
+                height: 120,
+                padding: { top: 0, right: 0, bottom: 0, left: 0 },
+                margin: { top: 0, right: 0, bottom: 0, left: 0 },
+                border: { top: 0, right: 0, bottom: 0, left: 0 },
+              },
+              instanceCount: 1,
+              children: [
+                {
+                  selector: '/section[1]/span[1]',
+                  tagName: 'span',
+                  textPreview: 'Child copy',
+                  targetId: childTarget.id,
+                },
+                {
+                  selector: '/section[1]/svg[1]',
+                  tagName: 'svg',
+                  textPreview: 'Icon',
+                },
+              ],
+            },
+          },
+        }),
+      ),
+    );
+
+    const childChips = container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label^="inspector.element.selectChild"]',
+    );
+    expect(childChips).toHaveLength(2);
+    expect(childChips[0]?.disabled).toBe(false);
+    expect(childChips[1]?.disabled).toBe(true);
+
+    // Clicking editable child chip posts SOURCE_EDIT_SELECT with child selector and current revision
+    await act(async () => childChips[0]?.click());
+    expect(post).toHaveBeenCalledWith(
+      {
+        __codesign: true,
+        type: 'SOURCE_EDIT_SELECT',
+        selector: '/section[1]/span[1]',
+        sourceHash: revision.sourceHash,
+        previewRevision: revision.previewRevision,
+      },
+      '*',
+    );
+
+    // Overlay responds with ELEMENT_SELECTED for the child -> inspector switches to child
+    await act(async () =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            __codesign: true,
+            type: 'ELEMENT_SELECTED',
+            selector: '/section[1]/span[1]',
+            tag: 'span',
+            outerHTML: '<span>Child copy</span>',
+            rect: { top: 10, left: 10, width: 100, height: 24 },
+            sourceEdit: {
+              targetId: childTarget.id,
+              sourceHash: revision.sourceHash,
+              previewRevision: revision.previewRevision,
+            },
+          },
+        }),
+      ),
+    );
+    const childTextarea = container.querySelector('textarea');
+    expect(childTextarea?.value).toBe('Child copy');
+
+    // Editing text in sidebar posts SOURCE_EDIT_PREVIEW with canonical 'text:only' key
+    if (!childTextarea) throw new Error('Missing child textarea');
+    await typeInto(childTextarea, 'Updated child copy');
+    expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({
+        __codesign: true,
+        type: 'SOURCE_EDIT_PREVIEW',
+        texts: { 'text:only': 'Updated child copy' },
+        sourceHash: revision.sourceHash,
+        previewRevision: revision.previewRevision,
+      }),
+      '*',
+    );
+  });
 });

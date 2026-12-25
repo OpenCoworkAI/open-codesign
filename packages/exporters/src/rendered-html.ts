@@ -19,6 +19,63 @@ export interface BrowserRenderOptions extends LocalAssetOptions {
 }
 
 const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const;
+const TRANSIENT_RM_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY']);
+
+export interface TempCleanupOptions {
+  /** Maximum retries after the initial attempt for transient Windows lock errors. Defaults to 3. */
+  rmRetries?: number;
+  /** Base delay in ms between retries (multiplied by attempt index). Defaults to 50. */
+  retryDelayMs?: number;
+}
+
+/**
+ * Best-effort recursive removal of a temporary export directory with bounded
+ * retries for transient Windows file locks (`EBUSY` / `EPERM` / `ENOTEMPTY`).
+ * Never throws so cleanup failures cannot turn a succeeded export into an error
+ * or mask an earlier export failure.
+ */
+export async function removeTempDirBestEffort(
+  dirPath: string,
+  opts: TempCleanupOptions = {},
+): Promise<void> {
+  const maxAttempts = Math.max(1, (opts.rmRetries ?? 3) + 1);
+  const baseDelayMs = Math.max(0, opts.retryDelayMs ?? 50);
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await rm(dirPath, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      const retryable = typeof code === 'string' && TRANSIENT_RM_CODES.has(code);
+      if (!retryable || attempt + 1 >= maxAttempts) {
+        return;
+      }
+      if (baseDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, baseDelayMs * (attempt + 1)));
+      }
+    }
+  }
+}
+
+/**
+ * Independently close a temporary export browser and remove its profile dir.
+ * Neither failure can prevent the other step from running, replace a succeeded
+ * export result, or mask an earlier error.
+ */
+export async function cleanupExportBrowser(
+  browser: { close: () => Promise<void> } | null | undefined,
+  userDataDir: string,
+  opts: TempCleanupOptions = {},
+): Promise<void> {
+  if (browser) {
+    try {
+      await browser.close();
+    } catch {
+      /* noop — do not mask primary result or error */
+    }
+  }
+  await removeTempDirBestEffort(userDataDir, opts);
+}
 
 export async function setExportPageContent(
   page: Pick<Page, 'setContent' | 'waitForNetworkIdle'>,
@@ -106,7 +163,6 @@ export async function renderArtifactBodyHtml(
     }
     return String(await page.evaluate(evaluation));
   } finally {
-    if (browser) await browser.close();
-    await rm(userDataDir, { recursive: true, force: true });
+    await cleanupExportBrowser(browser, userDataDir);
   }
 }

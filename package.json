@@ -30,6 +30,7 @@
     "docs:build": "pnpm --filter open-codesign-website build",
     "docs:preview": "pnpm --filter open-codesign-website preview",
     "smoke": "tsx scripts/smoke-models.ts",
+    "eval:harness": "tsx scripts/eval-harness.ts",
     "changeset": "changeset",
     "version-packages": "changeset version",
     "release": "turbo run build && changeset publish",

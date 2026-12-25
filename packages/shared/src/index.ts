@@ -74,6 +74,8 @@ export {
   type DesignMdFinding,
   type DesignMdFindingSeverity,
   type DesignMdFrontmatter,
+  type DesignSystemHintResult,
+  extractDesignSystemHint,
   formatDesignMdForPrompt,
   parseDesignMd,
   serializeDesignMd,
@@ -152,42 +154,6 @@ export const ChatMessage = z
   })
   .strict();
 export type ChatMessage = z.infer<typeof ChatMessage>;
-
-export const DesignRunPreferenceMode = z.enum(['yes', 'no', 'auto']);
-export type DesignRunPreferenceMode = z.infer<typeof DesignRunPreferenceMode>;
-export const DesignRunPreferenceProvenance = z.enum(['explicit', 'inferred', 'default']);
-export type DesignRunPreferenceProvenance = z.infer<typeof DesignRunPreferenceProvenance>;
-export const DesignRunPreferenceConfidence = z.enum(['high', 'medium', 'low']);
-export type DesignRunPreferenceConfidence = z.infer<typeof DesignRunPreferenceConfidence>;
-export const DesignRunPreferenceRoutingEntry = z
-  .object({
-    provenance: DesignRunPreferenceProvenance,
-    confidence: DesignRunPreferenceConfidence,
-    reason: z.string().optional(),
-  })
-  .strict();
-export type DesignRunPreferenceRoutingEntry = z.infer<typeof DesignRunPreferenceRoutingEntry>;
-export const DesignRunPreferenceRouting = z
-  .object({
-    tweaks: DesignRunPreferenceRoutingEntry.optional(),
-    bitmapAssets: DesignRunPreferenceRoutingEntry.optional(),
-    reusableSystem: DesignRunPreferenceRoutingEntry.optional(),
-    visualDirection: DesignRunPreferenceRoutingEntry.optional(),
-  })
-  .strict();
-export type DesignRunPreferenceRouting = z.infer<typeof DesignRunPreferenceRouting>;
-
-export const DesignRunPreferencesV1 = z
-  .object({
-    schemaVersion: z.literal(1),
-    tweaks: DesignRunPreferenceMode,
-    bitmapAssets: DesignRunPreferenceMode,
-    reusableSystem: DesignRunPreferenceMode,
-    visualDirection: z.enum(['editorial', 'professional', 'bold', 'custom']).optional(),
-    routing: DesignRunPreferenceRouting.optional(),
-  })
-  .strict();
-export type DesignRunPreferencesV1 = z.infer<typeof DesignRunPreferencesV1>;
 
 export const LocalInputFile = z
   .object({
@@ -384,8 +350,6 @@ export {
   ReasoningLevelSchema,
   resolveProviderCapabilities,
   SecretRef,
-  STORED_DESIGN_SYSTEM_SCHEMA_VERSION,
-  StoredDesignSystem,
   SUPPORTED_ONBOARDING_PROVIDERS,
   ThinkingLevelMapSchema,
   toPersistedV3,
@@ -687,6 +651,7 @@ export interface RecordRendererErrorResult {
 export * from './design-system-library';
 export type {
   EditmodeBlock,
+  EditmodeSpanInspection,
   EditmodeTokens,
   EditmodeTokenValue,
   TokenSchemaEntry,
@@ -694,6 +659,7 @@ export type {
 } from './editmode';
 export {
   ensureEditmodeMarkers,
+  inspectEditmodeSpan,
   normalizeLegacyEditmodeBlock,
   parseEditmodeBlock,
   parseTweakSchema,
@@ -701,12 +667,16 @@ export {
   replaceTweakSchema,
 } from './editmode';
 export {
+  formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,
   nextLocalMidnight,
   summarizeUsageBudget,
+  totalInputUsageTokens,
+  totalUsageTokens,
   type UsageBudget,
   type UsageRecord,
   type UsageTotals,
+  usageCacheHitRate,
 } from './usage-budget';
 export * from './web-research';

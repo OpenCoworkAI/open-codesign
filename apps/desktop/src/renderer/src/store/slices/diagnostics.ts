@@ -47,6 +47,17 @@ export function makeDiagnosticsSlice(set: SetState, get: GetState): DiagnosticsS
         // pile up and cover the preview during a retry storm. Keep them sticky
         // but cap visible errors at 3 by dropping the oldest on overflow.
         if (toast.variant === 'error') {
+          // Remove an earlier passive duplicate before appending the newest error.
+          // Identical text can accompany actions with different targets.
+          if (next.action === undefined) {
+            toasts = toasts.filter(
+              (t) =>
+                t.variant !== 'error' ||
+                t.action !== undefined ||
+                t.title !== next.title ||
+                (t.description ?? '') !== (next.description ?? ''),
+            );
+          }
           const errors = toasts.filter((t) => t.variant === 'error');
           if (errors.length >= 3) {
             const oldestId = errors[0]?.id;

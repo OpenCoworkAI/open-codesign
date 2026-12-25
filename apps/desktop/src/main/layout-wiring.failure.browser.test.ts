@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LAYOUT_WARNING_SOURCE } from '@open-codesign/core';
 import { findSystemChrome } from '@open-codesign/exporters';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeRuntimeVerifier } from './done-verify';
+import { shutdownHeadlessBrowserPool } from './headless-browser-pool';
 import { inspectLayout } from './layout-probe';
 import { runPreview } from './preview-runtime';
 
@@ -29,6 +30,9 @@ describe.skipIf(!chromeAvailable)('a layout measurement that fails or is cancell
   afterEach(async () => {
     vi.mocked(inspectLayout).mockReset();
     await rm(workspace, { recursive: true, force: true });
+  });
+  afterAll(async () => {
+    await shutdownHeadlessBrowserPool();
   });
 
   it('is reported by done as a warning and does not fail the run', async () => {

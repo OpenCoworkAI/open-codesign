@@ -44,6 +44,23 @@ export function inferPreviewSourcePath(source: string): string {
   return DEFAULT_SOURCE_ENTRY;
 }
 
+export function workspaceBaseHrefForFile(input: {
+  designId: string | null | undefined;
+  workspacePath: string | null | undefined;
+  filePath: string | null | undefined;
+}): string | undefined {
+  if (!input.designId || !input.workspacePath) return undefined;
+  const normalizedPath = (input.filePath ?? '').replaceAll('\\', '/');
+  const slashIndex = normalizedPath.lastIndexOf('/');
+  const dir = slashIndex >= 0 ? normalizedPath.slice(0, slashIndex + 1) : '';
+  const encodedDir = dir
+    .split('/')
+    .filter((segment) => segment.length > 0)
+    .map(encodeURIComponent)
+    .join('/');
+  return `workspace://${input.designId}/${encodedDir}${encodedDir.length > 0 ? '/' : ''}`;
+}
+
 function looksLikeJsxModule(source: string): boolean {
   return (
     /\bReactDOM\.createRoot\s*\(/.test(source) ||
