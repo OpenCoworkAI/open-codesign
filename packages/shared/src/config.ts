@@ -727,7 +727,7 @@ export const PROVIDER_SHORTLIST: Record<SupportedOnboardingProvider, ProviderSho
   atlascloud: {
     provider: 'atlascloud',
     label: 'Atlas Cloud',
-    keyHelpUrl: 'https://atlascloud.ai/',
+    keyHelpUrl: 'https://atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=open-codesign',
     primary: ['qwen/qwen3.5-flash', 'deepseek-ai/deepseek-v4-pro'],
     defaultPrimary: 'qwen/qwen3.5-flash',
   },
