@@ -746,6 +746,8 @@ const REGISTRY: Record<Locale, Record<string, ExampleContent>> = {
   es: esExamples,
   'pt-BR': ptBRExamples,
   'zh-CN': zhCNExamples,
+  // Example prompts are not translated yet; Arabic UI uses the English set.
+  'ar-EG': enExamples,
 };
 
 function getRegistry(locale: string | undefined): Record<string, ExampleContent> {

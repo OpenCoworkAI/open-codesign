@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 
 const noDragStyle = { WebkitAppRegion: 'no-drag' } as CSSProperties;
 
-const LOCALE_CYCLE: Locale[] = ['en', 'es', 'pt-BR', 'zh-CN'];
+const LOCALE_CYCLE: Locale[] = ['en', 'es', 'pt-BR', 'zh-CN', 'ar-EG'];
 
 function nextLocale(locale: Locale): Locale {
   const i = LOCALE_CYCLE.indexOf(locale);
@@ -17,6 +17,7 @@ function localeLabel(locale: Locale): string {
   if (locale === 'zh-CN') return 'ZH';
   if (locale === 'pt-BR') return 'PT';
   if (locale === 'es') return 'ES';
+  if (locale === 'ar-EG') return 'AR';
   return 'EN';
 }
 
