@@ -1602,7 +1602,7 @@
       "modelIdShape": "معرّف النموذج المحدد يتضمن بادئة مزوّد لا تقبلها هذه النقطة النهائية.",
       "generationTimeout": "وصل الإنشاء إلى المهلة المحددة قبل انتهاء النموذج.",
       "contextWindowExceeded": "نص النظام والأدوات والطلب الحالي يحتاجون إلى رموز أكثر مما يسمح به نافذة سياق النموذج.",
-      "relayStreamingBug": "قد يتعامل البوابة بشكل خاطئ مع أحداث SSE لواجهة برمجة تطبيقات OpenAI Responses (إصدارات أقدم من sub2api / claude2api / anyrouter تقطع التدفق قبل الأوانly).",
+      "relayStreamingBug": "قد تتعامل البوابة بشكل خاطئ مع أحداث SSE لواجهة برمجة تطبيقات OpenAI Responses (إصدارات أقدم من sub2api / claude2api / anyrouter تقطع التدفق قبل الأوان).",
       "transportInterrupted": "انقطع اتصال المزوّد قبل اكتمال الدور. عادةً ما يكون هذا مهلة بوابة أو انقطاعًا في الشبكة.",
       "referenceUrlInvalid": "عنوان URL المرجعي غير صالح أو غير مدعوم.",
       "referenceUrlFetchFailed": "لم يتم جلب عنوان URL المرجعي.",
