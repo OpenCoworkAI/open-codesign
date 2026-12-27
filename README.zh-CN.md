@@ -119,7 +119,7 @@
 ## 你能得到什么
 
 ### 模型与提供商
-- **统一 BYOK 模型接入**：支持 Anthropic、OpenAI、Google Gemini、DeepSeek、Kimi、GLM、OpenRouter、SiliconFlow、Atlas Cloud、LLMTR、LiteLLM Gateway、Opper、本地 Ollama 以及任意 OpenAI 兼容中转（支持无 Key 的 IP 白名单网关）。
+- **统一 BYOK 模型接入**：支持 Anthropic、OpenAI、Google Gemini、DeepSeek、Kimi、GLM、OpenRouter、SiliconFlow、Atlas Cloud、LLMTR、LiteLLM Gateway、Opper、Requesty、本地 Ollama 以及任意 OpenAI 兼容中转（支持无 Key 的 IP 白名单网关）。
 - **一键导入与订阅登录**：一键带入 Claude Code / Codex 的 API Key 配置，或直接使用 ChatGPT Plus / Pro / Team 订阅登录调用 Codex 模型。
 - **动态模型目录与连接诊断**：展示真实模型列表，支持按 provider 配置 `thinkingLevelMap` 推理档位映射，并通过真实生成契约校验连通性。
 
