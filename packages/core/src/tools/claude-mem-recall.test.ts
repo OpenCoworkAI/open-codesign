@@ -1,7 +1,4 @@
-import {
-  CLAUDE_MEM_HTTP_SCHEMA_VERSION,
-  type ClaudeMemRecallHost,
-} from '@open-codesign/shared';
+import { CLAUDE_MEM_HTTP_SCHEMA_VERSION, type ClaudeMemRecallHost } from '@open-codesign/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { makeClaudeMemRecallTool } from './claude-mem-recall';
 

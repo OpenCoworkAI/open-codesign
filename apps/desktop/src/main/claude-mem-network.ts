@@ -431,9 +431,7 @@ export function validateJsonStructure(rawText: string): void {
         if (c >= 48 && c <= 57) {
           intDigits += 1;
           if (intDigits > CLAUDE_MEM_MAX_JSON_INT_DIGITS) {
-            throw new Error(
-              `JSON integer exceeds ${CLAUDE_MEM_MAX_JSON_INT_DIGITS} digits limit.`,
-            );
+            throw new Error(`JSON integer exceeds ${CLAUDE_MEM_MAX_JSON_INT_DIGITS} digits limit.`);
           }
           j += 1;
         } else {
@@ -933,7 +931,10 @@ export function createClaudeMemRecallHost(
     const targetUrl = new URL(pathAndQuery, baseUrl);
     const host = targetUrl.hostname.replace(/^\[|\]$/g, '');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error('Claude-Mem request timed out.')), timeoutMs);
+    const timer = setTimeout(
+      () => controller.abort(new Error('Claude-Mem request timed out.')),
+      timeoutMs,
+    );
 
     const onCallerAbort = () => {
       controller.abort(signal?.reason ?? new Error('Claude-Mem request aborted.'));
@@ -958,115 +959,117 @@ export function createClaudeMemRecallHost(
         pinnedAddress = addresses[0];
       }
 
-      return await new Promise<{ status: number; data: unknown }>((resolvePromise, rejectPromise) => {
-        const sendRequest =
-          deps.request ?? (targetUrl.protocol === 'https:' ? httpsRequest : httpRequest);
+      return await new Promise<{ status: number; data: unknown }>(
+        (resolvePromise, rejectPromise) => {
+          const sendRequest =
+            deps.request ?? (targetUrl.protocol === 'https:' ? httpsRequest : httpRequest);
 
-        const headers: Record<string, string | number> = {
-          Accept: 'application/json',
-          'Accept-Encoding': 'gzip, deflate, identity',
-          Connection: 'close',
-          'User-Agent': CLAUDE_MEM_USER_AGENT,
-        };
-        if (init.body !== undefined) {
-          headers['Content-Type'] = 'application/json';
-          headers['Content-Length'] = Buffer.byteLength(init.body, 'utf8');
-        }
-        if (init.includeAuth && authToken !== undefined) {
-          headers['Authorization'] = `Bearer ${authToken}`;
-        }
-
-        const pinned = pinnedAddress;
-        const reqOptions: RequestOptions = {
-          method: init.method,
-          agent: false,
-          signal: controller.signal,
-          headers,
-          ...(pinned
-            ? {
-                lookup: (_hostname, lookupOpts, cb) => {
-                  if (lookupOpts.all) {
-                    cb(null, [{ address: pinned.address, family: pinned.family }]);
-                  } else {
-                    cb(null, pinned.address, pinned.family);
-                  }
-                },
-              }
-            : {}),
-        };
-
-        const req = sendRequest(targetUrl, reqOptions, (response) => {
-          const status = response.statusCode ?? 0;
-          if (status >= 300 && status < 400) {
-            response.destroy();
-            req.destroy();
-            rejectPromise(new Error(`Redirect responses (${status}) are refused.`));
-            return;
+          const headers: Record<string, string | number> = {
+            Accept: 'application/json',
+            'Accept-Encoding': 'gzip, deflate, identity',
+            Connection: 'close',
+            'User-Agent': CLAUDE_MEM_USER_AGENT,
+          };
+          if (init.body !== undefined) {
+            headers['Content-Type'] = 'application/json';
+            headers['Content-Length'] = Buffer.byteLength(init.body, 'utf8');
+          }
+          if (init.includeAuth && authToken !== undefined) {
+            headers['Authorization'] = `Bearer ${authToken}`;
           }
 
-          let expectedContentLength: number | null = null;
-          try {
-            expectedContentLength = parseContentLengthHeader(response.headers['content-length']);
-          } catch (err) {
-            response.destroy();
-            req.destroy();
-            rejectPromise(err instanceof Error ? err : new Error(String(err)));
-            return;
-          }
-
-          const chunks: Buffer[] = [];
-          let wireTotal = 0;
-          let settled = false;
-
-          const fail = (err: Error) => {
-            if (settled) {
-              return;
-            }
-            settled = true;
-            response.destroy();
-            req.destroy();
-            rejectPromise(err);
+          const pinned = pinnedAddress;
+          const reqOptions: RequestOptions = {
+            method: init.method,
+            agent: false,
+            signal: controller.signal,
+            headers,
+            ...(pinned
+              ? {
+                  lookup: (_hostname, lookupOpts, cb) => {
+                    if (lookupOpts.all) {
+                      cb(null, [{ address: pinned.address, family: pinned.family }]);
+                    } else {
+                      cb(null, pinned.address, pinned.family);
+                    }
+                  },
+                }
+              : {}),
           };
 
-          response.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))));
-          response.on('data', (chunk: Buffer) => {
-            wireTotal += chunk.length;
-            if (wireTotal > CLAUDE_MEM_MAX_RESPONSE_BYTES) {
-              fail(new Error(`Wire response exceeded ${CLAUDE_MEM_MAX_RESPONSE_BYTES} bytes.`));
+          const req = sendRequest(targetUrl, reqOptions, (response) => {
+            const status = response.statusCode ?? 0;
+            if (status >= 300 && status < 400) {
+              response.destroy();
+              req.destroy();
+              rejectPromise(new Error(`Redirect responses (${status}) are refused.`));
               return;
             }
-            chunks.push(chunk);
-          });
-          response.on('end', () => {
-            if (settled) {
-              return;
-            }
-            settled = true;
-            try {
-              if (expectedContentLength !== null && wireTotal !== expectedContentLength) {
-                throw new Error(
-                  `Response length mismatch: expected ${expectedContentLength} bytes, got ${wireTotal}.`,
-                );
-              }
-              const rawBuffer = Buffer.concat(chunks, wireTotal);
-              const decoded = decodeClaudeMemBody(
-                rawBuffer,
-                response.headers['content-encoding'],
-              );
-              const data = parseSafeClaudeMemJson(decoded);
-              resolvePromise({ status, data });
-            } catch (err) {
-              rejectPromise(err instanceof Error ? err : new Error(String(err)));
-            }
-          });
-        });
 
-        req.on('error', (err) => rejectPromise(err));
-        if (init.body !== undefined) {
-          req.write(init.body, 'utf8');
-        }
-        req.end();
-      });
+            let expectedContentLength: number | null = null;
+            try {
+              expectedContentLength = parseContentLengthHeader(response.headers['content-length']);
+            } catch (err) {
+              response.destroy();
+              req.destroy();
+              rejectPromise(err instanceof Error ? err : new Error(String(err)));
+              return;
+            }
+
+            const chunks: Buffer[] = [];
+            let wireTotal = 0;
+            let settled = false;
+
+            const fail = (err: Error) => {
+              if (settled) {
+                return;
+              }
+              settled = true;
+              response.destroy();
+              req.destroy();
+              rejectPromise(err);
+            };
+
+            response.on('error', (err) => {
+              fail(err instanceof Error ? err : new Error(String(err)));
+            });
+            response.on('data', (chunk: Buffer) => {
+              wireTotal += chunk.length;
+              if (wireTotal > CLAUDE_MEM_MAX_RESPONSE_BYTES) {
+                fail(new Error(`Wire response exceeded ${CLAUDE_MEM_MAX_RESPONSE_BYTES} bytes.`));
+                return;
+              }
+              chunks.push(chunk);
+            });
+            response.on('end', () => {
+              if (settled) {
+                return;
+              }
+              settled = true;
+              try {
+                if (expectedContentLength !== null && wireTotal !== expectedContentLength) {
+                  throw new Error(
+                    `Response length mismatch: expected ${expectedContentLength} bytes, got ${wireTotal}.`,
+                  );
+                }
+                const rawBuffer = Buffer.concat(chunks, wireTotal);
+                const contentEncoding = response.headers['content-encoding'];
+                const decoded = decodeClaudeMemBody(rawBuffer, contentEncoding);
+                const data = parseSafeClaudeMemJson(decoded);
+                resolvePromise({ status, data });
+              } catch (err) {
+                rejectPromise(err instanceof Error ? err : new Error(String(err)));
+              }
+            });
+          });
+
+          req.on('error', (err) => rejectPromise(err));
+          if (init.body !== undefined) {
+            req.write(init.body, 'utf8');
+          }
+          req.end();
+        },
+      );
     } finally {
       clearTimeout(timer);
       if (signal) {

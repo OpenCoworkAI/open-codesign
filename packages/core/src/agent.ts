@@ -94,12 +94,12 @@ import { composeSystemPrompt } from './prompts/index.js';
 import { collectResourceManifest } from './resource-manifest.js';
 import { assertFinalizationGate, cloneResourceState } from './resource-state.js';
 import { createToolLoopGuard } from './tool-loop-guard.js';
+import { CLAUDE_MEM_RECALL_GUIDANCE } from './tools/claude-mem-recall.js';
 import type { DoneDetails, DoneRuntimeVerifier } from './tools/done.js';
 import type { ExploreContextUsage } from './tools/explore-context.js';
 import type { GenerateImageAssetFn } from './tools/generate-image-asset.js';
 import type { TextEditorFsCallbacks } from './tools/text-editor.js';
 import type { JudgeVisualParityFn, RenderUiKitFn } from './tools/verify-ui-kit-visual-parity.js';
-import { CLAUDE_MEM_RECALL_GUIDANCE } from './tools/claude-mem-recall.js';
 import { WEB_RESEARCH_GUIDANCE } from './tools/web-research.js';
 
 export {
