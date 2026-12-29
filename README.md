@@ -119,7 +119,7 @@ An open-source, desktop-native alternative to Claude Design, v0, Lovable, and Fi
 ## What you get
 
 ### Models and providers
-- **Unified BYOK provider model** — Anthropic, OpenAI, Google Gemini, DeepSeek, Kimi, GLM, OpenRouter, SiliconFlow, Atlas Cloud, LLMTR, LiteLLM Gateway, Opper, local Ollama, or any OpenAI-compatible relay (including keyless IP-allowlisted endpoints).
+- **Unified BYOK provider model** — Anthropic, OpenAI, Google Gemini, DeepSeek, Kimi, GLM, OpenRouter, SiliconFlow, Atlas Cloud, LLMTR, WorldRouter, LiteLLM Gateway, Opper, local Ollama, or any OpenAI-compatible relay (including keyless IP-allowlisted endpoints).
 - **One-click import and sign-in** — import existing Claude Code or Codex API-key configs without copy-pasting, or sign in directly with a ChatGPT Plus / Pro / Team subscription for Codex models.
 - **Dynamic model catalog & diagnostics** — real provider model lists, custom per-provider `thinkingLevelMap` for reasoning endpoints, and real generation-contract connection tests.
 
@@ -201,7 +201,7 @@ After each stable tag push, CI syncs SHAs back into `packaging/` and publishes d
 On first launch, Open CoDesign opens Settings. Pick the path that matches how you already use models:
 
 - **ChatGPT subscription** — sign in with ChatGPT to use Codex models without pasting an API key.
-- **API key** — paste Anthropic (`sk-ant-...`), OpenAI (`sk-...`), Google Gemini, DeepSeek, OpenRouter, SiliconFlow, Atlas Cloud, LLMTR, LiteLLM, or another supported provider key.
+- **API key** — paste Anthropic (`sk-ant-...`), OpenAI (`sk-...`), Google Gemini, DeepSeek, OpenRouter, SiliconFlow, Atlas Cloud, LLMTR, WorldRouter, LiteLLM, or another supported provider key.
 - **Local / keyless** — use Ollama or an IP-allowlisted OpenAI-compatible gateway.
 
 Credentials stay in `~/.config/open-codesign/config.toml` (encrypted via OS `safeStorage` when available) and the local ChatGPT OAuth token store. Nothing leaves your machine except requests to the model provider you choose.

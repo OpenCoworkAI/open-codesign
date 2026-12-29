@@ -119,7 +119,7 @@
 ## 你能得到什么
 
 ### 模型与提供商
-- **统一 BYOK 模型接入**：支持 Anthropic、OpenAI、Google Gemini、DeepSeek、Kimi、GLM、OpenRouter、SiliconFlow、Atlas Cloud、LLMTR、LiteLLM Gateway、Opper、本地 Ollama 以及任意 OpenAI 兼容中转（支持无 Key 的 IP 白名单网关）。
+- **统一 BYOK 模型接入**：支持 Anthropic、OpenAI、Google Gemini、DeepSeek、Kimi、GLM、OpenRouter、SiliconFlow、Atlas Cloud、LLMTR、WorldRouter、LiteLLM Gateway、Opper、本地 Ollama 以及任意 OpenAI 兼容中转（支持无 Key 的 IP 白名单网关）。
 - **一键导入与订阅登录**：一键带入 Claude Code / Codex 的 API Key 配置，或直接使用 ChatGPT Plus / Pro / Team 订阅登录调用 Codex 模型。
 - **动态模型目录与连接诊断**：展示真实模型列表，支持按 provider 配置 `thinkingLevelMap` 推理档位映射，并通过真实生成契约校验连通性。
 
@@ -201,7 +201,7 @@ scoop install opencoworkai/open-codesign
 首次启动时，Open CoDesign 会打开设置页，按你已有的入口选择即可：
 
 - **ChatGPT 订阅登录**：直接登录 ChatGPT 使用 Codex 模型，无需粘贴 API Key。
-- **API Key**：填入 Anthropic（`sk-ant-...`）、OpenAI（`sk-...`）、Google Gemini、DeepSeek、OpenRouter、SiliconFlow、Atlas Cloud、LLMTR、LiteLLM 或其他支持的 provider key。
+- **API Key**：填入 Anthropic（`sk-ant-...`）、OpenAI（`sk-...`）、Google Gemini、DeepSeek、OpenRouter、SiliconFlow、Atlas Cloud、LLMTR、WorldRouter、LiteLLM 或其他支持的 provider key。
 - **本地 / 无 Key**：使用 Ollama，或配置 IP 白名单的 OpenAI 兼容网关。
 
 凭证保存在 `~/.config/open-codesign/config.toml`（系统支持时使用 OS `safeStorage` 加密）以及本地 ChatGPT OAuth token store 中。除你指定的模型请求外，数据不会离开本机。
