@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -179,11 +179,78 @@ export const Frame = 'user-custom-body';
     expect(repaired).toContain("export const Frame = 'user-custom-body';");
   });
 
+  it('skips copying and repair-scanning brand-refs/*/App.jsx while keeping DESIGN.md', async () => {
+    const source = path.join(root, 'bundle', 'templates');
+    mkdirSync(path.join(source, 'brand-refs', 'ibm'), { recursive: true });
+    writeFileSync(path.join(source, 'brand-refs', 'ibm', 'DESIGN.md'), '---\nname: IBM\n---\n');
+    writeFileSync(
+      path.join(source, 'brand-refs', 'ibm', 'App.jsx'),
+      'const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"accent":"#0f62fe"}/*EDITMODE-END*/;\nexport default function App(){return <div/>;}',
+    );
+
+    const userData = path.join(root, 'user');
+    mkdirSync(userData, { recursive: true });
+
+    const first = await ensureUserTemplates(userData, source);
+    expect(first.action).toBe('seeded');
+    expect(existsSync(path.join(userData, 'templates', 'brand-refs', 'ibm', 'DESIGN.md'))).toBe(
+      true,
+    );
+    expect(existsSync(path.join(userData, 'templates', 'brand-refs', 'ibm', 'App.jsx'))).toBe(
+      false,
+    );
+
+    // Even if a pre-existing user copy of brand-refs/*/App.jsx exists with a legacy
+    // EDITMODE block, repair scanning must skip it.
+    const legacyBoard =
+      "const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ { accent: '#0f62fe', } /*EDITMODE-END*/;\nfunction App(){return <div/>;}";
+    writeFileSync(path.join(userData, 'templates', 'brand-refs', 'ibm', 'App.jsx'), legacyBoard);
+    const second = await ensureUserTemplates(userData, source);
+    expect(second).toMatchObject({ action: 'skipped', copiedFiles: 0, updatedFiles: 0 });
+    expect(
+      readFileSync(path.join(userData, 'templates', 'brand-refs', 'ibm', 'App.jsx'), 'utf8'),
+    ).toBe(legacyBoard);
+  });
+
   it('reports missing-source when the bundle dir does not exist', async () => {
     const userData = path.join(root, 'user');
     mkdirSync(userData, { recursive: true });
     const result = await ensureUserTemplates(userData, null);
     expect(result.action).toBe('missing-source');
+  });
+
+  it('upgrades an older v0.2.2-like template tree with new protocol and chart-export skills', async () => {
+    const bundled = path.resolve(__dirname, '../../resources/templates');
+    const userData = path.join(root, 'user-legacy');
+    const legacySkills = path.join(userData, 'templates', 'skills');
+    mkdirSync(legacySkills, { recursive: true });
+    // Simulate v0.2.2 copies of chart-rendering.md and pitch-deck.md lacking data-pptx-chart.
+    writeFileSync(
+      path.join(legacySkills, 'chart-rendering.md'),
+      '---\nschemaVersion: 1\nname: chart-rendering\ndescription: legacy chart skill\n---\nNo PPTX chart schema here.\n',
+    );
+    writeFileSync(
+      path.join(legacySkills, 'pitch-deck.md'),
+      '---\nschemaVersion: 1\nname: pitch-deck\ndescription: legacy deck skill\n---\nNo PPTX chart schema here.\n',
+    );
+
+    const result = await ensureUserTemplates(userData, bundled);
+    expect(result.action).toBe('merged');
+    // Existing non-allowlisted files stay untouched.
+    expect(readFileSync(path.join(legacySkills, 'chart-rendering.md'), 'utf8')).toContain(
+      'No PPTX chart schema here.',
+    );
+    // Newly shipped skills are installed so upgraded users have the full contracts.
+    const pptxCharts = readFileSync(path.join(legacySkills, 'editable-pptx-charts.md'), 'utf8');
+    expect(pptxCharts).toContain('data-pptx-chart');
+    expect(pptxCharts).toContain('holeSize');
+    expect(pptxCharts).toContain("barDirection: 'horizontal'");
+    expect(readFileSync(path.join(legacySkills, 'editmode-protocol.md'), 'utf8')).toContain(
+      '/*EDITMODE-BEGIN*/',
+    );
+    expect(readFileSync(path.join(legacySkills, 'slide-research.md'), 'utf8')).toContain(
+      'data-slide-id',
+    );
   });
 });
 

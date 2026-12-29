@@ -7,7 +7,7 @@
  * happens through resource manifests plus `skill()` / `scaffold()` tool calls.
  */
 
-import { composeFull, type PromptFeatureProfile } from './compose-full.js';
+import { composeFull } from './compose-full.js';
 
 export { PROMPT_SECTION_FILES, PROMPT_SECTIONS } from './sections/loader.js';
 
@@ -26,20 +26,18 @@ export interface PromptComposeOptions {
   userPrompt?: string | undefined;
   /** Resource-manifest sections to append. These are short indexes, not bodies. */
   resources?: string[] | undefined;
-  /** Host-routed optional feature profile, usually derived from preflight ask answers. */
-  featureProfile?: PromptFeatureProfile | undefined;
 }
 
 /**
- * Assembles the system prompt from section constants according to the requested
- * generation mode.
+ * Assembles the static system prompt from section constants according to the
+ * requested generation mode.
  *
- * Brand tokens and other user-filesystem data are intentionally excluded here.
- * They are passed as untrusted user-role content in the message array to prevent
- * prompt injection attacks from adversarial codebase content.
+ * Dynamic turn state (DESIGN.md, brand tokens, memory, and other volatile
+ * context) is intentionally excluded here so the system prompt stays
+ * byte-identical across turns under fixed host capabilities.
  */
 export function composeSystemPrompt(opts: PromptComposeOptions): string {
-  const sections = composeFull(opts.mode, opts.featureProfile);
+  const sections = composeFull(opts.mode);
 
   if (opts.resources?.length) {
     sections.push(opts.resources.join('\n\n---\n\n'));

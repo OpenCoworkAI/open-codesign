@@ -13,6 +13,13 @@ const setContentMock = vi.fn();
 const pdfMock = vi.fn();
 const closeMock = vi.fn();
 const evaluateMock = vi.fn();
+const { rmMock } = vi.hoisted(() => ({ rmMock: vi.fn() }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  rmMock.mockImplementation(actual.rm);
+  return { ...actual, rm: rmMock };
+});
 
 vi.mock('puppeteer-core', () => ({
   default: { launch: launchMock },
@@ -191,6 +198,82 @@ describe('exportPdf', () => {
           footerTemplate: '<span class="pageNumber"></span>',
         }),
       );
+    },
+    CHROME_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'snapshots canvases before slide-deck DOM cloning even without motion stages (#29)',
+    async () => {
+      evaluateMock.mockClear();
+      const callTags: string[] = [];
+      evaluateMock.mockImplementation(async (script: unknown) => {
+        if (typeof script === 'function') {
+          const src = script.toString();
+          if (src.includes('__codesign_video__')) {
+            callTags.push('settle-motion');
+            return [];
+          }
+          if (src.includes('data-codesign-canvas-snapshot')) {
+            callTags.push('snapshot-canvases');
+            return undefined;
+          }
+        }
+        if (typeof script === 'string' && script.includes('findSingleActiveDeck')) {
+          callTags.push('prepare-deck');
+          return { pageCount: 2, width: 1280, height: 720 };
+        }
+        return 2400;
+      });
+      const { exportPdf } = await import('./pdf');
+      try {
+        await exportPdf(
+          '<section><canvas></canvas></section><section><canvas></canvas></section>',
+          join(tempDir, 'canvas-deck.pdf'),
+          { chromePath: '/tmp/fake-chrome' },
+        );
+        expect(callTags).toEqual(['settle-motion', 'snapshot-canvases', 'prepare-deck']);
+      } finally {
+        evaluateMock.mockResolvedValue(2400);
+      }
+    },
+    CHROME_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'keeps a saved PDF and removes profile when browser.close() or rm() fails (#27)',
+    async () => {
+      closeMock.mockRejectedValueOnce(new Error('close failed'));
+      rmMock.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+      const { exportPdf } = await import('./pdf');
+      const dest = join(tempDir, 'cleanup-resilient.pdf');
+
+      const result = await exportPdf('<p>x</p>', dest, { chromePath: '/tmp/fake-chrome' });
+      expect(result).toEqual({ bytes: fakePdfBytes.length, path: dest });
+      expect(rmMock).toHaveBeenCalledWith(expect.stringContaining('codesign-pdf-'), {
+        recursive: true,
+        force: true,
+      });
+    },
+    CHROME_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'preserves the original PDF export error when browser.close() and rm() also fail (#27)',
+    async () => {
+      pdfMock.mockRejectedValueOnce(new Error('print failed'));
+      closeMock.mockRejectedValueOnce(new Error('close failed'));
+      rmMock.mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EPERM' }));
+      const { exportPdf } = await import('./pdf');
+
+      await expect(
+        exportPdf('<p>x</p>', join(tempDir, 'cleanup-mask.pdf'), {
+          chromePath: '/tmp/fake-chrome',
+        }),
+      ).rejects.toMatchObject({
+        code: 'EXPORTER_PDF_FAILED',
+        message: 'PDF export failed: print failed',
+      });
     },
     CHROME_TEST_TIMEOUT_MS,
   );

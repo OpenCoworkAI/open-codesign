@@ -244,10 +244,11 @@ export function triggerAutoRenameIfFirst(
   get: GetState,
   isFirstPrompt: boolean,
   prompt: string,
+  designId?: string | null,
 ): void {
   if (!isFirstPrompt) return;
-  const designId = get().currentDesignId;
-  if (designId) void maybeAutoRename(get, designId, prompt);
+  const targetDesignId = designId !== undefined ? designId : get().currentDesignId;
+  if (targetDesignId) void maybeAutoRename(get, targetDesignId, prompt);
 }
 
 // Re-export SetState usage marker so module surface is explicit.

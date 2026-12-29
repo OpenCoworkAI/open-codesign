@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -121,5 +121,49 @@ describe('json design store', () => {
     expect(managed?.previewMode).toBe('managed-file');
     expect(managed?.previewUrl).toBe('http://localhost:5173/');
     expect(getDesign(db, design.id)?.previewUrl).toBe('http://localhost:5173/');
+  });
+
+  it('caches repeated disk reads and invalidates on local or external writes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'codesign-json-store-cache-'));
+    try {
+      const storePath = path.join(root, 'design-store.json');
+      const dbA = initSnapshotsDb(storePath);
+      const dbB = initSnapshotsDb(storePath);
+      const design = createDesign(dbA, 'Cached design');
+
+      expect(getDesign(dbB, design.id)?.name).toBe('Cached design');
+
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(getDesign(dbA, design.id)?.name).toBe('Cached design');
+        expect(listDesigns(dbA).map((row) => row.id)).toEqual([design.id]);
+        expect(getDesign(dbB, design.id)?.name).toBe('Cached design');
+        expect(parseSpy).not.toHaveBeenCalled();
+
+        // Caller mutations on returned copies must not corrupt the cached store.
+        const copy = getDesign(dbA, design.id);
+        if (copy) copy.name = 'Mutated locally';
+        expect(getDesign(dbA, design.id)?.name).toBe('Cached design');
+
+        // Mutations via one handle invalidate other handles pointing to the same file.
+        updateDesignPreview(dbA, design.id, 'connected-url', 'http://localhost:3000/');
+        expect(getDesign(dbB, design.id)?.previewUrl).toBe('http://localhost:3000/');
+
+        // External file edits invalidate the cache via stat stamp.
+        const raw = JSON.parse(await readFile(storePath, 'utf8')) as {
+          schemaVersion: 1;
+          designs: Array<{ id: string; name: string }>;
+          snapshots: unknown[];
+          diagnosticEvents: unknown[];
+        };
+        if (raw.designs[0]) raw.designs[0].name = 'Externally renamed';
+        await writeFile(storePath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+        expect(getDesign(dbA, design.id)?.name).toBe('Externally renamed');
+      } finally {
+        parseSpy.mockRestore();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -9,6 +9,13 @@ export interface InFlightGeneration {
   startedAt: number;
 }
 
+// Keep the standard AbortError for consumers while distinguishing Stop from shutdown.
+class UserCancelledGeneration extends DOMException {
+  constructor() {
+    super('This operation was aborted', 'AbortError');
+  }
+}
+
 export function cancelGenerationRequest(
   raw: unknown,
   inFlight: Map<string, AbortController>,
@@ -26,7 +33,7 @@ export function cancelGenerationRequest(
   const controller = inFlight.get(raw);
   if (!controller) return;
 
-  controller.abort();
+  controller.abort(new UserCancelledGeneration());
   // Abort requests cancellation; only the owning run's finally releases ownership.
   logIpc.info('generate.cancelled', { id: raw });
 }
@@ -190,4 +197,13 @@ export function extractGenerationTimeoutError(signal: AbortSignal): CodesignErro
     return reason;
   }
   return null;
+}
+
+export function shouldRecordDiagnosticError(err: unknown, signal?: AbortSignal): boolean {
+  return !(
+    err instanceof CodesignError &&
+    err.code === ERROR_CODES.PROVIDER_ABORTED &&
+    signal?.aborted &&
+    signal.reason instanceof UserCancelledGeneration
+  );
 }

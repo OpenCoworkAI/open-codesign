@@ -11,11 +11,47 @@
  */
 
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
+import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { DEFAULT_SOURCE_ENTRY } from '@open-codesign/shared';
 import { Type } from '@sinclair/typebox';
 
+export interface TextEditorImageViewResult {
+  mimeType: string;
+  base64: string;
+  bytes: number;
+  width?: number | undefined;
+  height?: number | undefined;
+  /** Set when a workspace image exists on disk/memory but failed strict visual validation. */
+  invalidReason?: string | undefined;
+}
+
+export interface TextEditorVirtualPageResult {
+  text: string;
+  numLines: number;
+  shownRange: [number, number];
+  truncated: boolean;
+  sourceLabel: string;
+}
+
 export interface TextEditorFsCallbacks {
   view(path: string): { content: string; numLines: number } | null;
+  /** Optional: load a validated, bounded workspace image for vision-capable models (Slice 5.4). */
+  viewImage?:
+    | ((
+        path: string,
+        opts?: { metadataOnly?: boolean },
+      ) => Promise<TextEditorImageViewResult | null> | TextEditorImageViewResult | null)
+    | undefined;
+  /** Optional: list workspace image paths available for on-demand visual reference viewing. */
+  listReferenceImages?: (() => string[]) | undefined;
+  /** Optional: read a bounded page from the per-run read-only extracted reference overlay (Slice 5.3). */
+  readVirtualPage?:
+    | ((path: string, viewRange?: [number, number]) => TextEditorVirtualPageResult | null)
+    | undefined;
+  /** Optional: returns true for reserved read-only overlay paths that must reject all writes. */
+  isReadOnlyPath?: ((path: string) => boolean) | undefined;
+  /** Optional: list relative descendants from the read-only overlay for editor directory views only. */
+  listVirtualDir?: ((dir: string) => string[]) | undefined;
   create(path: string, content: string): Promise<{ path: string }> | { path: string };
   strReplace(
     path: string,
@@ -53,11 +89,90 @@ export interface TextEditorDetails {
   result?: unknown;
 }
 
+export interface MakeTextEditorToolOptions {
+  /**
+   * Optional shared per-run full-file view counter map. Deleting a path entry
+   * (e.g. from `context-prune`'s `onFileViewEvicted` callback) re-enables one
+   * fresh full-file `view` after earlier copies are compacted out of context.
+   */
+  viewCountByPath?: Map<string, number> | undefined;
+  /**
+   * True only when the active model has confirmed vision capability
+   * (`modelSupportsConfirmedVision`). Enables multimodal `ImageContent`
+   * responses when `view(path)` targets a validated workspace image.
+   */
+  supportsVision?: boolean | undefined;
+}
+
+function imageDataUrlMetadata(dataUrl: string): { mimeType: string; bytes: number } | null {
+  const match = /^data:(image\/[^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  const mimeType = match[1] ?? 'image/unknown';
+  const base64 = (match[2] ?? '').replace(/\s+/g, '');
+  let len = base64.length;
+  if (len >= 2 && base64[len - 1] === '=' && base64[len - 2] === '=') len -= 2;
+  else if (len >= 1 && base64[len - 1] === '=') len -= 1;
+  return { mimeType, bytes: Math.floor((len * 3) / 4) };
+}
+
+function formatBinaryImageViewNotice(
+  path: string,
+  meta: {
+    mimeType: string;
+    bytes: number;
+    width?: number | undefined;
+    height?: number | undefined;
+  },
+): string {
+  const dims =
+    meta.width !== undefined && meta.height !== undefined ? `, ${meta.width}x${meta.height}` : '';
+  return [
+    `${path} is a binary image (${meta.mimeType}${dims}, ~${meta.bytes} bytes).`,
+    'Raw base64 data URLs are omitted from text view to protect the context budget.',
+    `Reference "${path}" directly in source or inspect rendered visuals with preview().`,
+  ].join('\n');
+}
+
+function formatVisualImageHeader(
+  path: string,
+  meta: {
+    mimeType: string;
+    bytes: number;
+    width?: number | undefined;
+    height?: number | undefined;
+  },
+): string {
+  const dims =
+    meta.width !== undefined && meta.height !== undefined ? `, ${meta.width}x${meta.height}` : '';
+  return `${path} (${meta.mimeType}${dims}, ${meta.bytes} bytes) — attached as visual reference.`;
+}
+
+function okWithContent(
+  content: Array<TextContent | ImageContent>,
+  details: TextEditorDetails,
+): AgentToolResult<TextEditorDetails> {
+  return { content, details };
+}
+
 function ok(text: string, details: TextEditorDetails): AgentToolResult<TextEditorDetails> {
   return {
     content: [{ type: 'text', text }],
     details,
   };
+}
+
+function readOnlyReferenceBlocked(
+  path: string,
+  command: 'create' | 'str_replace' | 'insert',
+): AgentToolResult<TextEditorDetails> {
+  return ok(
+    `Cannot ${command} "${path}": extracted reference files are read-only. Read them with view("${path}", view_range: [start, end]) and write your design files in the workspace root.`,
+    {
+      command,
+      path,
+      result: { blocked: true, reason: 'read_only_reference' },
+    },
+  );
 }
 
 function recoverableViewRequired(
@@ -138,6 +253,7 @@ function normalizeToolPath(rawPath: string): string {
 
 export function makeTextEditorTool(
   fs: TextEditorFsCallbacks,
+  opts: MakeTextEditorToolOptions = {},
 ): AgentTool<typeof TextEditorParams, TextEditorDetails> {
   // Per-run view budget: the full content of a file is returned on the FIRST
   // view of each path; subsequent views collapse to a short summary (line
@@ -145,7 +261,10 @@ export function makeTextEditorTool(
   // the agent's context window — re-viewing a 2000-line App.jsx four times
   // has blown the 1M-token limit in production. AGENTIC_TOOL_GUIDANCE already
   // asks the agent to "view once, then work from memory"; this enforces it.
-  const viewCountByPath = new Map<string, number>();
+  // When `context-prune` evicts all uncompacted copies of a full-file view,
+  // it removes the path from `viewCountByPath` so the agent can reload once.
+  const viewCountByPath = opts.viewCountByPath ?? new Map<string, number>();
+  const supportsVision = opts.supportsVision === true;
   const viewedFilePaths = new Set<string>();
   const changedThisRunPaths = new Set<string>();
   const failedExactEditCountByPath = new Map<string, number>();
@@ -173,8 +292,192 @@ export function makeTextEditorTool(
       const path = normalizeToolPath(params.path);
       switch (params.command) {
         case 'view': {
+          // Check per-run read-only extracted reference overlay first (always bounded/paged).
+          if (fs.readVirtualPage) {
+            let parsedRange: [number, number] | undefined;
+            if (params.view_range) {
+              const [rawStart, rawEnd] = params.view_range;
+              if (
+                typeof rawStart !== 'number' ||
+                typeof rawEnd !== 'number' ||
+                !Number.isFinite(rawStart) ||
+                !Number.isFinite(rawEnd)
+              ) {
+                throw new Error('view_range must be [startLine, endLine] as two finite numbers');
+              }
+              parsedRange = [rawStart, rawEnd];
+            }
+            const virtualPage = fs.readVirtualPage(path, parsedRange);
+            if (virtualPage !== null) {
+              return ok(virtualPage.text, {
+                command: 'view',
+                path,
+                result: {
+                  virtualReference: true,
+                  numLines: virtualPage.numLines,
+                  viewRange: virtualPage.shownRange,
+                  truncated: virtualPage.truncated,
+                  sourceLabel: virtualPage.sourceLabel,
+                },
+              });
+            }
+          }
           const file = fs.view(path);
+          const inlineBinaryImage = file !== null ? imageDataUrlMetadata(file.content) : null;
+
+          const tryViewWorkspaceImage =
+            async (): Promise<AgentToolResult<TextEditorDetails> | null> => {
+              if (!fs.viewImage) return null;
+
+              // `view_range` on an image returns metadata only (never attaches full pixels).
+              if (params.view_range) {
+                const meta = await fs.viewImage(path, { metadataOnly: true });
+                if (meta === null) return null;
+                if (meta.invalidReason) {
+                  return ok(`${path} could not be inspected visually: ${meta.invalidReason}.`, {
+                    command: 'view',
+                    path,
+                    result: { binaryImage: true, invalidReason: meta.invalidReason },
+                  });
+                }
+                return ok(formatBinaryImageViewNotice(path, meta), {
+                  command: 'view',
+                  path,
+                  result: {
+                    binaryImage: true,
+                    mimeType: meta.mimeType,
+                    bytes: meta.bytes,
+                    ...(meta.width !== undefined ? { width: meta.width } : {}),
+                    ...(meta.height !== undefined ? { height: meta.height } : {}),
+                  },
+                });
+              }
+
+              if (!supportsVision) {
+                const meta = await fs.viewImage(path, { metadataOnly: true });
+                if (meta === null) return null;
+                if (meta.invalidReason) {
+                  return ok(
+                    `${path} is a binary image (${meta.invalidReason}). Active model is text-only; filename only.`,
+                    {
+                      command: 'view',
+                      path,
+                      result: { binaryImage: true, invalidReason: meta.invalidReason },
+                    },
+                  );
+                }
+                return ok(formatBinaryImageViewNotice(path, meta), {
+                  command: 'view',
+                  path,
+                  result: {
+                    binaryImage: true,
+                    mimeType: meta.mimeType,
+                    bytes: meta.bytes,
+                    ...(meta.width !== undefined ? { width: meta.width } : {}),
+                    ...(meta.height !== undefined ? { height: meta.height } : {}),
+                  },
+                });
+              }
+
+              // Deduplicate repeat visual image views while a live copy remains in context.
+              const prevCount = viewCountByPath.get(path) ?? 0;
+              if (prevCount >= 1) {
+                const meta = await fs.viewImage(path, { metadataOnly: true });
+                if (meta === null) return null;
+                return ok(
+                  `${path} image was already loaded visually in this run. Reuse the visual reference currently in context.`,
+                  {
+                    command: 'view',
+                    path,
+                    result: {
+                      binaryImage: true,
+                      summarized: true,
+                      mimeType: meta.mimeType,
+                      bytes: meta.bytes,
+                    },
+                  },
+                );
+              }
+
+              // Reserve canonical path BEFORE awaiting async image decode so concurrent
+              // calls cannot double-attach the same image; clear reservation on failure.
+              viewCountByPath.set(path, prevCount + 1);
+              let loaded: TextEditorImageViewResult | null;
+              try {
+                loaded = await fs.viewImage(path);
+              } catch (err) {
+                if (prevCount === 0) viewCountByPath.delete(path);
+                else viewCountByPath.set(path, prevCount);
+                throw err;
+              }
+              if (loaded === null) {
+                if (prevCount === 0) viewCountByPath.delete(path);
+                else viewCountByPath.set(path, prevCount);
+                return null;
+              }
+              if (loaded.invalidReason || loaded.base64.length === 0) {
+                if (prevCount === 0) viewCountByPath.delete(path);
+                else viewCountByPath.set(path, prevCount);
+                return ok(
+                  `${path} could not be inspected visually: ${loaded.invalidReason ?? 'image data unavailable'}.`,
+                  {
+                    command: 'view',
+                    path,
+                    result: {
+                      binaryImage: true,
+                      invalidReason: loaded.invalidReason ?? 'image data unavailable',
+                    },
+                  },
+                );
+              }
+              return okWithContent(
+                [
+                  { type: 'text', text: formatVisualImageHeader(path, loaded) },
+                  { type: 'image', mimeType: loaded.mimeType, data: loaded.base64 },
+                ],
+                {
+                  command: 'view',
+                  path,
+                  result: {
+                    binaryImage: true,
+                    visualAttached: true,
+                    mimeType: loaded.mimeType,
+                    bytes: loaded.bytes,
+                    ...(loaded.width !== undefined ? { width: loaded.width } : {}),
+                    ...(loaded.height !== undefined ? { height: loaded.height } : {}),
+                  },
+                },
+              );
+            };
+
+          if (inlineBinaryImage !== null) {
+            const visualResult = await tryViewWorkspaceImage();
+            if (visualResult !== null) return visualResult;
+            return ok(formatBinaryImageViewNotice(path, inlineBinaryImage), {
+              command: 'view',
+              path,
+              result: { binaryImage: true, ...inlineBinaryImage },
+            });
+          }
+
+          if (file === null) {
+            // Check validated disk/reference images BEFORE falling through to directory listing.
+            const visualResult = await tryViewWorkspaceImage();
+            if (visualResult !== null) return visualResult;
+          }
+
           if (file !== null) {
+            // If `file` is an attachment text stub for an attached image and the model
+            // supports vision, prefer returning the bounded visual image on full view.
+            if (
+              supportsVision &&
+              !params.view_range &&
+              file.content.startsWith('Reference image: ') &&
+              fs.viewImage
+            ) {
+              const visualResult = await tryViewWorkspaceImage();
+              if (visualResult !== null) return visualResult;
+            }
             // Range view — narrow, always fresh, never capped. Agent should
             // prefer this after the first orientation read.
             if (params.view_range) {
@@ -228,8 +531,14 @@ export function makeTextEditorTool(
               result: { numLines: file.numLines, summarized: true },
             });
           }
-          // Treat as directory if no file matches
-          const entries = fs.listDir(path);
+          // Treat as directory if no file matches (merge virtual reference descendants
+          // ONLY in editor directory views — never inside fsMap/workspaceFiles/done).
+          const realEntries = fs.listDir(path);
+          const virtualEntries = fs.listVirtualDir?.(path) ?? [];
+          const entries =
+            virtualEntries.length > 0
+              ? [...new Set([...realEntries, ...virtualEntries])].sort()
+              : realEntries;
           if (entries.length === 0) {
             throw new Error(`Path not found: ${path}`);
           }
@@ -237,6 +546,7 @@ export function makeTextEditorTool(
         }
         case 'create': {
           const text = requireString(params.file_text, 'file_text', 'create');
+          if (fs.isReadOnlyPath?.(path)) return readOnlyReferenceBlocked(path, 'create');
           const result = await fs.create(path, text);
           failedExactEditCountByPath.delete(path);
           changedThisRunPaths.add(path);
@@ -246,6 +556,7 @@ export function makeTextEditorTool(
           const oldStr = requireString(params.old_str, 'old_str', 'str_replace');
           const newStr = requireString(params.new_str, 'new_str', 'str_replace');
           if (oldStr.length === 0) throw new Error('str_replace requires non-empty old_str');
+          if (fs.isReadOnlyPath?.(path)) return readOnlyReferenceBlocked(path, 'str_replace');
           if (mutationRequiresView(path)) return recoverableViewRequired(path, 'str_replace');
           const failedCount = failedExactEditCountByPath.get(path) ?? 0;
           if (failedCount >= FAILED_EXACT_EDIT_LIMIT) {
@@ -283,6 +594,7 @@ export function makeTextEditorTool(
         case 'insert': {
           const line = requireNumber(params.insert_line, 'insert_line', 'insert');
           const text = requireString(params.new_str, 'new_str', 'insert');
+          if (fs.isReadOnlyPath?.(path)) return readOnlyReferenceBlocked(path, 'insert');
           if (mutationRequiresView(path)) return recoverableViewRequired(path, 'insert');
           const failedCount = failedExactEditCountByPath.get(path) ?? 0;
           if (failedCount >= FAILED_EXACT_EDIT_LIMIT) {

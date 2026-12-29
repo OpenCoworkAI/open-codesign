@@ -209,6 +209,108 @@ describe('native search pi adapter', () => {
     expect(final.nativeSearch?.output).toHaveLength(2);
   });
 
+  it('forwards the first combined start on continuation retry and suppresses subsequent child starts with accurate content offsets', async () => {
+    let attempt = 0;
+    const makePartial = (text: string): AssistantMessage => ({
+      ...message('anthropic'),
+      content: text ? [{ type: 'text', text }] : [],
+    });
+    const run = createNativeSearchStream(
+      {
+        provider: 'anthropic',
+        maxRequests: 5,
+        authorize: async () => {},
+        saveSources: async () => {},
+      },
+      (model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        void (async () => {
+          await options?.onPayload?.({}, model);
+          const current = ++attempt;
+          if (current === 2) {
+            stream.push({ type: 'start', partial: makePartial('') });
+            stream.push({
+              type: 'error',
+              reason: 'error',
+              error: { ...makePartial(''), stopReason: 'error', errorMessage: 'Connection error' },
+            });
+            stream.end();
+            return;
+          }
+          const text = current === 1 ? 'Part 1' : current === 3 ? 'Part 2' : 'Part 3';
+          const result = makePartial(text);
+          await options?.onNativeEvent?.(
+            { type: 'content_block_start', index: 0, content_block: { type: 'text', text } },
+            result,
+          );
+          await options?.onNativeEvent?.(
+            {
+              type: 'message_delta',
+              delta: { stop_reason: current === 4 ? 'end_turn' : 'pause_turn' },
+            },
+            result,
+          );
+          stream.push({ type: 'start', partial: makePartial('') });
+          stream.push({ type: 'text_start', contentIndex: 0, partial: makePartial('') });
+          stream.push({ type: 'text_delta', contentIndex: 0, delta: text, partial: result });
+          stream.push({ type: 'done', reason: 'stop', message: result });
+          stream.end();
+        })();
+        return stream;
+      },
+    );
+
+    const model = getModel('anthropic', 'claude-sonnet-4-6');
+    const context = { messages: [] };
+
+    const firstEvents: Array<{ type: string; contentIndex?: number; partialLen?: number }> = [];
+    const firstStream = run(model, context);
+    for await (const event of firstStream) {
+      firstEvents.push({
+        type: event.type,
+        ...('contentIndex' in event ? { contentIndex: event.contentIndex } : {}),
+        ...('partial' in event ? { partialLen: event.partial.content.length } : {}),
+      });
+    }
+    expect(firstEvents).toEqual([
+      { type: 'start', partialLen: 0 },
+      { type: 'text_start', contentIndex: 0, partialLen: 0 },
+      { type: 'text_delta', contentIndex: 0, partialLen: 1 },
+      { type: 'error' },
+    ]);
+
+    const retryEvents: Array<{
+      type: string;
+      contentIndex?: number;
+      delta?: string;
+      partialLen?: number;
+    }> = [];
+    const retryStream = run(model, structuredClone(context));
+    for await (const event of retryStream) {
+      retryEvents.push({
+        type: event.type,
+        ...('contentIndex' in event ? { contentIndex: event.contentIndex } : {}),
+        ...('delta' in event ? { delta: event.delta } : {}),
+        ...('partial' in event ? { partialLen: event.partial.content.length } : {}),
+      });
+    }
+    expect(retryEvents).toEqual([
+      { type: 'start', partialLen: 1 },
+      { type: 'text_start', contentIndex: 1, partialLen: 1 },
+      { type: 'text_delta', contentIndex: 1, delta: 'Part 2', partialLen: 2 },
+      { type: 'text_start', contentIndex: 2, partialLen: 2 },
+      { type: 'text_delta', contentIndex: 2, delta: 'Part 3', partialLen: 3 },
+      { type: 'done' },
+    ]);
+    expect(retryEvents.filter((e) => e.type === 'start')).toHaveLength(1);
+    const final = await retryStream.result();
+    expect(final.content.map((block) => (block.type === 'text' ? block.text : ''))).toEqual([
+      'Part 1',
+      'Part 2',
+      'Part 3',
+    ]);
+  });
+
   it('continues from local materials after an explicit web permission denial', async () => {
     const authorize = vi.fn(async () => {
       throw new Error('Web research permission denied. Use local/saved materials only.');

@@ -159,7 +159,15 @@ export const TWEAKS_BRIDGE_SETUP = `(function() {
               '. Updating tweaks reinitializes artifact state. Read tokens inside non-memoized components to preserve interaction state.',
           }, '*');
         }
-        state.module();
+        var video = window.__codesign_video__;
+        if (video && typeof video.prepareHotSwap === 'function') {
+          video.prepareHotSwap({ preserveRoot: true });
+        }
+        if (window.ReactDOM && typeof window.ReactDOM.flushSync === 'function') {
+          window.ReactDOM.flushSync(state.module);
+        } else {
+          state.module();
+        }
         return;
       }
       var element = state.element;
@@ -182,6 +190,13 @@ export const TWEAKS_BRIDGE_SETUP = `(function() {
     },
     applyInitial: function(source) {
       replaceTokens(parseInitialTokens(source));
+    },
+    resetForSwap: function() {
+      state.replayReason = null;
+      state.warned = false;
+      state.element = null;
+      state.module = null;
+      state.renderPending = false;
     },
     runModule: function(run) {
       state.module = run;

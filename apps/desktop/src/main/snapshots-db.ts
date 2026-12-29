@@ -46,6 +46,34 @@ const EMPTY_STORE: StoreData = {
 
 const DIAGNOSTIC_DEDUP_WINDOW_MS = 200;
 
+interface CachedStore {
+  stamp: string;
+  generation: number;
+  data: StoreData;
+}
+
+const storeCaches = new WeakMap<Database, CachedStore>();
+const storeWriteGenerations = new Map<string, number>();
+
+function storeFileStamp(storePath: string): string | null {
+  try {
+    const stat = statSync(storePath, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function shallowCopyStore(data: StoreData): StoreData {
+  return {
+    schemaVersion: 1,
+    designs: data.designs.map((design) => ({ ...design })),
+    snapshots: data.snapshots.map((snapshot) => ({ ...snapshot })),
+    diagnosticEvents: data.diagnosticEvents.map((event) => ({ ...event })),
+  };
+}
+
 function cloneStore(data: StoreData): StoreData {
   return JSON.parse(JSON.stringify(data)) as StoreData;
 }
@@ -63,13 +91,16 @@ export function initSnapshotsDb(inputPath: string): Database {
   const storePath = normalizeStorePath(inputPath);
   const dataDir = path.dirname(storePath);
   mkdirSync(dataDir, { recursive: true });
-  return {
+  const db: Database = {
     kind: 'json-design-store',
     dataDir,
     storePath,
     sessionDir: path.join(dataDir, 'sessions'),
-    close: () => {},
+    close: () => {
+      storeCaches.delete(db);
+    },
   };
+  return db;
 }
 
 export function safeInitSnapshotsDb(
@@ -77,7 +108,7 @@ export function safeInitSnapshotsDb(
 ): { ok: true; db: Database } | { ok: false; error: Error } {
   try {
     const db = initSnapshotsDb(inputPath);
-    readStore(db);
+    readStoreReadOnly(db);
     return { ok: true, db };
   } catch (cause) {
     const error = cause instanceof Error ? cause : new Error(String(cause));
@@ -96,14 +127,24 @@ export function initInMemoryDb(): Database {
   };
 }
 
-function readStore(db: Database): StoreData {
-  if (db.memoryData !== undefined) return cloneStore(db.memoryData);
-  if (!existsSync(db.storePath)) return emptyStore();
-  const parsed = JSON.parse(readFileSync(db.storePath, 'utf8')) as Partial<StoreData>;
+function readStoreReadOnly(db: Database): StoreData {
+  if (db.memoryData !== undefined) return db.memoryData;
+  const resolvedPath = path.resolve(db.storePath);
+  const stamp = storeFileStamp(resolvedPath);
+  if (stamp === null) {
+    storeCaches.delete(db);
+    return EMPTY_STORE;
+  }
+  const generation = storeWriteGenerations.get(resolvedPath) ?? 0;
+  const cached = storeCaches.get(db);
+  if (cached !== undefined && cached.stamp === stamp && cached.generation === generation) {
+    return cached.data;
+  }
+  const parsed = JSON.parse(readFileSync(resolvedPath, 'utf8')) as Partial<StoreData>;
   if (parsed.schemaVersion !== 1) {
     throw new Error(`Unsupported design store schemaVersion: ${String(parsed.schemaVersion)}`);
   }
-  return {
+  const data: StoreData = {
     schemaVersion: 1,
     designs: Array.isArray(parsed.designs) ? (parsed.designs as Design[]) : [],
     snapshots: Array.isArray(parsed.snapshots) ? (parsed.snapshots as DesignSnapshot[]) : [],
@@ -111,6 +152,14 @@ function readStore(db: Database): StoreData {
       ? (parsed.diagnosticEvents as DiagnosticEventRow[])
       : [],
   };
+  storeCaches.set(db, { stamp, generation, data });
+  return data;
+}
+
+function readStore(db: Database): StoreData {
+  if (db.memoryData !== undefined) return cloneStore(db.memoryData);
+  const data = readStoreReadOnly(db);
+  return data === EMPTY_STORE ? emptyStore() : cloneStore(data);
 }
 
 function writeStore(db: Database, data: StoreData): void {
@@ -118,10 +167,24 @@ function writeStore(db: Database, data: StoreData): void {
     db.memoryData = cloneStore(data);
     return;
   }
-  mkdirSync(path.dirname(db.storePath), { recursive: true });
-  const tmp = `${db.storePath}.tmp.${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-  renameSync(tmp, db.storePath);
+  const resolvedPath = path.resolve(db.storePath);
+  try {
+    mkdirSync(path.dirname(resolvedPath), { recursive: true });
+    const tmp = `${resolvedPath}.tmp.${process.pid}`;
+    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    renameSync(tmp, resolvedPath);
+    const generation = (storeWriteGenerations.get(resolvedPath) ?? 0) + 1;
+    storeWriteGenerations.set(resolvedPath, generation);
+    const stamp = storeFileStamp(resolvedPath);
+    if (stamp !== null) {
+      storeCaches.set(db, { stamp, generation, data: shallowCopyStore(data) });
+    } else {
+      storeCaches.delete(db);
+    }
+  } catch (error) {
+    storeCaches.delete(db);
+    throw error;
+  }
 }
 
 function mutateStore<T>(db: Database, fn: (data: StoreData) => T): T {
@@ -177,7 +240,8 @@ export function createDesign(db: Database, name = 'Untitled design'): Design {
 }
 
 export function getDesign(db: Database, id: string): Design | null {
-  return readStore(db).designs.find((design) => design.id === id) ?? null;
+  const found = readStoreReadOnly(db).designs.find((design) => design.id === id);
+  return found !== undefined ? { ...found } : null;
 }
 
 export function markDesignSystemEditor(db: Database, id: string, designSystemId: string): Design {
@@ -192,12 +256,13 @@ export function markDesignSystemEditor(db: Database, id: string, designSystemId:
 }
 
 export function listDesigns(db: Database): Design[] {
-  return readStore(db)
+  return readStoreReadOnly(db)
     .designs.filter((design) => design.deletedAt === null)
     .sort((a, b) => {
       const updated = b.updatedAt.localeCompare(a.updatedAt);
       return updated !== 0 ? updated : b.createdAt.localeCompare(a.createdAt);
-    });
+    })
+    .map((design) => ({ ...design }));
 }
 
 export function touchDesignActivity(
@@ -406,13 +471,15 @@ export function createSnapshot(db: Database, input: SnapshotCreateInput): Design
 }
 
 export function listSnapshots(db: Database, designId: string): DesignSnapshot[] {
-  return readStore(db)
+  return readStoreReadOnly(db)
     .snapshots.filter((snapshot) => snapshot.designId === designId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((snapshot) => ({ ...snapshot }));
 }
 
 export function getSnapshot(db: Database, id: string): DesignSnapshot | null {
-  return readStore(db).snapshots.find((snapshot) => snapshot.id === id) ?? null;
+  const found = readStoreReadOnly(db).snapshots.find((snapshot) => snapshot.id === id);
+  return found !== undefined ? { ...found } : null;
 }
 
 export function deleteSnapshot(db: Database, id: string): void {
@@ -589,7 +656,7 @@ export function recordDiagnosticEvent(
 }
 
 export function getDiagnosticEventById(db: Database, id: number): DiagnosticEventRow | undefined {
-  const row = readStore(db).diagnosticEvents.find((event) => event.id === id);
+  const row = readStoreReadOnly(db).diagnosticEvents.find((event) => event.id === id);
   return row === undefined ? undefined : rowToDiagnosticEvent(row);
 }
 
@@ -599,7 +666,7 @@ export function listDiagnosticEvents(
 ): DiagnosticEventRow[] {
   const limit = opts?.limit ?? 100;
   const includeTransient = opts?.includeTransient ?? false;
-  return readStore(db)
+  return readStoreReadOnly(db)
     .diagnosticEvents.filter((event) => includeTransient || !event.transient)
     .sort((a, b) => b.ts - a.ts || b.id - a.id)
     .slice(0, limit)

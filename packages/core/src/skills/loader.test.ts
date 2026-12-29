@@ -76,6 +76,11 @@ describe('loadSkillsFromDir()', () => {
     expect(ids).toContain('loading-skeleton');
     expect(ids).toContain('surface-elevation');
     expect(ids).toContain('cjk-typography');
+    expect(ids).toContain('editmode-protocol');
+    expect(ids).toContain('editable-pptx-charts');
+    expect(ids).toContain('slide-research');
+    const slideResearch = skills.find((s) => s.id === 'slide-research');
+    expect(slideResearch?.frontmatter.dependencies).toEqual([]);
   });
 
   it('returns empty array when directory does not exist', async () => {

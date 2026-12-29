@@ -42,7 +42,6 @@ beforeEach(() => {
       provider: 'custom-local',
       modelPrimary: 'unchanged-model',
       baseUrl: null,
-      designSystem: null,
     },
   });
   send.mockImplementation(async (input) => row(input));

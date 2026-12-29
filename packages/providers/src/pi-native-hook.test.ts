@@ -418,3 +418,95 @@ it('allows local inference after a pending Claude search is resolved in a later 
   expect(requests).toHaveLength(3);
   expect(requests[2]?.['tools']).toEqual([]);
 });
+
+it('handles no-delta, blank-delta, fragmented, and malformed input_json_delta in Anthropic native search', async () => {
+  const runSse = async (
+    startBlock: Record<string, unknown>,
+    deltas: string[],
+  ): Promise<AssistantMessage> => {
+    const events: Array<Record<string, unknown>> = [
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg_delta_case',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 3, output_tokens: 0 },
+        },
+      },
+      { type: 'content_block_start', index: 0, content_block: startBlock },
+      ...deltas.map((partial_json) => ({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'input_json_delta', partial_json },
+      })),
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 2 } },
+      { type: 'message_stop' },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            events
+              .map((event) => `event: ${String(event['type'])}\ndata: ${JSON.stringify(event)}\n\n`)
+              .join(''),
+            { headers: { 'content-type': 'text/event-stream' } },
+          ),
+      ),
+    );
+    const run = createNativeSearchStream({
+      provider: 'anthropic',
+      maxRequests: 1,
+      authorize: async () => {},
+      saveSources: async () => {},
+    });
+    return run(
+      getModel('anthropic', 'claude-sonnet-4-6'),
+      { messages: [{ role: 'user', content: 'test', timestamp: 1 }] },
+      { apiKey: 'synthetic-fixture' },
+    ).result();
+  };
+
+  // 1. No delta — preserves start input.
+  const noDelta = await runSse(
+    { type: 'tool_use', id: 'tool_1', name: 'done', input: { path: 'App.jsx' } },
+    [],
+  );
+  expect(noDelta.stopReason).toBe('toolUse');
+  expect(noDelta.nativeSearch?.output[0]).toMatchObject({ input: { path: 'App.jsx' } });
+
+  // 2. Blank / whitespace-only delta — preserves start input or defaults to {}.
+  const blankWithStart = await runSse(
+    { type: 'tool_use', id: 'tool_2', name: 'done', input: { path: 'App.jsx' } },
+    ['', '   \t\n '],
+  );
+  expect(blankWithStart.stopReason).toBe('toolUse');
+  expect(blankWithStart.nativeSearch?.output[0]).toMatchObject({ input: { path: 'App.jsx' } });
+
+  const blankWithoutStart = await runSse({ type: 'tool_use', id: 'tool_3', name: 'done' }, [
+    '',
+    '  ',
+  ]);
+  expect(blankWithoutStart.stopReason).toBe('toolUse');
+  expect(blankWithoutStart.nativeSearch?.output[0]).toMatchObject({ input: {} });
+
+  // 3. Fragmented valid JSON (including leading empty fragment) — parses strictly.
+  const fragmented = await runSse({ type: 'tool_use', id: 'tool_4', name: 'done', input: {} }, [
+    '',
+    '{"path":',
+    ' "App.jsx"}',
+    '  ',
+  ]);
+  expect(fragmented.stopReason).toBe('toolUse');
+  expect(fragmented.nativeSearch?.output[0]).toMatchObject({ input: { path: 'App.jsx' } });
+
+  // 4. Malformed non-blank JSON — fails strictly.
+  const malformed = await runSse({ type: 'tool_use', id: 'tool_5', name: 'done', input: {} }, [
+    '{"path":',
+  ]);
+  expect(malformed.stopReason).toBe('error');
+  expect(malformed.errorMessage).toMatch(/JSON|Unexpected end/i);
+});

@@ -1,5 +1,89 @@
 # @open-codesign/providers
 
+## 0.5.0
+
+### Minor Changes
+
+- 0f22df7: Retire per-turn `routeRunPreferences` and `DesignSessionBriefV1` auxiliary LLM calls, converge session memory on workspace `MEMORY.md` + global `user.md` + host-computed `Design Context Pack`, preserve static tool schemas across explicit refusal turns, and route remaining auxiliary calls (`MEMORY.md`, `user.md`, `generateTitle`) through provider- and transport-aware lightweight reasoning with bounded title retry and usage observability.
+
+### Patch Changes
+
+- 053e6bc: Fix 26 independently audited bugs (1 High + 25 Medium) across core, providers, shared, exporters, runtime, and desktop:
+
+  - **Core & Providers**: Preserve pi-ai catalog `compat.forceAdaptiveThinking`, `supportsTemperature`, and sparse `thinkingLevelMap` for Claude 4.6/4.7/4.8 (#2); handle blank `input_json_delta` and continuation retry `start` events in Anthropic native search (#12, #33); align `openai-chat` reasoning inference with explicit direct-host exceptions (#13); replace naive JSX scanning in `done` with a JSX-aware lexer (#14); stop agent loops cleanly via `shouldStopAfterTurn` + `clearAllQueues` without synthetic blank errors or duplicate `turn_end` (#35).
+  - **Shared & Exporters**: Fix standards-aware HTML entity decoding and protect code/link/table blocks in Markdown export (#8, #28); reserve `index.html`/`README.md`/`manifest.json` case-insensitively and disambiguate colliding ZIP assets (#11); guard Chrome cleanup and temp profile removal across exporters (#27); snapshot `<canvas>` charts before slide-deck DOM cloning even without motion stages (#29); clamp `< 1pt` scaled native PPTX font sizes with warnings and normalize base64 whitespace (#30).
+  - **Runtime & Inspector**: Authorize direct editable child chip selection end-to-end (#15); retain connected elements hidden by an active `display: none` preview draft (#20); key sidebar text preview drafts with `sourceEditFieldKey` (#21); support signed negative numeric pixel JSX styles (#45); keep unnamed `<MotionStage>` IDs deterministic across hot swaps (#48); preserve paused `<MotionStage>` state across Tweak compatibility replays (#51).
+  - **Desktop UI & Main Process**: Key `ModelSwitcher` discovery/cache by provider+endpoint and discard late responses (#17); attach `ChatMessageList` scroll listeners reliably across empty-to-streaming transitions (#18); scope `inputFiles` and `referenceUrl` per design while preserving same-design URL continuity (#19); guard cold/warm snapshot hydration with source and tab revisions (#39); exclude hidden design-system editors on delete and evict deleted caches (#41); read attachments from opened file handles to EOF+1 instead of trusting stale sizes (#23); skip external/data schemes before safe URI decoding in design-system asset collection (#24); route user-clicked public Markdown links in assistant replies through validated `openExternal` (#38).
+
+- cdfb242: Fix three high-severity config migration, Codex OAuth sign-out, and cross-design prompt race bugs:
+
+  - Materialize all 8 legacy non-shortlist v1/v2 providers (`google`, `groq`, `cerebras`, `xai`, `mistral`, `amazon-bedrock`, `azure-openai-responses`, `vercel-ai-gateway`) as editable v3 entries during migration so upgraded configs no longer fail `CONFIG_SCHEMA_INVALID`.
+  - Guard `CodexTokenStore` reads, writes, clears, and in-flight token refreshes with a monotonic `sessionGeneration` and serialized `writeQueue` unlink so sign-out cannot be reversed by an in-flight refresh and stale `invalid_grant` failures cannot wipe a newer login.
+  - Scope `sendPrompt` auto-rename, `previousSource` resolution, and post-await UI/attachment state resets to the originating design ID so switching designs during chat history loading cannot contaminate another design.
+
+- 713cbee: Retry transient connection failures with bounded backoff that resets after progress. Skip permanent provider errors and stop immediately if generation is cancelled during backoff.
+- Updated dependencies [8895609]
+- Updated dependencies [8c9d5f4]
+- Updated dependencies [7a7d7b2]
+- Updated dependencies [799778e]
+- Updated dependencies [a8c61d9]
+- Updated dependencies [c4b80d9]
+- Updated dependencies [dcc1799]
+- Updated dependencies [0f22df7]
+- Updated dependencies [98ec9c9]
+- Updated dependencies [654bcf8]
+- Updated dependencies [053e6bc]
+- Updated dependencies [cdfb242]
+- Updated dependencies [37dfdd4]
+  - @open-codesign/shared@0.5.0
+
+## 0.4.0
+
+### Minor Changes
+
+- 363e630: Add an optional per-provider `thinkingLevelMap` to the v3 config so custom OpenAI-compatible
+  endpoints can declare the exact reasoning-effort vocabulary they accept:
+
+  ```toml
+  [providers.ninfer.thinkingLevelMap]
+  off = "none"
+  low = "low"
+  medium = "medium"
+  xhigh = "xhigh"
+  ```
+
+  The map is a whitelist: listed levels are offered in Settings and forwarded verbatim as
+  `reasoning_effort`; unlisted levels are marked unsupported so pi-ai clamps them instead of
+  sending an effort the endpoint rejects. When a stored or in-flight level is not in the
+  whitelist, the app clamps it onto the closest supported level (deepest first, then
+  shallowest) before the request is built; `off` is never escalated, and a configured
+  `off` value such as `none` is sent to endpoints that need it. Presence also implies
+  `reasoning: true`, which the model-id heuristic cannot infer for local runtimes. Listing
+  `xhigh` also unlocks the "xhigh" entry, which pi-ai otherwise hides unless the model maps
+  it.
+
+### Patch Changes
+
+- cc4ae6f: Migrate the pi agent, model, and coding-agent packages together to the maintained 0.79.x releases (at least 0.79.0), which fix extension loading, credential-file, and HTML-export security issues. Align the application's HTTP runtime with pi's fixed Undici 8.12.4 release and require Node.js 22.19.0 or newer.
+- ceb2274: Make connection tests validate the real generate invoke contract (shared provider resolution, auth, baseUrl, and wire) instead of treating GET /models as a stand-in for runtime.
+
+  Use a bounded saved-model inference with no automatic retries. Return explicit unverified results for adapters that cannot honor the small token budget, and reject unsupported query parameters instead of ignoring them. Bind ChatGPT OAuth to its official secure endpoint before accessing credentials and redact diagnostic URLs.
+
+- 014d409: Add LLMTR as a built-in OpenAI-compatible provider for onboarding, validation, model discovery, and provider selection.
+- 900b023: Classify provider failures by recovery action and show localized next steps. Keep unsupported message roles distinct from unsupported gateways, preserve nested network error codes, and distinguish exhausted quota from rate limits.
+
+  Keep status and recovery identity through wrapped errors and durable generation events, including Electron's message-only rejections. Preserve scrubbed final diagnostic context without duplicate records; stop retrying exhausted account quota and give precise provider eligibility guidance.
+
+- 246616f: Reject OpenAI Responses streams that end before a valid terminal event instead of accepting partial output as a completed design. Preserve explicit incomplete/length, failed, cancelled and tool-only outcomes, including Codex event normalization. No request replay or non-streaming fallback is added.
+- Updated dependencies [ceb2274]
+- Updated dependencies
+- Updated dependencies [325d2b9]
+- Updated dependencies [014d409]
+- Updated dependencies [c5a2063]
+- Updated dependencies [900b023]
+- Updated dependencies [363e630]
+  - @open-codesign/shared@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes

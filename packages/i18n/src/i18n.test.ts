@@ -26,6 +26,30 @@ describe('provider recovery translations', () => {
 
 describe('image response preference labels', () => {
   it.each([
+    'en',
+    'zh-CN',
+    'es',
+    'pt-BR',
+  ])('defines the image test action, loading, outcome and credit disclosure in %s', async (locale) => {
+    const { i18n } = await import('./index');
+    await initI18n(locale);
+    const english = i18n.getResource('en', 'translation', 'settings.imageGen') as Record<
+      string,
+      unknown
+    >;
+    const localized = i18n.getResource(locale, 'translation', 'settings.imageGen') as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(localized).sort()).toEqual(Object.keys(english).sort());
+    for (const key of ['testConnection', 'testing', 'testHint', 'testOk', 'testFailed']) {
+      expect(typeof localized[key]).toBe('string');
+      expect(String(localized[key]).trim().length).toBeGreaterThan(0);
+      if (locale !== 'en') expect(localized[key]).not.toBe(english[key]);
+    }
+    await setLocale('en');
+  });
+  it.each([
     ['en', 'Request base64 response'],
     ['zh-CN', '请求 base64 响应'],
     ['es', 'Solicitar respuesta en base64'],
@@ -217,6 +241,45 @@ describe('LiteLLM connection diagnostics', () => {
     expect(unreachable).toContain(start);
     for (const key of keys) {
       expect(i18n.t(key)).not.toBe(key);
+    }
+    await setLocale('en');
+  });
+});
+
+describe('design system library brand translations', () => {
+  it.each(
+    availableLocales,
+  )('defines all 25 built-in brand descriptions and categories in %s', async (locale) => {
+    const { i18n } = await import('./index');
+    await initI18n(locale);
+    const englishBrands = i18n.getResource('en', 'translation', 'library.brand') as Record<
+      string,
+      string
+    >;
+    const localizedBrands = i18n.getResource(locale, 'translation', 'library.brand') as Record<
+      string,
+      string
+    >;
+    expect(Object.keys(englishBrands)).toHaveLength(25);
+    expect(Object.keys(localizedBrands).sort()).toEqual(Object.keys(englishBrands).sort());
+    for (const [slug, text] of Object.entries(localizedBrands)) {
+      expect(typeof text, `${locale}:brand:${slug}`).toBe('string');
+      expect(text.trim().length, `${locale}:brand:${slug}`).toBeGreaterThan(0);
+    }
+
+    const englishCategories = i18n.getResource('en', 'translation', 'library.categories') as Record<
+      string,
+      string
+    >;
+    const localizedCategories = i18n.getResource(
+      locale,
+      'translation',
+      'library.categories',
+    ) as Record<string, string>;
+    expect(Object.keys(localizedCategories).sort()).toEqual(Object.keys(englishCategories).sort());
+    for (const [category, text] of Object.entries(localizedCategories)) {
+      expect(typeof text, `${locale}:category:${category}`).toBe('string');
+      expect(text.trim().length, `${locale}:category:${category}`).toBeGreaterThan(0);
     }
     await setLocale('en');
   });

@@ -13,6 +13,7 @@ export function commentContentFingerprint(comment: CommentRow): string {
     comment.text,
     comment.scope ?? 'element',
     comment.parentOuterHTML ?? null,
+    comment.videoAnchor ?? null,
   ]);
 }
 

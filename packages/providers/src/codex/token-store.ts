@@ -88,6 +88,13 @@ export class CodexTokenStore {
   private cache: StoredCodexAuth | null = null;
   private refreshPromise: Promise<string> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
+  /**
+   * Monotonic session epoch bumped on every explicit `clear()` or `write()`.
+   * Guards in-flight `read()` / `doRefresh()` operations so a sign-out or
+   * subsequent re-login cannot be clobbered by a late refresh completion or
+   * stale `invalid_grant` error.
+   */
+  private sessionGeneration = 0;
 
   constructor(opts: CodexTokenStoreOptions) {
     this.filePath = opts.filePath;
@@ -96,13 +103,16 @@ export class CodexTokenStore {
   }
 
   async read(): Promise<StoredCodexAuth | null> {
+    const startGen = this.sessionGeneration;
     let body: string;
     try {
       body = await readFile(this.filePath, 'utf8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        this.cache = null;
-        return null;
+        if (this.sessionGeneration === startGen) {
+          this.cache = null;
+        }
+        return this.sessionGeneration === startGen ? null : this.cache;
       }
       throw err;
     }
@@ -117,18 +127,31 @@ export class CodexTokenStore {
       );
     }
     assertStoredCodexAuth(parsed, `Invalid Codex token store at ${this.filePath}`);
+    if (this.sessionGeneration !== startGen) {
+      return this.cache;
+    }
     this.cache = parsed;
     return parsed;
   }
 
   async write(auth: StoredCodexAuth): Promise<void> {
     assertStoredCodexAuth(auth, `Invalid Codex token store write at ${this.filePath}`);
-    const nextWrite = this.writeQueue.then(() => this.writeAtomic(auth));
+    this.sessionGeneration += 1;
+    const writeGen = this.sessionGeneration;
+    this.refreshPromise = null;
+    await this.enqueueWrite(auth, writeGen);
+  }
+
+  private async enqueueWrite(auth: StoredCodexAuth, expectedGen: number): Promise<void> {
+    const nextWrite = this.writeQueue.then(async () => {
+      if (this.sessionGeneration !== expectedGen) return;
+      await this.writeAtomic(auth, expectedGen);
+    });
     this.writeQueue = nextWrite.catch(() => {});
     await nextWrite;
   }
 
-  private async writeAtomic(auth: StoredCodexAuth): Promise<void> {
+  private async writeAtomic(auth: StoredCodexAuth, expectedGen: number): Promise<void> {
     await mkdir(dirname(this.filePath), { recursive: true, mode: 0o700 });
     const body = JSON.stringify(auth, null, 2);
     // Write to a pid + UUID scoped tmp then atomically rename. The UUID
@@ -142,6 +165,14 @@ export class CodexTokenStore {
     const tmpPath = `${this.filePath}.tmp.${process.pid}.${randomUUID()}`;
     try {
       await writeFile(tmpPath, body, { encoding: 'utf8', mode: 0o600 });
+      if (this.sessionGeneration !== expectedGen) {
+        try {
+          await unlink(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+        return;
+      }
       await rename(tmpPath, this.filePath);
     } catch (err) {
       try {
@@ -151,16 +182,39 @@ export class CodexTokenStore {
       }
       throw err;
     }
-    this.cache = auth;
+    if (this.sessionGeneration === expectedGen) {
+      this.cache = auth;
+    }
   }
 
   async clear(): Promise<void> {
+    this.sessionGeneration += 1;
+    const clearGen = this.sessionGeneration;
     this.cache = null;
-    try {
-      await unlink(this.filePath);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    }
+    this.refreshPromise = null;
+    await this.enqueueUnlink(clearGen);
+  }
+
+  private async clearForGeneration(expectedGen: number): Promise<void> {
+    if (this.sessionGeneration !== expectedGen) return;
+    this.sessionGeneration += 1;
+    const clearGen = this.sessionGeneration;
+    this.cache = null;
+    this.refreshPromise = null;
+    await this.enqueueUnlink(clearGen);
+  }
+
+  private async enqueueUnlink(expectedGen: number): Promise<void> {
+    const nextClear = this.writeQueue.then(async () => {
+      if (this.sessionGeneration !== expectedGen) return;
+      try {
+        await unlink(this.filePath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    });
+    this.writeQueue = nextClear.catch(() => {});
+    await nextClear;
   }
 
   async getValidAccessToken(): Promise<string> {
@@ -189,7 +243,9 @@ export class CodexTokenStore {
   private runRefresh(): Promise<string> {
     if (this.refreshPromise !== null) return this.refreshPromise;
     const p = this.doRefresh().finally(() => {
-      this.refreshPromise = null;
+      if (this.refreshPromise === p) {
+        this.refreshPromise = null;
+      }
     });
     this.refreshPromise = p;
     return p;
@@ -202,11 +258,17 @@ export class CodexTokenStore {
     if (this.cache === null) {
       throw new CodesignError(NOT_LOGGED_IN_MSG, ERROR_CODES.CODEX_TOKEN_NOT_LOGGED_IN);
     }
+    const startGen = this.sessionGeneration;
     const current = this.cache;
     let next: TokenSet;
     try {
       next = await this.refreshFn(current.refreshToken);
     } catch (err) {
+      if (this.sessionGeneration !== startGen) {
+        throw new CodesignError(NOT_LOGGED_IN_MSG, ERROR_CODES.CODEX_TOKEN_NOT_LOGGED_IN, {
+          cause: err,
+        });
+      }
       const msg = err instanceof Error ? err.message : String(err);
       const isBadCredential =
         /invalid_grant/i.test(msg) ||
@@ -214,7 +276,7 @@ export class CodexTokenStore {
         /\b400\b/.test(msg) ||
         /\b401\b/.test(msg);
       if (isBadCredential) {
-        await this.clear();
+        await this.clearForGeneration(startGen);
         throw new CodesignError(
           'ChatGPT 订阅已失效，请重新登录',
           ERROR_CODES.CODEX_TOKEN_NOT_LOGGED_IN,
@@ -222,6 +284,9 @@ export class CodexTokenStore {
         );
       }
       throw err;
+    }
+    if (this.sessionGeneration !== startGen) {
+      throw new CodesignError(NOT_LOGGED_IN_MSG, ERROR_CODES.CODEX_TOKEN_NOT_LOGGED_IN);
     }
     assertRefreshedTokenSet(next);
     const newRefreshToken = next.refreshToken ? next.refreshToken : current.refreshToken;
@@ -236,7 +301,11 @@ export class CodexTokenStore {
       email: emailFromNew ?? current.email,
       updatedAt: this.now(),
     };
-    await this.write(newAuth);
+    assertStoredCodexAuth(newAuth, `Invalid Codex token store write at ${this.filePath}`);
+    await this.enqueueWrite(newAuth, startGen);
+    if (this.sessionGeneration !== startGen) {
+      throw new CodesignError(NOT_LOGGED_IN_MSG, ERROR_CODES.CODEX_TOKEN_NOT_LOGGED_IN);
+    }
     return newAuth.accessToken;
   }
 }

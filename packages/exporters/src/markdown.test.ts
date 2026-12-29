@@ -273,6 +273,51 @@ describe('sanitizeUrl encoded-scheme bypass guard', () => {
   it('keeps URLs with stray literal % that would break decodeURIComponent', () => {
     expect(sanitizeUrl('https://x.test/?q=100%', 'link')).toBe('https://x.test/?q=100%');
   });
+
+  it('rejects adjacent semicolon-omitted numeric entities forming javascript: scheme (#8)', () => {
+    expect(sanitizeUrl('javascript&#x09&#58;alert(1)', 'link')).toBeNull();
+    expect(sanitizeUrl('java&Tab;script&colon;alert(1)', 'link')).toBeNull();
+  });
+
+  it('decodes entity-encoded query ampersands once without double-decoding assembled Markdown (#8)', () => {
+    const out = htmlToMarkdown(
+      '<p><a href="https://example.com/?a=1&amp;b=2&amp;amp;c=3">R&D &amp; Design</a></p>',
+      META,
+    );
+    expect(out).toContain('[R&D & Design](https://example.com/?a=1&b=2&amp;c=3)');
+    expect(out).not.toContain('a=1&b=2&c=3');
+  });
+
+  it('strips adjacent entity-obfuscated javascript links in htmlToMarkdown (#8)', () => {
+    const out = htmlToMarkdown(
+      '<p><a href="javascript&#x09&#58;alert(1)">Safe Label</a></p>',
+      META,
+    );
+    expect(out).toContain('Safe Label');
+    expect(out).not.toContain('javascript');
+    expect(out).not.toContain('](');
+  });
+
+  it('preserves HTML/JSX tags, TypeScript generics, doubly escaped entities, and backticks in code blocks and spans (#28)', () => {
+    const html = [
+      '<p>Render <code>&lt;App /&gt;</code> returning <code>Promise&lt;void&gt;</code> and <code>`tick`</code>.</p>',
+      '<pre><code class="language-tsx"><span class="kw">const</span> el = &lt;App /&gt;;\n\nconst fn = (): Promise&lt;void&gt; =&gt; {};\nconst raw = "&amp;lt;tag&amp;gt;";\nconst fence = "```";</code></pre>',
+    ].join('');
+    const out = htmlToMarkdown(html, META);
+
+    expect(out).toContain('Render `<App />` returning `Promise<void>` and `` `tick` ``.');
+    expect(out).toContain(
+      '````\nconst el = <App />;\n\nconst fn = (): Promise<void> => {};\nconst raw = "&lt;tag&gt;";\nconst fence = "```";\n````',
+    );
+  });
+
+  it('preserves escaped tags inside prose and tables without double-decoding (#28)', () => {
+    const html =
+      '<p>Literal &amp;lt;div&amp;gt; and &lt;Button /&gt;</p><table><tr><th>Type</th></tr><tr><td><code>Promise&lt;void&gt;</code></td></tr></table>';
+    const out = htmlToMarkdown(html, META);
+    expect(out).toContain('Literal &lt;div&gt; and <Button />');
+    expect(out).toContain('| `Promise<void>` |');
+  });
 });
 
 describe('exportMarkdown', () => {

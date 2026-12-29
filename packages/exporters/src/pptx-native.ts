@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer-core';
 import { findSystemChrome } from './chrome-discovery';
+import { settleMotionPosterFrames } from './motion-settle';
 import type { ExportPptxOptions } from './pptx';
 import type {
   BrowserConstructor,
@@ -15,7 +16,11 @@ import type {
 } from './pptx-browser-types';
 import { extractNativeSlide } from './pptx-dom';
 import type { NativeSlideModel } from './pptx-model';
-import { buildExportHtmlDocument, shouldRenderForStaticDom } from './rendered-html';
+import {
+  buildExportHtmlDocument,
+  cleanupExportBrowser,
+  shouldRenderForStaticDom,
+} from './rendered-html';
 
 type Element = BrowserElement;
 type HTMLElement = BrowserHtmlElement;
@@ -187,6 +192,7 @@ export async function renderNativeSlides(
       for (const image of document.images) image.loading = 'eager';
     });
     await waitForSlideAssets(page, timeout);
+    await settleMotionPosterFrames(page);
     if (pageErrors.length) throw new Error(`Slide runtime error: ${pageErrors[0]}`);
     const discoverSlides = () =>
       page.evaluate(
@@ -248,18 +254,92 @@ export async function renderNativeSlides(
               parent = parent.parentElement;
             }
           }
-          const state = window as unknown as { __pptxRestorePage?: () => void };
+          const state = window as unknown as {
+            __pptxRestorePage?: () => void;
+            __pptxSlideActivation?: {
+              display: string;
+              activeClasses: string[];
+              otherClasses: string[];
+              marks: Array<{ name: string; shown: string | null; other: string | null }>;
+            } | null;
+          };
           const original = [...ancestors, ...slides].map((el) => ({
             el,
-            style: el.getAttribute('style'),
-            className: el.getAttribute('class'),
+            attrs: el
+              .getAttributeNames()
+              .map((name) => [name, el.getAttribute(name)] as [string, string | null]),
           }));
+          const visibleSlides = slides.filter((el) => getComputedStyle(el).display !== 'none');
+          let activation: {
+            display: string;
+            activeClasses: string[];
+            otherClasses: string[];
+            marks: Array<{ name: string; shown: string | null; other: string | null }>;
+          } | null = null;
+          if (slides.length >= 2 && visibleSlides.length === 1) {
+            const active = visibleSlides[0] as HTMLElement;
+            const others = slides.filter((el) => el !== active);
+            const hidesActive = (change: () => void): boolean => {
+              const saved = active
+                .getAttributeNames()
+                .map((name) => [name, active.getAttribute(name)] as [string, string | null]);
+              active.style.transition = 'none';
+              change();
+              const style = getComputedStyle(active);
+              const hidden =
+                style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0';
+              for (const name of active.getAttributeNames()) active.removeAttribute(name);
+              for (const [name, value] of saved) {
+                if (value !== null) active.setAttribute(name, value);
+              }
+              return hidden;
+            };
+            const setMark = (el: Element, name: string, value: string | null): void => {
+              if (value === null) el.removeAttribute(name);
+              else el.setAttribute(name, value);
+            };
+            const firstOther = others[0] as HTMLElement;
+            const activeClasses = Array.from(active.classList).filter(
+              (name) =>
+                others.every((el) => !el.classList.contains(name)) &&
+                hidesActive(() => active.classList.remove(name)),
+            );
+            const otherClasses = Array.from(firstOther.classList).filter(
+              (name) =>
+                !active.classList.contains(name) &&
+                others.every((el) => el.classList.contains(name)) &&
+                hidesActive(() => active.classList.add(name)),
+            );
+            const marks = Array.from(new Set(slides.flatMap((el) => el.getAttributeNames())))
+              .filter(
+                (name) =>
+                  name !== 'class' && name !== 'style' && !name.startsWith('data-codesign-pptx-'),
+              )
+              .map((name) => ({
+                name,
+                shown: active.getAttribute(name),
+                other: firstOther.getAttribute(name),
+              }))
+              .filter(
+                (mark) =>
+                  mark.shown !== mark.other &&
+                  others.every((el) => el.getAttribute(mark.name) === mark.other) &&
+                  hidesActive(() => setMark(active, mark.name, mark.other)),
+              );
+            activation = {
+              display: getComputedStyle(active).display,
+              activeClasses,
+              otherClasses,
+              marks,
+            };
+          }
+          state.__pptxSlideActivation = activation;
           state.__pptxRestorePage = () => {
-            for (const { el, style, className } of original) {
-              if (style === null) el.removeAttribute('style');
-              else el.setAttribute('style', style);
-              if (className === null) el.removeAttribute('class');
-              else el.setAttribute('class', className);
+            for (const { el, attrs } of original) {
+              for (const name of el.getAttributeNames()) el.removeAttribute(name);
+              for (const [name, value] of attrs) {
+                if (value !== null) el.setAttribute(name, value);
+              }
             }
           };
           return { count: slides.length, fallback, poster };
@@ -311,6 +391,7 @@ export async function renderNativeSlides(
           buttons[0]?.click();
         }, navigation[index]);
         await waitForSlideAssets(page, timeout);
+        await settleMotionPosterFrames(page, { waitForStagesMs: 600 });
         metadata = await discoverSlides();
         if (metadata.count !== 1) throw new Error('PPTX dynamic slide container changed.');
         const signature = await page.$eval('[data-codesign-pptx-page="0"]', (el) => {
@@ -330,15 +411,34 @@ export async function renderNativeSlides(
       const pageIndex = navigation.length ? 0 : index;
       await page.evaluate(
         (input) => {
-          const state = window as unknown as { __pptxRestorePage?: () => void };
+          const state = window as unknown as {
+            __pptxRestorePage?: () => void;
+            __pptxSlideActivation?: {
+              display: string;
+              activeClasses: string[];
+              otherClasses: string[];
+              marks: Array<{ name: string; shown: string | null; other: string | null }>;
+            } | null;
+          };
           state.__pptxRestorePage?.();
           const el = document.querySelector<HTMLElement>(
             `[data-codesign-pptx-page="${input.index}"]`,
           );
           if (!(el instanceof HTMLElement))
             throw new Error('PPTX slide container changed or is not an HTML element.');
-          for (const other of document.querySelectorAll<HTMLElement>('[data-codesign-pptx-page]'))
-            if (other !== el) other.style.setProperty('display', 'none', 'important');
+          const activation = state.__pptxSlideActivation ?? null;
+          for (const other of document.querySelectorAll<HTMLElement>('[data-codesign-pptx-page]')) {
+            if (other === el) continue;
+            if (activation !== null) {
+              other.classList.remove(...activation.activeClasses);
+              other.classList.add(...activation.otherClasses);
+              for (const mark of activation.marks) {
+                if (mark.other === null) other.removeAttribute(mark.name);
+                else other.setAttribute(mark.name, mark.other);
+              }
+            }
+            other.style.setProperty('display', 'none', 'important');
+          }
           // The export document is private. Remove preview-only ancestor transforms, not design transforms inside a slide.
           for (let parent = el.parentElement; parent; parent = parent.parentElement) {
             for (const property of [
@@ -361,9 +461,21 @@ export async function renderNativeSlides(
             if (getComputedStyle(parent).display === 'none')
               parent.style.setProperty('display', 'block', 'important');
           }
+          if (activation !== null) {
+            el.classList.remove(...activation.otherClasses);
+            el.classList.add(...activation.activeClasses);
+            for (const mark of activation.marks) {
+              if (mark.shown === null) el.removeAttribute(mark.name);
+              else el.setAttribute(mark.name, mark.shown);
+            }
+          }
           if (getComputedStyle(el).display === 'none') el.classList.add('active');
           if (getComputedStyle(el).display === 'none')
-            el.style.setProperty('display', 'block', 'important');
+            el.style.setProperty(
+              'display',
+              activation?.display && activation.display !== 'none' ? activation.display : 'block',
+              'important',
+            );
           const s = getComputedStyle(el);
           const px = (value: string) => Number.parseFloat(value) || 0;
           const contentBox = s.boxSizing !== 'border-box';
@@ -408,7 +520,8 @@ export async function renderNativeSlides(
       const fonts = await resolvePlatformFonts(page);
       const handle = await page.$(`[data-codesign-pptx-page="${pageIndex}"]`);
       if (!handle) throw new Error('Slide container disappeared during export.');
-      const model = await handle.evaluate(extractNativeSlide, fonts);
+      const embedMotionAsGif = opts.embedMotionAsGif === true;
+      const model = await handle.evaluate(extractNativeSlide, fonts, { embedMotionAsGif });
       if (model.width <= 0 || model.height <= 0)
         throw new Error(`Slide ${index + 1} has no visible dimensions.`);
       if (metadata.fallback)
@@ -422,8 +535,11 @@ export async function renderNativeSlides(
         );
       } else if (Math.abs(model.width / model.height - 16 / 9) > 0.01)
         model.warnings.push('Non-16:9 slide fitted with whitespace; content was not stretched.');
+      let deckGifBytesRemaining = 4 * 1024 * 1024;
       for (const [nodeIndex, node] of model.elements.entries()) {
         if (node.type !== 'raster') continue;
+        // Always capture the static posterFrame PNG first as a guaranteed fallback (H14).
+        let staticPngBase64 = '';
         try {
           if (node.selector) await isolateCapture(page, node.selector, node.capture ?? 'subtree');
           const image = await page.screenshot({
@@ -431,29 +547,290 @@ export async function renderNativeSlides(
             clip: node.clip,
             omitBackground: true,
           });
-          model.elements[nodeIndex] = {
-            type: 'image',
-            x: node.x,
-            y: node.y,
-            width: node.width,
-            height: node.height,
-            data: `data:image/png;base64,${Buffer.from(image).toString('base64')}`,
-          };
+          staticPngBase64 = Buffer.from(image).toString('base64');
         } finally {
           await page.evaluate(() => {
             (window as unknown as { __pptxRestoreCapture?: () => void }).__pptxRestoreCapture?.();
           });
         }
+
+        let imageData = `data:image/png;base64,${staticPngBase64}`;
+        if (embedMotionAsGif && node.motionStageId && deckGifBytesRemaining > 0) {
+          const gifResult = await captureMotionStageGif(page, {
+            stageId: node.motionStageId,
+            selector: node.selector,
+            clip: node.clip,
+            maxFrames: opts.maxGifFrames,
+            maxBytes: Math.min(2 * 1024 * 1024, deckGifBytesRemaining),
+          });
+          if (gifResult.dataUrl) {
+            imageData = gifResult.dataUrl;
+            deckGifBytesRemaining = Math.max(0, deckGifBytesRemaining - gifResult.bytes);
+          } else if (gifResult.warning) {
+            model.warnings.push(gifResult.warning);
+          }
+        }
+
+        model.elements[nodeIndex] = {
+          type: 'image',
+          x: node.x,
+          y: node.y,
+          width: node.width,
+          height: node.height,
+          data: imageData,
+        };
       }
       models.push(model);
       await handle.dispose();
     }
     return models;
   } finally {
-    try {
-      await browser?.close();
-    } finally {
-      await rm(userDataDir, { recursive: true, force: true });
+    await cleanupExportBrowser(browser, userDataDir);
+  }
+}
+
+const GIF_MAX_DIM = 360;
+const GIF_MAX_PIXELS_PER_FRAME = 130_000;
+const GIF_DEFAULT_MAX_FRAMES = 16;
+const GIF_HARD_MAX_FRAMES = 20;
+const GIF_STAGE_DEADLINE_MS = 10_000;
+
+async function captureMotionStageGif(
+  page: Page,
+  opts: {
+    stageId: string;
+    selector?: string | undefined;
+    clip: { x: number; y: number; width: number; height: number };
+    maxFrames?: number | undefined;
+    maxBytes: number;
+  },
+): Promise<{ dataUrl?: string; bytes: number; warning?: string }> {
+  if (!opts.selector || opts.clip.width < 8 || opts.clip.height < 8) {
+    return {
+      bytes: 0,
+      warning: `MotionStage "${opts.stageId}" exported as static poster (invalid capture bounds).`,
+    };
+  }
+
+  const stageMeta = await page.evaluate((stageId: string) => {
+    const w = globalThis as unknown as {
+      __codesign_video__?: {
+        getStageEntry?: (id: string) => {
+          meta?: { fps?: number; durationInFrames?: number; loop?: boolean };
+        } | null;
+        seekAndFlush?: (frame: number, id?: string) => Promise<number>;
+      };
+    };
+    const ctrl = w.__codesign_video__;
+    if (
+      !ctrl ||
+      typeof ctrl.getStageEntry !== 'function' ||
+      typeof ctrl.seekAndFlush !== 'function'
+    ) {
+      return null;
     }
+    const entry = ctrl.getStageEntry(stageId);
+    if (!entry?.meta) return null;
+    const durationInFrames =
+      typeof entry.meta.durationInFrames === 'number' &&
+      Number.isFinite(entry.meta.durationInFrames)
+        ? Math.max(1, Math.round(entry.meta.durationInFrames))
+        : 0;
+    const fps =
+      typeof entry.meta.fps === 'number' && Number.isFinite(entry.meta.fps) && entry.meta.fps > 0
+        ? entry.meta.fps
+        : 30;
+    if (durationInFrames < 2) return null;
+    return { durationInFrames, fps, loop: entry.meta.loop !== false };
+  }, opts.stageId);
+
+  if (!stageMeta) {
+    return { bytes: 0 };
+  }
+
+  // Enforce strict upfront pixel & frame caps before capturing any frames (H14).
+  const aspect = opts.clip.width / Math.max(1, opts.clip.height);
+  let targetW = Math.min(GIF_MAX_DIM, Math.max(16, Math.round(opts.clip.width)));
+  let targetH = Math.min(GIF_MAX_DIM, Math.max(16, Math.round(targetW / Math.max(0.1, aspect))));
+  if (targetW * targetH > GIF_MAX_PIXELS_PER_FRAME) {
+    const down = Math.sqrt(GIF_MAX_PIXELS_PER_FRAME / (targetW * targetH));
+    targetW = Math.max(16, Math.floor(targetW * down));
+    targetH = Math.max(16, Math.floor(targetH * down));
+  }
+
+  const requestedFrames = Math.min(
+    GIF_HARD_MAX_FRAMES,
+    Math.max(4, Math.floor(opts.maxFrames ?? GIF_DEFAULT_MAX_FRAMES)),
+  );
+  const frameCount = Math.min(requestedFrames, stageMeta.durationInFrames);
+  const sampleFrames: number[] = [];
+  for (let i = 0; i < frameCount; i += 1) {
+    const f =
+      frameCount === 1 ? 0 : Math.round((i * (stageMeta.durationInFrames - 1)) / (frameCount - 1));
+    if (!sampleFrames.includes(f)) sampleFrames.push(f);
+  }
+
+  const deadline = Date.now() + GIF_STAGE_DEADLINE_MS;
+  const capturedPngs: string[] = [];
+  try {
+    // Capture all frames while `page` remains the active tab so Chromium never
+    // throttles requestAnimationFrame inside `seekAndFlush`.
+    for (let i = 0; i < sampleFrames.length; i += 1) {
+      if (Date.now() > deadline) {
+        return {
+          bytes: 0,
+          warning: `MotionStage "${opts.stageId}" GIF capture exceeded time budget; kept static poster frame.`,
+        };
+      }
+      const frameIndex = sampleFrames[i] ?? 0;
+      const boundsOk = await page.evaluate(
+        async (input: { stageId: string; frame: number }) => {
+          const w = globalThis as unknown as {
+            __codesign_video__?: { seekAndFlush?: (frame: number, id?: string) => Promise<number> };
+          };
+          await w.__codesign_video__?.seekAndFlush?.(input.frame, input.stageId);
+          const nodes = Array.from(document.querySelectorAll('[data-codesign-motion-stage]'));
+          const stageEl = nodes.find(
+            (el) => el.getAttribute('data-codesign-motion-stage') === input.stageId,
+          );
+          if (!stageEl) return false;
+          const r = stageEl.getBoundingClientRect();
+          return r.width >= 8 && r.height >= 8;
+        },
+        { stageId: opts.stageId, frame: frameIndex },
+      );
+      if (!boundsOk) {
+        return {
+          bytes: 0,
+          warning: `MotionStage "${opts.stageId}" became unavailable at frame ${frameIndex}; kept static poster frame.`,
+        };
+      }
+
+      try {
+        await isolateCapture(page, opts.selector, 'subtree');
+        const shot = await page.screenshot({
+          type: 'png',
+          clip: opts.clip,
+          omitBackground: false,
+        });
+        capturedPngs.push(Buffer.from(shot).toString('base64'));
+      } finally {
+        await page.evaluate(() => {
+          (window as unknown as { __pptxRestoreCapture?: () => void }).__pptxRestoreCapture?.();
+        });
+      }
+    }
+
+    const { computeGifDelaysCs, encodeAnimatedGif } = await import('./gif-encoder');
+    const delays = computeGifDelaysCs(
+      capturedPngs.length,
+      stageMeta.durationInFrames,
+      stageMeta.fps,
+    );
+
+    // Decode all captured PNG frames to matted RGBA on a clean isolated `about:blank` page.
+    const decoderPage = await page.browser().newPage();
+    let decodedFramesBase64: string[] | null = null;
+    try {
+      await decoderPage.setContent('<!doctype html><html><body></body></html>');
+      decodedFramesBase64 = await decoderPage.evaluate(
+        async (input: { pngs: string[]; w: number; h: number }) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = input.w;
+          canvas.height = input.h;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return null;
+          const Ctor = Reflect.get(globalThis, 'Image') as new () => {
+            onload: (() => void) | null;
+            onerror: (() => void) | null;
+            src: string;
+          };
+          const btoaFn = Reflect.get(globalThis, 'btoa') as (str: string) => string;
+          const out: string[] = [];
+          for (const b64 of input.pngs) {
+            const img = await new Promise<unknown>((resolveImg, rejectImg) => {
+              const el = new Ctor();
+              el.onload = () => resolveImg(el);
+              el.onerror = () => rejectImg(new Error('PNG frame decode failed'));
+              el.src = `data:image/png;base64,${b64}`;
+            });
+            ctx.fillStyle = '#0b0d12';
+            ctx.fillRect(0, 0, input.w, input.h);
+            (
+              ctx as unknown as {
+                drawImage: (i: unknown, x: number, y: number, w: number, h: number) => void;
+              }
+            ).drawImage(img, 0, 0, input.w, input.h);
+            const rgba = ctx.getImageData(0, 0, input.w, input.h).data;
+            let binary = '';
+            const chunk = 0x8000;
+            for (let offset = 0; offset < rgba.length; offset += chunk) {
+              binary += String.fromCharCode(
+                ...Array.from(rgba.subarray(offset, Math.min(rgba.length, offset + chunk))),
+              );
+            }
+            out.push(btoaFn(binary));
+          }
+          return out;
+        },
+        { pngs: capturedPngs, w: targetW, h: targetH },
+      );
+    } finally {
+      await decoderPage.close().catch(() => {});
+    }
+
+    if (!decodedFramesBase64 || decodedFramesBase64.length !== capturedPngs.length) {
+      return {
+        bytes: 0,
+        warning: `MotionStage "${opts.stageId}" frame decode failed; kept static poster frame.`,
+      };
+    }
+
+    const expectedBytes = targetW * targetH * 4;
+    const rgbaFrames: Array<{ rgba: Uint8Array; delayCs: number }> = [];
+    for (let i = 0; i < decodedFramesBase64.length; i += 1) {
+      const buf = Buffer.from(decodedFramesBase64[i] ?? '', 'base64');
+      if (buf.length !== expectedBytes) {
+        return {
+          bytes: 0,
+          warning: `MotionStage "${opts.stageId}" decoded RGBA size mismatch; kept static poster frame.`,
+        };
+      }
+      rgbaFrames.push({
+        rgba: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+        delayCs: delays[i] ?? 10,
+      });
+    }
+
+    const gifBuf = encodeAnimatedGif(rgbaFrames, {
+      width: targetW,
+      height: targetH,
+      loop: stageMeta.loop,
+    });
+    if (gifBuf.length > opts.maxBytes) {
+      return {
+        bytes: 0,
+        warning: `MotionStage "${opts.stageId}" animated GIF (${Math.round(gifBuf.length / 1024)} KB) exceeded size budget; kept static poster frame.`,
+      };
+    }
+    return {
+      dataUrl: `data:image/gif;base64,${gifBuf.toString('base64')}`,
+      bytes: gifBuf.length,
+    };
+  } catch (err) {
+    return {
+      bytes: 0,
+      warning: `MotionStage "${opts.stageId}" GIF export fell back to static poster: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    // Restore posterFrame in outer finally so remaining slide elements stay settled.
+    await page
+      .evaluate(async () => {
+        const w = globalThis as unknown as {
+          __codesign_video__?: { seekAllToPosterFrames?: () => Promise<unknown> };
+        };
+        await w.__codesign_video__?.seekAllToPosterFrames?.();
+      })
+      .catch(() => {});
   }
 }

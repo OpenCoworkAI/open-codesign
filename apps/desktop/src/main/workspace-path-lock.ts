@@ -7,7 +7,11 @@ const workspaceRenameQueues = new Map<string, Promise<void>>();
 const stableWorkspacePathLeases = new Map<string, StableWorkspacePathLeaseState>();
 
 export async function waitForWorkspaceRename(designId: string): Promise<void> {
-  await workspaceRenameQueues.get(designId);
+  while (true) {
+    const pending = workspaceRenameQueues.get(designId);
+    if (pending === undefined) return;
+    await pending;
+  }
 }
 
 function acquireStableWorkspacePath(designId: string): () => void {
@@ -44,7 +48,14 @@ export async function withStableWorkspacePath<T>(
   designId: string,
   operation: () => Promise<T>,
 ): Promise<T> {
-  await waitForWorkspaceRename(designId);
+  // Recheck the rename queue in a loop and acquire the lease synchronously
+  // once no rename is pending, so a queued second rename cannot interleave
+  // between wakeup and lease acquisition.
+  while (true) {
+    const pending = workspaceRenameQueues.get(designId);
+    if (pending === undefined) break;
+    await pending;
+  }
   const release = acquireStableWorkspacePath(designId);
   try {
     return await operation();

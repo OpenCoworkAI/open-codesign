@@ -18,7 +18,6 @@ const config: OnboardingState = {
   provider: 'chatgpt-codex',
   modelPrimary: 'saved-model',
   baseUrl: 'https://chatgpt.com/backend-api',
-  designSystem: null,
 };
 const row: ProviderRow = {
   provider: 'chatgpt-codex',

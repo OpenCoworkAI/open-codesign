@@ -27,6 +27,7 @@ export const DESIGN_SKILL_FILES = [
   'chat-ui.jsx',
   'data-table.jsx',
   'calendar.jsx',
+  'motion-primitives.jsx',
 ] as const;
 
 export type DesignSkillName = (typeof DESIGN_SKILL_FILES)[number];

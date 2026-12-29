@@ -16,6 +16,8 @@ export type ExporterFormat = (typeof EXPORTER_FORMATS)[number];
 export type ExportOptions = LocalAssetOptions & {
   assets?: import('./zip').ZipAsset[];
   renderMode?: import('./pptx').ExportPptxOptions['renderMode'];
+  embedMotionAsGif?: import('./pptx').ExportPptxOptions['embedMotionAsGif'];
+  maxGifFrames?: import('./pptx').ExportPptxOptions['maxGifFrames'];
 };
 
 export async function readResearchSlides(

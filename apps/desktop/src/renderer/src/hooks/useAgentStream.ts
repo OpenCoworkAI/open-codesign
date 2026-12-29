@@ -22,7 +22,8 @@ import type { AgentStreamEvent } from '../../../preload/index';
 import { notifyDesignInBackground } from '../lib/system-notifications';
 import { resolveReferencedWorkspacePreviewPath } from '../preview/workspace-source';
 import { useCodesignStore } from '../store';
-import { coerceUsageSnapshot } from '../store/slices/usage';
+import { surfaceRunWarnings } from '../store/lib/run-warnings';
+import { coerceUsageSnapshot, isFiniteUsageNumber } from '../store/slices/usage';
 import { createAgentFsUpdateScheduler } from './agent-stream-fs-scheduler';
 import { attachRunEvents } from './run-event-attachment';
 
@@ -134,6 +135,30 @@ export function useAgentStream(): void {
 
     const handleTurnEnd = (event: AgentStreamEvent) => {
       markGenerationRunning(event.designId, event.generationId, 'thinking');
+      if (
+        event.usage &&
+        typeof event.usage === 'object' &&
+        !Array.isArray(event.usage) &&
+        isFiniteUsageNumber(event.usage.inputTokens) &&
+        isFiniteUsageNumber(event.usage.outputTokens) &&
+        isFiniteUsageNumber(event.usage.costUsd)
+      ) {
+        const { usage, rejected } = coerceUsageSnapshot(event.usage);
+        if (rejected.length === 0) {
+          useCodesignStore.setState((state) => {
+            const active = state.generationByDesign[event.designId];
+            if (active?.generationId !== event.generationId) return {};
+            const isCurrentDesign = state.currentDesignId === event.designId;
+            return {
+              generationByDesign: {
+                ...state.generationByDesign,
+                [event.designId]: { ...active, liveUsage: usage },
+              },
+              ...(isCurrentDesign ? { usageRefreshVersion: state.usageRefreshVersion + 1 } : {}),
+            };
+          });
+        }
+      }
       const current = inFlight.current.get(event.generationId);
       // TODO: replace with rendererLogger once renderer-logger lands
       console.debug('[agent] turn_end', {
@@ -480,7 +505,6 @@ export function useAgentStream(): void {
                 ? 'idle'
                 : 'error'
             : state.generationStage),
-        ...(event.response ? { lastUsage: coerceUsageSnapshot(event.response).usage } : {}),
         ...(visible && event.message && event.outcome !== 'cancelled'
           ? { errorMessage: event.message, lastError: event.message }
           : {}),
@@ -507,6 +531,16 @@ export function useAgentStream(): void {
           designId: event.designId,
           content: event.response.artifacts[0].content,
         });
+      // Surface run warnings once for live runs or eligible recovered active runs
+      // (run matched `generationByDesign[designId]` above, so stale historical replays
+      // already returned early at `if (run?.generationId !== event.generationId) return`).
+      if (event.outcome === 'completed' && event.response?.warnings?.length) {
+        surfaceRunWarnings(
+          event.generationId,
+          event.response.warnings,
+          useCodesignStore.getState().pushToast,
+        );
+      }
     };
     const consume = (event: AgentStreamEvent, replay = false) => {
       if (event.chatPersisted) {

@@ -80,7 +80,7 @@ export function makeTweaksTool(
     name: 'tweaks',
     label: 'Tweaks',
     description:
-      'Inspect existing EDITMODE declarations across workspace files. This read-only scan does not create controls, persist declarations, or connect bindings. The renderer reads only its active preview source; controls in unused starters do not affect it. Prefer patterns targeting the implemented preview entry when verifying controls. Call when tweak controls are enabled or useful. Defaults to html/jsx/css/js.',
+      'Inspect existing EDITMODE declarations across workspace files. Load skill("editmode-protocol") before authoring EDITMODE blocks. This read-only scan does not create controls, persist declarations, or connect bindings. The renderer reads only its active preview source; controls in unused starters do not affect it. Prefer patterns targeting the implemented preview entry when verifying controls. Call when tweak controls are enabled or useful. Defaults to html/jsx/css/js.',
     parameters: TweaksParams,
     async execute(_toolCallId, params): Promise<AgentToolResult<TweaksDetails>> {
       const patterns = params.patterns ?? DEFAULT_PATTERNS;

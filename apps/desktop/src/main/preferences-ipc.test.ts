@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock electron and logger before importing the module under test.
 const { setProxyMock } = vi.hoisted(() => ({
@@ -43,6 +43,7 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 import { applyProxyConfig, readPersisted, registerPreferencesIpc } from './preferences-ipc';
+import { _resetTlsOverrideForTesting } from './tls-override';
 
 describe('readPersisted()', () => {
   beforeEach(() => {
@@ -517,6 +518,10 @@ describe('applyProxyConfig()', () => {
     delete process.env['HTTPS_PROXY'];
     delete process.env['http_proxy'];
     delete process.env['https_proxy'];
+  });
+
+  afterEach(() => {
+    _resetTlsOverrideForTesting();
   });
 
   it('sets HTTP(S)_PROXY env vars and Chromium proxy when a URL is provided', async () => {

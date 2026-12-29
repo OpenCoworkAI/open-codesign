@@ -23,7 +23,6 @@ const config: OnboardingState = {
   provider: 'custom-gateway',
   modelPrimary: 'kept-model',
   baseUrl: 'https://gateway.example/v1',
-  designSystem: null,
 };
 const row: ProviderRow = {
   provider: 'custom-gateway',

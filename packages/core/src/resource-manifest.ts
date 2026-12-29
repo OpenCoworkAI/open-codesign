@@ -8,7 +8,11 @@ import {
   type ResourceManifestV1,
 } from '@open-codesign/shared';
 import type { CoreLogger } from './logger.js';
-import { loadScaffoldManifest, type ScaffoldManifest } from './tools/scaffold.js';
+import {
+  loadScaffoldManifest,
+  type ScaffoldManifest,
+  scaffoldCategoryForEntry,
+} from './tools/scaffold.js';
 
 export interface ResourceManifestResult {
   manifest: ResourceManifestV1;
@@ -61,7 +65,7 @@ function scaffoldEntries(
       description: oneLine(scaffold.description),
       category: 'scaffold',
       aliases: scaffold.aliases ?? [],
-      whenToUse: scaffold.category ?? oneLine(scaffold.description),
+      whenToUse: scaffoldCategoryForEntry(scaffold),
       dependencies: [],
       source: scaffold.source,
       license: scaffold.license,
@@ -132,26 +136,9 @@ async function loadBrandEntries(brandRefsRoot: string): Promise<ResourceManifest
 }
 
 function formatResourceLine(entry: ResourceManifestEntryV1): string {
-  const details: string[] = [oneLine(entry.description, 120)];
+  const details: string[] = [oneLine(entry.description, 110)];
   if (entry.dependencies.length > 0) details.push(`deps: ${entry.dependencies.join(', ')}`);
-  return `- ${entry.name}: ${oneLine(details.join(' | '), 170)}`;
-}
-
-function scaffoldDestHint(entry: ResourceManifestEntryV1): string {
-  const ext = path.extname(entry.path) || '.txt';
-  const stem = entry.name.replace(/-frame$/i, '');
-  const category = entry.whenToUse;
-  if (category === 'device-frame') return `frames/${stem}${ext}`;
-  if (category === 'background' || category === 'surface') return `styles/${entry.name}${ext}`;
-  if (category === 'design-system') return 'DESIGN.md';
-  if (ext === '.jsx' || ext === '.tsx') return `App${ext}`;
-  if (ext === '.html') return 'index.html';
-  return `${entry.name}${ext}`;
-}
-
-function formatScaffoldLine(entry: ResourceManifestEntryV1): string {
-  const aliases = entry.aliases.length > 0 ? ` aliases: ${entry.aliases.join(', ')}.` : '';
-  return `  - ${entry.name}: ${oneLine(entry.description, 105)}${aliases} Use scaffold({kind: "${entry.name}", destPath: "${scaffoldDestHint(entry)}"}).`;
+  return `- ${entry.name}: ${oneLine(details.join(' | '), 145)}`;
 }
 
 function groupEntries(
@@ -167,9 +154,8 @@ function groupEntries(
 function formatScaffoldGroups(entries: ResourceManifestEntryV1[]): string[] {
   const groups = new Map<string, ResourceManifestEntryV1[]>();
   for (const entry of entries.filter((item) => item.category === 'scaffold')) {
-    const category = entry.whenToUse.includes(' ')
-      ? entry.path.split('/')[0] || 'other'
-      : entry.whenToUse;
+    const category =
+      entry.whenToUse.trim() || entry.path.replace(/\\/g, '/').split('/')[0] || 'other';
     const list = groups.get(category) ?? [];
     list.push(entry);
     groups.set(category, list);
@@ -178,10 +164,14 @@ function formatScaffoldGroups(entries: ResourceManifestEntryV1[]): string[] {
     .sort(([a], [b]) => a.localeCompare(b, 'en'))
     .map(([category, group]) => {
       const sorted = group.sort((a, b) => a.name.localeCompare(b.name, 'en'));
-      return [
-        `- ${category}: ${sorted.length} scaffold(s)`,
-        ...sorted.map(formatScaffoldLine),
-      ].join('\n');
+      const exts = new Set(sorted.map((entry) => path.extname(entry.path).toLowerCase() || '.txt'));
+      if (exts.size === 1) {
+        const [onlyExt] = exts;
+        return `- ${category} (${onlyExt}): ${sorted.map((entry) => entry.name).join(', ')}`;
+      }
+      return `- ${category}: ${sorted
+        .map((entry) => `${entry.name} (${path.extname(entry.path).toLowerCase() || '.txt'})`)
+        .join(', ')}`;
     });
 }
 
@@ -203,13 +193,18 @@ export function formatResourceManifestForPrompt(manifest: ResourceManifestV1): s
   return [
     '# Available Resources',
     '',
-    'Progressive disclosure is manifest-first: choose from this index before writing. Call `skill(name)` for method guidance, `skill("brand:<slug>")` for reference-only brand DESIGN.md, and `scaffold({kind, destPath})` to copy a concrete starter/source file. If the user asks for a listed frame, shell, primitive, deck, report, background, or starter, scaffold it before hand-writing that structure. Workspace `DESIGN.md` is not a manifest resource; it is the authoritative design-system baton when present.',
+    'Progressive disclosure is manifest-first: choose from this index before writing. Call `skill(name)` for method guidance, `skill("brand:<slug>")` for reference-only brand DESIGN.md, and `scaffold({kind, destPath})` to copy a starter/source file (or `scaffold({action: "list", category?})` to inspect descriptions, aliases, and suggested paths). If the user asks for a listed frame, shell, primitive, deck, report, background, or starter, scaffold it before hand-writing that structure. Workspace `DESIGN.md` is not a manifest resource; it is the authoritative design-system baton when present.',
     '',
     '## Design Skills',
     skillLines.length > 0 ? skillLines.join('\n') : 'No design skills available.',
     '',
     '## Scaffolds',
-    scaffoldLines.length > 0 ? scaffoldLines.join('\n') : 'No scaffolds available.',
+    scaffoldLines.length > 0
+      ? [
+          'Call `scaffold({action: "list", category})` for descriptions/aliases/destPath hints, or `scaffold({kind, destPath})` directly. Source extensions are preserved automatically.',
+          ...scaffoldLines,
+        ].join('\n')
+      : 'No scaffolds available.',
     '',
     '## Brand References',
     brandLine,

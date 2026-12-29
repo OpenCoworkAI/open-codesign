@@ -10,7 +10,7 @@ import { useCodesignStore } from '../../store';
 // autoplaying media in each one thrash compositor + GPU for no user value (the
 // thumbnail is decorative). Inject a stylesheet that freezes motion so cards
 // behave like static snapshots without requiring screenshotting infrastructure.
-const THUMBNAIL_STYLE = `<style>
+const THUMBNAIL_STYLE = `<style data-codesign-thumbnail-style>
 *, *::before, *::after {
   animation-duration: 0s !important;
   animation-delay: 0s !important;
@@ -25,15 +25,813 @@ html, body { overflow: hidden !important; margin: 0 !important; }
 video, audio { display: none !important; }
 </style>`;
 
-function injectThumbnailStyle(srcDoc: string): string {
-  if (/<\/head>/i.test(srcDoc)) {
-    return srcDoc.replace(/<\/head>/i, `${THUMBNAIL_STYLE}</head>`);
+// Exported for direct execution tests so the injected freeze shim is verified
+// behaviorally (WebAudio chains, multi-widget rAF frame batching, setTimeout
+// caps, DOMContentLoaded-deferred settle window, WAAPI/SMIL pause, headless
+// video flag) rather than only via substrings.
+export const THUMBNAIL_FREEZE_SHIM_BODY = `(function(){
+  try {
+    window.__CODESIGN_HEADLESS__ = true;
+    var hasOwn = Object.prototype.hasOwnProperty;
+    var MAX_FRAMES = 3;
+    var MAX_CB_PER_FRAME = 64;
+    var SETTLE_MS = 1200;
+    var HARD_CAP_MS = 5000;
+    var MAX_TIMEOUTS = 32;
+    var frameCount = 0;
+    var rafFrozen = false;
+    var timersFrozen = false;
+    var allFrozen = false;
+    var domReady = typeof document === 'undefined' || document.readyState !== 'loading';
+    var timeoutCount = 0;
+    var nextRafId = 1;
+    var frameScheduled = false;
+    var scheduledRafId = 0;
+    var pendingRaf = [];
+    var cancelledRaf = new Set();
+    var activeTimeouts = new Set();
+    var origRaf = window.requestAnimationFrame;
+    var origCancelRaf = window.cancelAnimationFrame;
+    var origSetTimeout = window.setTimeout;
+    var origClearTimeout = window.clearTimeout;
+    var settleTimerId;
+    var hardCapTimerId;
+
+    function freezeAnimations() {
+      try {
+        if (typeof document === 'undefined') return;
+        if (typeof document.getAnimations === 'function') {
+          var anims = document.getAnimations();
+          for (var i = 0; i < anims.length; i += 1) {
+            try { anims[i].pause(); } catch (_e) {}
+          }
+        }
+        if (typeof document.querySelectorAll === 'function') {
+          var svgs = document.querySelectorAll('svg');
+          for (var j = 0; j < svgs.length; j += 1) {
+            try {
+              if (typeof svgs[j].pauseAnimations === 'function') svgs[j].pauseAnimations();
+            } catch (_e) {}
+          }
+        }
+      } catch (_e) {}
+    }
+
+    function freezeAll() {
+      if (allFrozen) return;
+      allFrozen = true;
+      rafFrozen = true;
+      timersFrozen = true;
+      if (frameScheduled && scheduledRafId && typeof origCancelRaf === 'function') {
+        try { origCancelRaf.call(window, scheduledRafId); } catch (_e) {}
+      }
+      frameScheduled = false;
+      scheduledRafId = 0;
+      pendingRaf = [];
+      cancelledRaf.clear();
+      if (typeof origClearTimeout === 'function') {
+        if (settleTimerId !== undefined) {
+          try { origClearTimeout.call(window, settleTimerId); } catch (_e) {}
+        }
+        if (hardCapTimerId !== undefined) {
+          try { origClearTimeout.call(window, hardCapTimerId); } catch (_e) {}
+        }
+      }
+      activeTimeouts.forEach(function(id) {
+        if (typeof origClearTimeout === 'function') {
+          try { origClearTimeout.call(window, id); } catch (_e) {}
+        }
+      });
+      activeTimeouts.clear();
+      freezeAnimations();
+    }
+
+    if (typeof origRaf === 'function') {
+      var flushFrame = function(ts) {
+        frameScheduled = false;
+        scheduledRafId = 0;
+        if (allFrozen) {
+          pendingRaf = [];
+          return;
+        }
+        var batch = pendingRaf;
+        pendingRaf = [];
+        frameCount += 1;
+        if (frameCount >= MAX_FRAMES) rafFrozen = true;
+        for (var i = 0; i < batch.length; i += 1) {
+          var item = batch[i];
+          if (cancelledRaf.has(item.id)) {
+            cancelledRaf.delete(item.id);
+            continue;
+          }
+          try { item.cb(ts); } catch (_e) {}
+        }
+        if (rafFrozen) freezeAnimations();
+      };
+      window.requestAnimationFrame = function(cb) {
+        if (rafFrozen || typeof cb !== 'function') return 0;
+        if (pendingRaf.length >= MAX_CB_PER_FRAME) return 0;
+        var id = nextRafId;
+        nextRafId += 1;
+        pendingRaf.push({ id: id, cb: cb });
+        if (!frameScheduled) {
+          frameScheduled = true;
+          scheduledRafId = origRaf.call(window, flushFrame);
+        }
+        return id;
+      };
+      window.cancelAnimationFrame = function(id) {
+        var norm = Number(id) | 0;
+        if (norm > 0) cancelledRaf.add(norm);
+      };
+    }
+
+    window.setInterval = function() { return 0; };
+    window.clearInterval = function() {};
+
+    if (typeof origSetTimeout === 'function') {
+      var armSettleTimer = function() {
+        domReady = true;
+        if (allFrozen || settleTimerId !== undefined) return;
+        settleTimerId = origSetTimeout.call(window, freezeAll, SETTLE_MS);
+      };
+      hardCapTimerId = origSetTimeout.call(window, freezeAll, HARD_CAP_MS);
+      if (domReady) {
+        armSettleTimer();
+      } else if (typeof document.addEventListener === 'function') {
+        document.addEventListener('DOMContentLoaded', armSettleTimer, { once: true });
+      }
+
+      window.setTimeout = function(fn, delay) {
+        if (timersFrozen) return 0;
+        var numericDelay = Number(delay);
+        var maxAllowedDelay = domReady ? SETTLE_MS : HARD_CAP_MS;
+        if (Number.isFinite(numericDelay) && numericDelay > maxAllowedDelay) return 0;
+        if (timeoutCount >= MAX_TIMEOUTS) return 0;
+        timeoutCount += 1;
+        var safeDelay = Number.isFinite(numericDelay) ? numericDelay : 0;
+        var extraArgs = [];
+        for (var k = 2; k < arguments.length; k += 1) extraArgs.push(arguments[k]);
+        var handle;
+        handle = origSetTimeout.call(window, function() {
+          activeTimeouts.delete(handle);
+          if (timersFrozen) return;
+          if (typeof fn === 'function') fn.apply(window, extraArgs);
+        }, safeDelay);
+        activeTimeouts.add(handle);
+        return handle;
+      };
+      window.clearTimeout = function(id) {
+        if (typeof settleTimerId === 'number' || typeof hardCapTimerId === 'number') {
+          var normId = Number(id) | 0;
+          if (normId === settleTimerId || normId === hardCapTimerId) return;
+          activeTimeouts.delete(normId);
+          if (typeof origClearTimeout === 'function') origClearTimeout.call(window, normId);
+          return;
+        }
+        if (id === settleTimerId || id === hardCapTimerId) return;
+        activeTimeouts.delete(id);
+        if (typeof origClearTimeout === 'function') origClearTimeout.call(window, id);
+      };
+    }
+
+    function makeAudioBuffer(channels, length, sampleRate) {
+      var rawCh = Number(channels);
+      var safeChannels = Number.isFinite(rawCh) && rawCh >= 1
+        ? Math.min(8, Math.floor(rawCh))
+        : 1;
+      var rawRate = Number(sampleRate);
+      var safeRate = Number.isFinite(rawRate) && rawRate > 0
+        ? Math.min(192000, Math.max(3000, rawRate))
+        : 44100;
+      var rawLen = Number(length);
+      var safeLen = Number.isFinite(rawLen) && rawLen >= 1
+        ? Math.min(44100, Math.floor(rawLen))
+        : Math.min(44100, Math.floor(safeRate));
+      var data = new Float32Array(safeLen);
+      return {
+        duration: safeLen / safeRate,
+        length: safeLen,
+        numberOfChannels: safeChannels,
+        sampleRate: safeRate,
+        getChannelData: function() { return data; },
+        copyFromChannel: function() {},
+        copyToChannel: function() {},
+      };
+    }
+    var AUDIO_PARAM_PROPS = Object.create(null);
+    var paramNames = [
+      'gain', 'frequency', 'detune', 'Q', 'playbackRate', 'pan', 'delayTime',
+      'threshold', 'knee', 'ratio', 'attack', 'release', 'offset',
+      'positionX', 'positionY', 'positionZ',
+    ];
+    for (var p = 0; p < paramNames.length; p += 1) AUDIO_PARAM_PROPS[paramNames[p]] = 1;
+
+    function makeAudioNode(ctx, initial) {
+      var target = initial || {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        channelCount: 2,
+        fftSize: 256,
+        frequencyBinCount: 128,
+        context: ctx,
+      };
+      var proxy = new Proxy(target, {
+        get: function(t, prop) {
+          if (prop === 'then') return undefined;
+          if (hasOwn.call(t, prop)) return t[prop];
+          if (prop === Symbol.toPrimitive) {
+            return function(hint) { return hint === 'number' ? 0 : ''; };
+          }
+          if (prop === 'valueOf') return function() { return 0; };
+          if (prop === 'toString') return function() { return '[object AudioNode]'; };
+          if (prop === 'connect') return function(dest) { return dest || proxy; };
+          if (typeof prop === 'string' && AUDIO_PARAM_PROPS[prop]) {
+            t[prop] = makeAudioNode(ctx, {
+              value: 0,
+              defaultValue: 0,
+              minValue: -3.4e38,
+              maxValue: 3.4e38,
+            });
+            return t[prop];
+          }
+          return function() { return proxy; };
+        },
+        set: function(t, prop, val) {
+          t[prop] = val;
+          return true;
+        },
+      });
+      return proxy;
+    }
+    function MockAudioContext() {
+      var ctx = Object.create(MockAudioContext.prototype);
+      ctx.state = 'suspended';
+      ctx.sampleRate = 44100;
+      ctx.currentTime = 0;
+      ctx.baseLatency = 0;
+      ctx.outputLatency = 0;
+      ctx.audioWorklet = { addModule: function() { return Promise.resolve(); } };
+      ctx.resume = function() { return Promise.resolve(); };
+      ctx.suspend = function() { return Promise.resolve(); };
+      ctx.close = function() { return Promise.resolve(); };
+      ctx.createBuffer = function(ch, len, rate) { return makeAudioBuffer(ch, len, rate); };
+      ctx.decodeAudioData = function(_buf, onSuccess) {
+        var b = makeAudioBuffer(1, 44100, 44100);
+        if (typeof onSuccess === 'function') {
+          try { onSuccess(b); } catch (_e) {}
+        }
+        return Promise.resolve(b);
+      };
+      ctx.startRendering = function() { return Promise.resolve(makeAudioBuffer(1, 44100, 44100)); };
+      var proxy = new Proxy(ctx, {
+        get: function(t, prop) {
+          if (prop === 'then') return undefined;
+          if (hasOwn.call(t, prop)) return t[prop];
+          if (prop === Symbol.toPrimitive) {
+            return function(hint) { return hint === 'number' ? 0 : ''; };
+          }
+          if (prop === 'toString') return function() { return '[object AudioContext]'; };
+          if (prop === 'destination' || prop === 'listener') {
+            t[prop] = makeAudioNode(proxy);
+            return t[prop];
+          }
+          return function() { return makeAudioNode(proxy); };
+        },
+        set: function(t, prop, val) {
+          t[prop] = val;
+          return true;
+        },
+      });
+      return proxy;
+    }
+    if (typeof Proxy === 'function') {
+      window.AudioContext = MockAudioContext;
+      window.webkitAudioContext = MockAudioContext;
+      window.OfflineAudioContext = MockAudioContext;
+    }
+    if (typeof window.HTMLMediaElement === 'function' && window.HTMLMediaElement.prototype) {
+      try {
+        window.HTMLMediaElement.prototype.play = function() { return Promise.resolve(); };
+      } catch (_e) {}
+    }
+    if (window.speechSynthesis && typeof window.speechSynthesis.speak === 'function') {
+      try { window.speechSynthesis.speak = function() {}; } catch (_e) {}
+    }
+  } catch (_e) {}
+})();`;
+
+const THUMBNAIL_FREEZE_SHIM = `<script data-codesign-thumbnail-freeze>${THUMBNAIL_FREEZE_SHIM_BODY}</script>`;
+
+const EXECUTABLE_SCRIPT_MIME_TYPES = new Set([
+  'module',
+  'text/babel',
+  'application/ecmascript',
+  'application/javascript',
+  'application/x-ecmascript',
+  'application/x-javascript',
+  'text/ecmascript',
+  'text/javascript',
+  'text/javascript1.0',
+  'text/javascript1.1',
+  'text/javascript1.2',
+  'text/javascript1.3',
+  'text/javascript1.4',
+  'text/javascript1.5',
+  'text/jscript',
+  'text/livescript',
+  'text/x-ecmascript',
+  'text/x-javascript',
+]);
+
+// Raw-text / RCDATA elements are opaque regardless of scripting state;
+// `<noscript>` is opaque only when scripting is enabled, so static-card
+// refresh stripping must still descend into `<noscript>`.
+const RAW_TEXT_ELEMENTS = ['script', 'style', 'textarea', 'title', 'xmp'] as const;
+const SCRIPTING_OPAQUE_ELEMENTS = [...RAW_TEXT_ELEMENTS, 'noscript'] as const;
+
+const NAMED_ATTR_ENTITIES: Record<string, string> = {
+  amp: '&',
+  apos: "'",
+  colon: ':',
+  gt: '>',
+  lt: '<',
+  nbsp: ' ',
+  quot: '"',
+};
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+// Strict WHATWG HTML5 §2.5.1 ASCII whitespace (does not treat Unicode NBSP
+// `\u00A0` as an attribute delimiter).
+function isAsciiWhitespace(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+function isTagNameBoundary(ch: string | undefined): boolean {
+  return ch === '>' || ch === '/' || isAsciiWhitespace(ch);
+}
+
+function skipTagName(html: string, nameStart: number): number {
+  let i = nameStart;
+  while (i < html.length && !isTagNameBoundary(html[i])) i += 1;
+  return i;
+}
+
+// WHATWG HTML5 §13.2.5.45–50 comment end scanner: handles abrupt-closing
+// comments (`<!-->`, `<!--->`) and incorrectly-closed comments (`--!>`).
+function findHtmlCommentEnd(html: string, lt: number): number {
+  if (html[lt + 4] === '>') return lt + 5;
+  if (html[lt + 4] === '-' && html[lt + 5] === '>') return lt + 6;
+  const stdEnd = html.indexOf('-->', lt + 4);
+  const bangEnd = html.indexOf('--!>', lt + 4);
+  if (stdEnd < 0 && bangEnd < 0) return html.length;
+  if (stdEnd >= 0 && (bangEnd < 0 || stdEnd < bangEnd)) return stdEnd + 3;
+  return bangEnd + 4;
+}
+
+// HTML5-aligned attribute entity decoder: supports semicolon-less numeric
+// character references (`&#114efresh`, `&#x72&#x65...`, `&#114&#101;fresh`)
+// without greedily spanning across subsequent `&` tokens.
+function decodeHtmlAttributeEntities(input: string): string {
+  if (!input.includes('&')) return input;
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    if (input[i] !== '&') {
+      out += input[i];
+      continue;
+    }
+    if (input[i + 1] === '#') {
+      const isHex = input[i + 2] === 'x' || input[i + 2] === 'X';
+      const digitStart = i + (isHex ? 3 : 2);
+      let digitEnd = digitStart;
+      while (digitEnd < input.length) {
+        const ch = input[digitEnd] ?? '';
+        const ok = isHex ? /[0-9a-fA-F]/.test(ch) : /[0-9]/.test(ch);
+        if (!ok) break;
+        digitEnd += 1;
+      }
+      if (digitEnd > digitStart) {
+        const code = Number.parseInt(input.slice(digitStart, digitEnd), isHex ? 16 : 10);
+        if (
+          !Number.isFinite(code) ||
+          code <= 0 ||
+          code > 0x10ffff ||
+          (code >= 0xd800 && code <= 0xdfff)
+        ) {
+          out += '\uFFFD';
+        } else {
+          out += String.fromCodePoint(code);
+        }
+        i = input[digitEnd] === ';' ? digitEnd : digitEnd - 1;
+        continue;
+      }
+    }
+    let nameEnd = i + 1;
+    while (nameEnd < input.length && /[a-zA-Z]/.test(input[nameEnd] ?? '')) nameEnd += 1;
+    if (nameEnd > i + 1 && input[nameEnd] === ';') {
+      const entityName = input.slice(i + 1, nameEnd).toLowerCase();
+      const decoded = Object.hasOwn(NAMED_ATTR_ENTITIES, entityName)
+        ? NAMED_ATTR_ENTITIES[entityName]
+        : undefined;
+      if (decoded !== undefined) {
+        out += decoded;
+        i = nameEnd;
+        continue;
+      }
+    }
+    out += '&';
   }
-  return THUMBNAIL_STYLE + srcDoc;
+  return out;
+}
+
+// Zero-allocation ASCII case-insensitive prefix check so scanning 3 MB JSX
+// srcDocs never copies the entire string with `.toLowerCase()`.
+function startsWithIgnoreCase(str: string, lowerPrefix: string, offset: number): boolean {
+  if (offset + lowerPrefix.length > str.length) return false;
+  for (let i = 0; i < lowerPrefix.length; i += 1) {
+    let code = str.charCodeAt(offset + i);
+    if (code >= 65 && code <= 90) code += 32;
+    if (code !== lowerPrefix.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+// HTML5-aligned tag close finder: consumes a leading `=` as part of the
+// attribute name (§13.2.5.32) and only enters quoted mode immediately after
+// `=` (§13.2.5.35), so stray quotes in unquoted values (`x=a"b`) or `="x`
+// attributes cannot swallow the closing `>`.
+function findTagCloseIndex(html: string, attrStart: number): number {
+  let i = attrStart;
+  while (i < html.length) {
+    while (i < html.length && (isAsciiWhitespace(html[i]) || html[i] === '/')) i += 1;
+    if (i >= html.length) return -1;
+    if (html[i] === '>') return i;
+    if (html[i] === '=') i += 1;
+    while (
+      i < html.length &&
+      !isAsciiWhitespace(html[i]) &&
+      html[i] !== '=' &&
+      html[i] !== '/' &&
+      html[i] !== '>'
+    ) {
+      i += 1;
+    }
+    while (i < html.length && isAsciiWhitespace(html[i])) i += 1;
+    if (html[i] !== '=') continue;
+    i += 1;
+    while (i < html.length && isAsciiWhitespace(html[i])) i += 1;
+    const ch = html[i];
+    if (ch === '"' || ch === "'") {
+      const endQuote = html.indexOf(ch, i + 1);
+      if (endQuote < 0) return -1;
+      i = endQuote + 1;
+    } else {
+      while (i < html.length && !isAsciiWhitespace(html[i]) && html[i] !== '>') i += 1;
+    }
+  }
+  return -1;
+}
+
+// HTML5-aligned attribute reader: treats `/` as an attribute separator, consumes
+// leading `=` as part of an attribute name (§13.2.5.32), and decodes HTML5
+// character references including semicolon-less numeric entities.
+function readHtmlAttribute(tagAttrs: string, attrName: string): string | null {
+  const target = attrName.toLowerCase();
+  let i = 0;
+  while (i < tagAttrs.length) {
+    while (i < tagAttrs.length && (isAsciiWhitespace(tagAttrs[i]) || tagAttrs[i] === '/')) {
+      i += 1;
+    }
+    if (i >= tagAttrs.length) break;
+    const nameStart = i;
+    if (tagAttrs[i] === '=') i += 1;
+    while (
+      i < tagAttrs.length &&
+      !isAsciiWhitespace(tagAttrs[i]) &&
+      tagAttrs[i] !== '=' &&
+      tagAttrs[i] !== '/'
+    ) {
+      i += 1;
+    }
+    const key = tagAttrs.slice(nameStart, i).toLowerCase();
+    while (i < tagAttrs.length && isAsciiWhitespace(tagAttrs[i])) i += 1;
+    if (tagAttrs[i] !== '=') {
+      if (key === target) return '';
+      continue;
+    }
+    i += 1;
+    while (i < tagAttrs.length && isAsciiWhitespace(tagAttrs[i])) i += 1;
+    const ch = tagAttrs[i];
+    let rawValue = '';
+    if (ch === '"' || ch === "'") {
+      const valStart = i + 1;
+      const valEnd = tagAttrs.indexOf(ch, valStart);
+      if (valEnd < 0) {
+        rawValue = tagAttrs.slice(valStart);
+        i = tagAttrs.length;
+      } else {
+        rawValue = tagAttrs.slice(valStart, valEnd);
+        i = valEnd + 1;
+      }
+    } else {
+      const valStart = i;
+      while (i < tagAttrs.length && !isAsciiWhitespace(tagAttrs[i])) i += 1;
+      rawValue = tagAttrs.slice(valStart, i);
+    }
+    if (key === target) return decodeHtmlAttributeEntities(rawValue);
+  }
+  return null;
+}
+
+function findRawTextCloseBounds(
+  html: string,
+  tagNameLower: string,
+  from: number,
+): { closeStart: number; closeEnd: number } {
+  const closingPrefix = `</${tagNameLower}`;
+  let i = from;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) return { closeStart: html.length, closeEnd: html.length };
+    if (startsWithIgnoreCase(html, closingPrefix, lt)) {
+      const next = html[lt + closingPrefix.length];
+      if (next === '>' || isAsciiWhitespace(next) || next === '/') {
+        const gt = findTagCloseIndex(html, lt + closingPrefix.length);
+        return { closeStart: lt, closeEnd: gt < 0 ? html.length : gt + 1 };
+      }
+    }
+    i = lt + 1;
+  }
+  return { closeStart: html.length, closeEnd: html.length };
+}
+
+function matchOpaqueStartTag(html: string, lt: number, elements: readonly string[]): string | null {
+  for (const tag of elements) {
+    if (startsWithIgnoreCase(html, `<${tag}`, lt) && isTagNameBoundary(html[lt + 1 + tag.length])) {
+      return tag;
+    }
+  }
+  return null;
+}
+
+// Advance past generic start tags, end tags (including attributes per HTML5
+// §13.2.5.7), and bogus comments / PIs / declarations (`<?...>`, `<!...>`) so
+// quoted markup inside them never leaks into subsequent scanner states.
+function skipGenericMarkupToken(html: string, lt: number): number | null {
+  const nextCh = html[lt + 1];
+  if (nextCh === undefined) return null;
+  if (/[a-z]/i.test(nextCh)) {
+    const close = findTagCloseIndex(html, skipTagName(html, lt + 1));
+    return close >= 0 ? close + 1 : null;
+  }
+  if (nextCh === '/' && /[a-z]/i.test(html[lt + 2] ?? '')) {
+    const close = findTagCloseIndex(html, skipTagName(html, lt + 2));
+    return close >= 0 ? close + 1 : null;
+  }
+  if (nextCh === '?' || nextCh === '!' || nextCh === '/') {
+    const gt = html.indexOf('>', lt + 2);
+    return gt < 0 ? html.length : gt + 1;
+  }
+  return null;
+}
+
+function removeRefreshMetaTags(html: string): string {
+  // Fast path: skip full token scan on large JSX bundles that contain neither
+  // `refresh` nor numeric character references (`&#...`).
+  if (!/refresh|&#/i.test(html)) return html;
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const lt = html.indexOf('<', cursor);
+    if (lt < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    out += html.slice(cursor, lt);
+    if (html.startsWith('<!--', lt)) {
+      const next = findHtmlCommentEnd(html, lt);
+      out += html.slice(lt, next);
+      cursor = next;
+      continue;
+    }
+    // Intentionally excludes `<noscript>` so static (`sandbox=""`) cards still
+    // strip `<noscript><meta http-equiv="refresh">` tags.
+    const opaqueTag = matchOpaqueStartTag(html, lt, RAW_TEXT_ELEMENTS);
+    if (opaqueTag !== null) {
+      const openClose = findTagCloseIndex(html, lt + 1 + opaqueTag.length);
+      const next =
+        openClose < 0
+          ? html.length
+          : findRawTextCloseBounds(html, opaqueTag, openClose + 1).closeEnd;
+      out += html.slice(lt, next);
+      cursor = next;
+      continue;
+    }
+    if (startsWithIgnoreCase(html, '<meta', lt) && isTagNameBoundary(html[lt + 5])) {
+      const close = findTagCloseIndex(html, lt + 5);
+      if (close < 0) {
+        out += html.slice(lt);
+        break;
+      }
+      const attrs = html.slice(lt + 5, close);
+      if (readHtmlAttribute(attrs, 'http-equiv')?.trim().toLowerCase() === 'refresh') {
+        cursor = close + 1;
+        continue;
+      }
+      out += html.slice(lt, close + 1);
+      cursor = close + 1;
+      continue;
+    }
+    const skipped = skipGenericMarkupToken(html, lt);
+    if (skipped !== null) {
+      out += html.slice(lt, skipped);
+      cursor = skipped;
+      continue;
+    }
+    out += '<';
+    cursor = lt + 1;
+  }
+  return out;
+}
+
+function insertBeforeSafeClosingTag(html: string, tagName: string, content: string): string | null {
+  const closingPrefix = `</${tagName.toLowerCase()}`;
+  let cursor = 0;
+  while (cursor < html.length) {
+    const lt = html.indexOf('<', cursor);
+    if (lt < 0) break;
+    if (html.startsWith('<!--', lt)) {
+      cursor = findHtmlCommentEnd(html, lt);
+      continue;
+    }
+    if (startsWithIgnoreCase(html, closingPrefix, lt)) {
+      if (isTagNameBoundary(html[lt + closingPrefix.length])) {
+        return `${html.slice(0, lt)}${content}${html.slice(lt)}`;
+      }
+    }
+    const opaqueTag = matchOpaqueStartTag(html, lt, SCRIPTING_OPAQUE_ELEMENTS);
+    if (opaqueTag !== null) {
+      const openClose = findTagCloseIndex(html, lt + 1 + opaqueTag.length);
+      cursor =
+        openClose < 0
+          ? html.length
+          : findRawTextCloseBounds(html, opaqueTag, openClose + 1).closeEnd;
+      continue;
+    }
+    const skipped = skipGenericMarkupToken(html, lt);
+    if (skipped !== null) {
+      cursor = skipped;
+      continue;
+    }
+    cursor = lt + 1;
+  }
+  return null;
+}
+
+function workspaceCspSource(baseHref: string | undefined): string {
+  if (!baseHref) return '';
+  try {
+    const parsed = new URL(baseHref);
+    if (parsed.protocol !== 'workspace:') return '';
+    // Fail closed when hostname is empty or outside valid design IDs.
+    if (!parsed.hostname || !/^[a-z0-9_-]+$/i.test(parsed.hostname)) return '';
+    if (/^[a-z0-9-]+$/i.test(parsed.hostname)) {
+      return `workspace://${parsed.hostname.toLowerCase()}`;
+    }
+    // CSP3 host-source grammar disallows `_` in host labels; valid design IDs
+    // containing underscores fall back to the workspace scheme.
+    return 'workspace:';
+  } catch {
+    return '';
+  }
+}
+
+// Strict offline-first thumbnail CSP: blocks external network scripts, image
+// beacons, connect/XHR/WebSocket/sendBeacon, media, workers, nested frames,
+// plugins, and form submissions while permitting workspace assets and vendored
+// Google Fonts stylesheets used by runtimeFontLinks().
+export function buildThumbnailCsp(allowScripts: boolean, baseHref?: string): string {
+  const ws = workspaceCspSource(baseHref);
+  const wsSuffix = ws ? ` ${ws}` : '';
+  const scriptSrc = allowScripts
+    ? `'unsafe-inline' 'unsafe-eval' blob: data:${wsSuffix}`
+    : "'none'";
+  return [
+    "default-src 'none'",
+    `script-src ${scriptSrc}`,
+    `style-src 'unsafe-inline' data: blob:${wsSuffix} https://fonts.googleapis.com`,
+    `img-src data: blob:${wsSuffix}`,
+    `font-src data: blob:${wsSuffix} https://fonts.gstatic.com`,
+    "connect-src 'none'",
+    "media-src 'none'",
+    "worker-src 'none'",
+    "frame-src 'none'",
+    "child-src 'none'",
+    "object-src 'none'",
+    "form-action 'none'",
+    `base-uri ${ws || "'none'"}`,
+  ].join('; ');
+}
+
+export function injectThumbnailStyle(
+  srcDoc: string,
+  freezeScripts = false,
+  baseHref?: string,
+): string {
+  const sanitized = removeRefreshMetaTags(srcDoc);
+  // Strip UTF-8 BOM unconditionally so BOM-prefixed documents without a doctype
+  // never leave a non-ASCII character inside <head> that prematurely opens <body>.
+  const withoutBom = sanitized.replace(/^\uFEFF/, '');
+  const withoutDoctype = withoutBom.replace(/^\s*<!doctype[^>]*>/iu, '');
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(buildThumbnailCsp(freezeScripts, baseHref))}" data-codesign-thumbnail-csp />`;
+  const topPrefix = freezeScripts ? `${cspMeta}\n${THUMBNAIL_FREEZE_SHIM}` : cspMeta;
+  const withStyle =
+    insertBeforeSafeClosingTag(withoutDoctype, 'head', THUMBNAIL_STYLE) ??
+    insertBeforeSafeClosingTag(withoutDoctype, 'body', THUMBNAIL_STYLE) ??
+    insertBeforeSafeClosingTag(withoutDoctype, 'html', THUMBNAIL_STYLE) ??
+    `${withoutDoctype}\n${THUMBNAIL_STYLE}`;
+  return `<!doctype html>\n${topPrefix}\n${withStyle}`;
 }
 
 export function needsJsxRuntime(source: string, path?: string): boolean {
   return requiresPreviewScripts(source, path);
+}
+
+function isExecutableScriptType(rawType: string | null): boolean {
+  if (rawType === null) return true;
+  const mime = rawType.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (mime.length === 0) return true;
+  return EXECUTABLE_SCRIPT_MIME_TYPES.has(mime);
+}
+
+function isAllowedThumbnailScriptSrc(rawSrc: string): boolean {
+  const trimmed = rawSrc.trim();
+  if (trimmed.length === 0 || trimmed.startsWith('//')) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    const scheme = trimmed.slice(0, trimmed.indexOf(':')).toLowerCase();
+    return scheme === 'workspace' || scheme === 'blob' || scheme === 'data';
+  }
+  return true;
+}
+
+// Single-pass HTML token scanner so `<!--` inside JSON/script/pre blocks cannot
+// truncate the rest of the document and `<textarea>`/`<style>`/`<noscript>`
+// examples do not trigger false positives.
+function hasExecutableScriptTag(source: string): boolean {
+  let cursor = 0;
+  while (cursor < source.length) {
+    const lt = source.indexOf('<', cursor);
+    if (lt < 0) return false;
+    if (source.startsWith('<!--', lt)) {
+      cursor = findHtmlCommentEnd(source, lt);
+      continue;
+    }
+    if (startsWithIgnoreCase(source, '<script', lt) && isTagNameBoundary(source[lt + 7])) {
+      const openClose = findTagCloseIndex(source, lt + 7);
+      if (openClose < 0) return false;
+      const attrs = source.slice(lt + 7, openClose);
+      const bodyStart = openClose + 1;
+      const { closeStart, closeEnd } = findRawTextCloseBounds(source, 'script', bodyStart);
+      const body = source.slice(bodyStart, closeStart);
+      if (isExecutableScriptType(readHtmlAttribute(attrs, 'type'))) {
+        const src = readHtmlAttribute(attrs, 'src');
+        if (src !== null) {
+          if (isAllowedThumbnailScriptSrc(src)) return true;
+        } else if (body.trim().length > 0) {
+          return true;
+        }
+      }
+      cursor = closeEnd;
+      continue;
+    }
+    const opaqueTag = matchOpaqueStartTag(source, lt, SCRIPTING_OPAQUE_ELEMENTS);
+    if (opaqueTag !== null) {
+      const openClose = findTagCloseIndex(source, lt + 1 + opaqueTag.length);
+      cursor =
+        openClose < 0
+          ? source.length
+          : findRawTextCloseBounds(source, opaqueTag, openClose + 1).closeEnd;
+      continue;
+    }
+    const skipped = skipGenericMarkupToken(source, lt);
+    if (skipped !== null) {
+      cursor = skipped;
+      continue;
+    }
+    cursor = lt + 1;
+  }
+  return false;
+}
+
+export function needsThumbnailScripts(source: string, path?: string): boolean {
+  return requiresPreviewScripts(source, path) || hasExecutableScriptTag(source);
 }
 
 export interface DesignCardPreviewProps {
@@ -341,20 +1139,32 @@ export function DesignCardPreview({ design }: DesignCardPreviewProps) {
     };
   }, [visible, design.id, design.updatedAt, isGenerating]);
 
-  // JSX sources need the React+Babel runtime wrapper; HTML documents render directly.
+  // JSX sources need React+Babel; script-driven HTML (Canvas, SVG+JS, vanilla
+  // apps) also needs scripts for its initial frame. We pair allow-scripts with
+  // a strict thumbnail CSP, overlay opt-out, and THUMBNAIL_FREEZE_SHIM so
+  // animations, timers, and audio stay bounded after initial paint.
   const previewSourcePath = previewSource?.path ?? DEFAULT_SOURCE_ENTRY;
-  const isJsx = useMemo(
-    () => (previewSource ? needsJsxRuntime(previewSource.content, previewSourcePath) : false),
+  const allowThumbnailScripts = useMemo(
+    () => (previewSource ? needsThumbnailScripts(previewSource.content, previewSourcePath) : false),
     [previewSource, previewSourcePath],
+  );
+  const baseHref = useMemo(
+    () =>
+      workspaceBaseHrefForPreview(
+        { id: design.id, workspacePath: design.workspacePath },
+        previewSourcePath,
+      ),
+    [design.id, design.workspacePath, previewSourcePath],
   );
   const srcDoc = useMemo(() => {
     if (!previewSource) return null;
     const base = buildPreviewDocument(previewSource.content, {
       path: previewSourcePath,
-      baseHref: workspaceBaseHrefForPreview(design, previewSourcePath),
+      baseHref,
+      overlay: false,
     });
-    return injectThumbnailStyle(base);
-  }, [design, previewSource, previewSourcePath]);
+    return injectThumbnailStyle(base, allowThumbnailScripts, baseHref);
+  }, [allowThumbnailScripts, baseHref, previewSource, previewSourcePath]);
 
   return (
     <div ref={rootRef} className="absolute inset-0 overflow-hidden bg-white">
@@ -374,9 +1184,10 @@ export function DesignCardPreview({ design }: DesignCardPreviewProps) {
           }}
         >
           <iframe
+            key={allowThumbnailScripts ? 'scripted' : 'static'}
             title={design.name}
+            sandbox={allowThumbnailScripts ? 'allow-scripts' : ''}
             srcDoc={srcDoc}
-            sandbox={isJsx ? 'allow-scripts' : ''}
             className="pointer-events-none border-0"
             style={{ width: '1280px', height: '960px' }}
           />

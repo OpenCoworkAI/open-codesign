@@ -5,6 +5,7 @@ import {
   classifyError,
   completeWithRetry,
   isProviderAbortedTransportError,
+  isTransportLevelError,
   type RetryReason,
   withBackoff,
 } from './retry';
@@ -25,6 +26,50 @@ class HttpError extends Error {
     this.name = 'HttpError';
   }
 }
+
+describe('isTransportLevelError', () => {
+  it.each([
+    'thread timeout',
+    '400 invalid read timeout parameter',
+    '401 invalid key: connection error',
+    '429 insufficient_quota: connection error',
+    'HTTP 403: socket hang up',
+    'HTTP status: 404 stream ended',
+    '422 connection reset',
+    'invalid_api_key: connection error',
+    'invalid key: readtimeout',
+    'unauthorized: terminated',
+    'forbidden: connection reset',
+    'billing error: socket hang up',
+    'disconnection error',
+    'reconnection reset',
+    'websocket hang up',
+    'ECONNRESETTING',
+    'notETIMEDOUT',
+  ])('rejects permanent errors and partial matches (%s)', (message) => {
+    expect(isTransportLevelError(message)).toBe(false);
+    expect(isProviderAbortedTransportError(message)).toBe(false);
+  });
+
+  it.each([
+    'Connection error.',
+    'socket hang up',
+    'Stream read timeout: no events received for 90s',
+    'ReadTimeout',
+    'read_timeout',
+    'read-timeout',
+    'read ECONNRESET',
+    'connect ETIMEDOUT',
+    'connection reset after 400 ms',
+    'premature close',
+    'stream ended',
+    'stream closed',
+    'terminated',
+    'other side closed',
+  ])('recognizes transport failures (%s)', (message) => {
+    expect(isTransportLevelError(message)).toBe(true);
+  });
+});
 
 describe('classifyError', () => {
   it('marks 5xx as retryable', () => {
@@ -129,6 +174,13 @@ describe('classifyError', () => {
     const err = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
     const d = classifyError(err);
     expect(d.retry).toBe(true);
+  });
+  it('marks OpenAI SDK Connection error. and socket hang up as retryable transport errors', () => {
+    expect(classifyError(new Error('Connection error.'))).toMatchObject({ retry: true });
+    expect(classifyError(new Error('socket hang up'))).toMatchObject({ retry: true });
+    expect(
+      classifyError(new Error('Stream read timeout: no events received for 90s')),
+    ).toMatchObject({ retry: true });
   });
   it('recognizes provider-side aborted transport messages for agent replay only', () => {
     expect(isProviderAbortedTransportError('Request was aborted')).toBe(true);

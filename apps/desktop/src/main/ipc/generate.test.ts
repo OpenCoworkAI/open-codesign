@@ -7,10 +7,12 @@ vi.mock('../electron-runtime', () => ({
 }));
 
 import {
-  buildRunPreferenceAskInput,
   dropCurrentPromptEchoFromChatRows,
+  inspectTurnMemorySignals,
   normalizeGenerationFailure,
   shouldRunUserMemoryCandidateCapture,
+  shouldUpdateWorkspaceMemory,
+  WORKSPACE_MEMORY_UPDATE_TURN_INTERVAL,
 } from './generate';
 
 describe('generation failure recovery context', () => {
@@ -91,29 +93,122 @@ describe('generate IPC memory preference helpers', () => {
       }),
     ).toBe(false);
   });
-});
 
-describe('generate IPC run preference preflight helpers', () => {
-  it('builds clarification input from semantic router questions', () => {
-    const input = buildRunPreferenceAskInput(
-      [
+  it('inspects turn tool results for DESIGN.md mutations and answered ask clarifications', () => {
+    expect(
+      inspectTurnMemorySignals([
         {
-          id: 'bitmapAssets',
-          type: 'text-options',
-          prompt: 'Generate bitmap assets?',
-          options: ['auto', 'no', 'yes'],
+          role: 'toolResult',
+          toolName: 'str_replace_based_edit_tool',
+          details: { command: 'view', path: 'DESIGN.md', result: { numLines: 20 } },
         },
-      ],
-      'This decides whether the first pass needs generated imagery.',
-    );
-    expect(input.rationale).toBe('This decides whether the first pass needs generated imagery.');
-    expect(input.questions[0]).toMatchObject({
-      id: 'bitmapAssets',
-      type: 'text-options',
-      options: ['auto', 'no', 'yes'],
-    });
+        {
+          role: 'toolResult',
+          toolName: 'str_replace_based_edit_tool',
+          details: {
+            command: 'str_replace',
+            path: 'DESIGN.md',
+            result: { failed: true, message: 'old_str not found' },
+          },
+        },
+        {
+          role: 'toolResult',
+          toolName: 'ask',
+          details: { status: 'skipped', answers: [] },
+        },
+      ]),
+    ).toEqual({ designMdChanged: false, hasAskClarificationInTurn: false });
+
+    expect(
+      inspectTurnMemorySignals([
+        {
+          role: 'toolResult',
+          toolName: 'str_replace_based_edit_tool',
+          details: { command: 'str_replace', path: 'DESIGN.md', result: { path: 'DESIGN.md' } },
+        },
+        {
+          role: 'toolResult',
+          toolName: 'ask',
+          details: { status: 'answered', answers: [{ questionId: 'q1', value: 'Editorial' }] },
+        },
+      ]),
+    ).toEqual({ designMdChanged: true, hasAskClarificationInTurn: true });
   });
 
+  it('throttles routine workspace memory updates while triggering immediately on key signals', () => {
+    expect(
+      shouldUpdateWorkspaceMemory({
+        hasExistingWorkspaceMemory: false,
+        aggressivePruneDetected: false,
+        designMdChanged: false,
+        hasAskClarificationInTurn: false,
+        turnsSinceLastUpdate: 1,
+      }),
+    ).toEqual({ shouldUpdate: true, reason: 'initial_create' });
+
+    expect(
+      shouldUpdateWorkspaceMemory({
+        hasExistingWorkspaceMemory: true,
+        aggressivePruneDetected: false,
+        designMdChanged: false,
+        hasAskClarificationInTurn: false,
+        turnsSinceLastUpdate: 1,
+      }),
+    ).toEqual({ shouldUpdate: false, reason: 'throttled' });
+
+    expect(
+      shouldUpdateWorkspaceMemory({
+        hasExistingWorkspaceMemory: true,
+        aggressivePruneDetected: false,
+        designMdChanged: false,
+        hasAskClarificationInTurn: false,
+        turnsSinceLastUpdate: WORKSPACE_MEMORY_UPDATE_TURN_INTERVAL - 1,
+      }),
+    ).toEqual({ shouldUpdate: false, reason: 'throttled' });
+
+    expect(
+      shouldUpdateWorkspaceMemory({
+        hasExistingWorkspaceMemory: true,
+        aggressivePruneDetected: false,
+        designMdChanged: false,
+        hasAskClarificationInTurn: false,
+        turnsSinceLastUpdate: WORKSPACE_MEMORY_UPDATE_TURN_INTERVAL,
+      }),
+    ).toEqual({ shouldUpdate: true, reason: 'turn_interval' });
+
+    expect(
+      shouldUpdateWorkspaceMemory({
+        hasExistingWorkspaceMemory: true,
+        aggressivePruneDetected: true,
+        designMdChanged: false,
+        hasAskClarificationInTurn: false,
+        turnsSinceLastUpdate: 1,
+      }),
+    ).toEqual({ shouldUpdate: true, reason: 'aggressive_prune' });
+
+    expect(
+      shouldUpdateWorkspaceMemory({
+        hasExistingWorkspaceMemory: true,
+        aggressivePruneDetected: false,
+        designMdChanged: true,
+        hasAskClarificationInTurn: false,
+        turnsSinceLastUpdate: 1,
+      }),
+    ).toEqual({ shouldUpdate: true, reason: 'design_md_changed' });
+
+    expect(
+      shouldUpdateWorkspaceMemory({
+        hasExistingWorkspaceMemory: true,
+        aggressivePruneDetected: false,
+        designMdChanged: false,
+        hasAskClarificationInTurn: true,
+        turnsSinceLastUpdate: 1,
+      }),
+    ).toEqual({ shouldUpdate: true, reason: 'ask_clarification' });
+  });
+});
+
+describe('generate IPC chat-row preflight helpers', () => {
   it('drops the optimistic current user row before main-process planning', () => {
     const rows = [
       {

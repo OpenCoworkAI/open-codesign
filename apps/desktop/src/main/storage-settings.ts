@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
@@ -57,6 +57,65 @@ export function initStorageSettings(defaultUserDataDir: string): StorageLocation
   bootstrapUserDataDir = defaultUserDataDir;
   recoveryWarnings = [];
   activeLocations = readStorageLocationsSync(defaultUserDataDir);
+  return getActiveStorageLocations();
+}
+
+export interface BootStorageOptions {
+  ensureDir?: (dir: string) => void;
+  applyDataDir?: (dir: string) => void;
+}
+
+/**
+ * Resilient boot-time wrapper around `initStorageSettings()`.
+ *
+ * Runs synchronously at module bootstrap before Electron's logger or crash
+ * dialogs exist. Instead of throwing and aborting launch on corrupt
+ * `storage-settings.json` or a disconnected custom drive/folder, it falls back
+ * to the default folder for this session while leaving `storage-settings.json`
+ * and user files on disk untouched, recording bilingual recovery warnings to
+ * surface once `app.whenReady()` fires.
+ */
+export function initStorageSettingsForBoot(
+  defaultUserDataDir: string,
+  options: BootStorageOptions = {},
+): StorageLocations {
+  const ensureDir = options.ensureDir ?? ((dir: string) => mkdirSync(dir, { recursive: true }));
+  let locations: StorageLocations;
+  try {
+    locations = initStorageSettings(defaultUserDataDir);
+  } catch (err) {
+    bootstrapUserDataDir = defaultUserDataDir;
+    activeLocations = {};
+    recoveryWarnings = [
+      `Could not load storage-settings.json (${err instanceof Error ? err.message : String(err)}). This session uses the default folders. storage-settings.json and existing files have not been moved or changed. Check or repair storage-settings.json, or re-select folders in Settings > Storage.\n无法读取 storage-settings.json（${err instanceof Error ? err.message : String(err)}），本次启动将使用默认目录。原文件与 storage-settings.json 均未移动或修改，请检查修复或前往“设置 > 存储”重新选择目录。`,
+    ];
+    return getActiveStorageLocations();
+  }
+
+  const nextActive: StorageLocations = { ...locations };
+  const entries: Array<{ key: keyof StorageLocations; labelEn: string; labelZh: string }> = [
+    { key: 'dataDir', labelEn: 'data', labelZh: '数据' },
+    { key: 'configDir', labelEn: 'config', labelZh: '配置' },
+    { key: 'logsDir', labelEn: 'logs', labelZh: '日志' },
+  ];
+
+  for (const { key, labelEn, labelZh } of entries) {
+    const dir = nextActive[key];
+    if (dir === undefined) continue;
+    try {
+      ensureDir(dir);
+      if (key === 'dataDir') {
+        options.applyDataDir?.(dir);
+      }
+    } catch (err) {
+      delete nextActive[key];
+      const reason = err instanceof Error ? err.message : String(err);
+      const warning = `Saved ${labelEn} folder ${dir} is unavailable (${reason}). This session uses the default ${labelEn} folder. Files at the saved location and storage-settings.json have not been moved or changed. Reconnect the drive or choose a writable folder in Settings > Storage before restarting.\n保存的${labelZh}目录 ${dir} 当前不可用（${reason}），本次启动将使用默认${labelZh}目录。原位置的文件和 storage-settings.json 均未移动或修改。请重新连接磁盘或在重启前前往“设置 > 存储”选择可写目录。`;
+      if (!recoveryWarnings.includes(warning)) recoveryWarnings.push(warning);
+    }
+  }
+
+  activeLocations = nextActive;
   return getActiveStorageLocations();
 }
 

@@ -29,6 +29,7 @@ import {
   CommentContentExpectations,
   CommentKind,
   CommentRect,
+  CommentVideoAnchor,
 } from '@open-codesign/shared';
 import { withWorkspaceFileWriter } from '@open-codesign/shared/workspace-file-lock';
 import { isDemoInputId } from '@open-codesign/templates/demo-inputs';
@@ -1084,6 +1085,17 @@ function parseCommentCreateInput(raw: unknown): CommentCreateInput {
   ) {
     throw new CodesignError('sourcePath must be a non-empty string when provided', 'IPC_BAD_INPUT');
   }
+  let videoAnchor: CommentVideoAnchor | undefined;
+  if (r['videoAnchor'] !== undefined) {
+    const parsedVideoAnchor = CommentVideoAnchor.safeParse(r['videoAnchor']);
+    if (!parsedVideoAnchor.success) {
+      throw new CodesignError(
+        'videoAnchor must include valid frame and fps metadata when provided',
+        'IPC_BAD_INPUT',
+      );
+    }
+    videoAnchor = parsedVideoAnchor.data;
+  }
   return {
     designId: r['designId'],
     snapshotId: r['snapshotId'],
@@ -1096,6 +1108,7 @@ function parseCommentCreateInput(raw: unknown): CommentCreateInput {
     ...(scope === 'element' || scope === 'global' ? { scope } : {}),
     ...(typeof r['parentOuterHTML'] === 'string' ? { parentOuterHTML: r['parentOuterHTML'] } : {}),
     ...(typeof r['sourcePath'] === 'string' ? { sourcePath: r['sourcePath'] } : {}),
+    ...(videoAnchor !== undefined ? { videoAnchor } : {}),
   };
 }
 
@@ -1879,7 +1892,7 @@ export function registerWorkspaceIpc(db: Database, getWin: () => BrowserWindow |
       }
       const designId = r['designId'] as string;
       return withStableWorkspacePath(designId, async () => {
-        const design = await getDesignAfterPendingWorkspaceRename(db, 'files:list', designId);
+        const design = runDb('files:list', () => getDesign(db, designId));
         if (design === null) {
           throw new CodesignError('Design not found', 'IPC_NOT_FOUND');
         }
@@ -1927,7 +1940,7 @@ export function registerWorkspaceIpc(db: Database, getWin: () => BrowserWindow |
       }
       const designId = r['designId'] as string;
       return withStableWorkspacePath(designId, async () => {
-        const design = await getDesignAfterPendingWorkspaceRename(db, 'files:list-dir', designId);
+        const design = runDb('files:list-dir', () => getDesign(db, designId));
         if (design === null) {
           throw new CodesignError('Design not found', 'IPC_NOT_FOUND');
         }
@@ -1974,7 +1987,7 @@ export function registerWorkspaceIpc(db: Database, getWin: () => BrowserWindow |
       }
       const designId = r['designId'] as string;
       return withStableWorkspacePath(designId, async () => {
-        const design = await getDesignAfterPendingWorkspaceRename(db, 'files:read', designId);
+        const design = runDb('files:read', () => getDesign(db, designId));
         if (design === null) {
           throw new CodesignError('Design not found', 'IPC_NOT_FOUND');
         }
@@ -2020,7 +2033,7 @@ export function registerWorkspaceIpc(db: Database, getWin: () => BrowserWindow |
       }
       const designId = r['designId'] as string;
       return withStableWorkspacePath(designId, async () => {
-        const design = await getDesignAfterPendingWorkspaceRename(db, 'files:preview', designId);
+        const design = runDb('files:preview', () => getDesign(db, designId));
         if (design === null) {
           throw new CodesignError('Design not found', 'IPC_NOT_FOUND');
         }
@@ -2072,7 +2085,7 @@ export function registerWorkspaceIpc(db: Database, getWin: () => BrowserWindow |
       }
       const designId = r['designId'] as string;
       return withStableWorkspacePath(designId, async () => {
-        const design = await getDesignAfterPendingWorkspaceRename(db, 'files:thumbnail', designId);
+        const design = runDb('files:thumbnail', () => getDesign(db, designId));
         if (design === null) {
           throw new CodesignError('Design not found', 'IPC_NOT_FOUND');
         }
@@ -2137,11 +2150,7 @@ export function registerWorkspaceIpc(db: Database, getWin: () => BrowserWindow |
       }
       const writeContent = prepareWorkspaceWriteContent(normalizedPath, content);
       return withStableWorkspacePath(designId, async () => {
-        const currentDesign = await getDesignAfterPendingWorkspaceRename(
-          db,
-          'files:write.refresh-design',
-          designId,
-        );
+        const currentDesign = runDb('files:write.refresh-design', () => getDesign(db, designId));
         if (currentDesign === null) {
           throw new CodesignError('Design not found', 'IPC_NOT_FOUND');
         }

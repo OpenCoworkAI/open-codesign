@@ -1,6 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  buildStandaloneDocument,
+  needsVideoRuntime,
+  VIDEO_STANDALONE_PLAYER_MARKER,
+} from '@open-codesign/runtime';
 import { validateDesignMd } from '@open-codesign/shared/design-md';
 import { describe, expect, it } from 'vitest';
 
@@ -92,5 +97,24 @@ describe('bundled scaffold resources', () => {
     }
 
     expect(failures).toEqual([]);
+  });
+
+  it('ships frame-driven video scaffolds that activate the standalone video player', async () => {
+    const manifest = JSON.parse(
+      await readFile(join(scaffoldsRoot, 'manifest.json'), 'utf8'),
+    ) as ScaffoldManifest;
+    const videoEntries = Object.entries(manifest.scaffolds).filter(
+      ([, entry]) => entry.category === 'video',
+    );
+    expect(videoEntries.length).toBeGreaterThanOrEqual(2);
+
+    for (const [kind, entry] of videoEntries) {
+      const raw = await readFile(join(scaffoldsRoot, entry.path), 'utf8');
+      expect(needsVideoRuntime(raw), `${kind} should match needsVideoRuntime`).toBe(true);
+      const standalone = buildStandaloneDocument(raw, { path: entry.path });
+      expect(standalone, `${kind} should include standalone player`).toContain(
+        VIDEO_STANDALONE_PLAYER_MARKER,
+      );
+    }
   });
 });

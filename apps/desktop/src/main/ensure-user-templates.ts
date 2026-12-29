@@ -87,6 +87,12 @@ export async function ensureUserTemplates(
   };
 }
 
+function isBundledBrandRefBoard(relativeDir: string, entryName: string): boolean {
+  if (entryName !== 'App.jsx') return false;
+  const parts = relativeDir.split('/');
+  return parts.length === 2 && parts[0] === 'brand-refs' && parts[1] !== '';
+}
+
 async function copyMissingFiles(
   sourceDir: string,
   destDir: string,
@@ -97,6 +103,7 @@ async function copyMissingFiles(
   let copied = 0;
   for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
     if (relative === 'skills' && isMethodSkillName(entry.name)) continue;
+    if (isBundledBrandRefBoard(relative, entry.name)) continue;
     const sourcePath = path.join(sourceDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     if (entry.isDirectory()) {
@@ -140,15 +147,24 @@ function canContainEditmodeBlock(filePath: string): boolean {
   );
 }
 
-async function repairLegacyEditmodeBlocks(sourceDir: string, destDir: string): Promise<number> {
+async function repairLegacyEditmodeBlocks(
+  sourceDir: string,
+  destDir: string,
+  relative = '',
+): Promise<number> {
   if (!(await isUnlinkedPath(sourceDir)) || !(await isUnlinkedPath(destDir))) return 0;
   if (!existsSync(sourceDir) || !existsSync(destDir)) return 0;
   let repaired = 0;
   for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
+    if (isBundledBrandRefBoard(relative, entry.name)) continue;
     const sourcePath = path.join(sourceDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     if (entry.isDirectory()) {
-      repaired += await repairLegacyEditmodeBlocks(sourcePath, destPath);
+      repaired += await repairLegacyEditmodeBlocks(
+        sourcePath,
+        destPath,
+        relative ? `${relative}/${entry.name}` : entry.name,
+      );
       continue;
     }
     if (!entry.isFile() || !canContainEditmodeBlock(sourcePath) || !existsSync(destPath)) continue;

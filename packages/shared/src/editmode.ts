@@ -82,6 +82,58 @@ export interface EditmodeBlock {
   source: 'marked';
 }
 
+export interface EditmodeSpanInspection {
+  startOffset: number;
+  endOffset: number;
+  startLine: number;
+  endLine: number;
+  valid: boolean;
+  tokens: EditmodeTokens | null;
+  error?: string;
+}
+
+function lineNumberAtOffset(source: string, offset: number): number {
+  let line = 1;
+  const limit = Math.min(Math.max(0, offset), source.length);
+  for (let i = 0; i < limit; i += 1) {
+    if (source.charCodeAt(i) === 0x0a) line += 1;
+  }
+  return line;
+}
+
+/**
+ * Non-throwing EDITMODE block inspector returning byte offsets, 1-indexed line
+ * span, and parsed tokens (or `{ valid: false, tokens: null, error }` when the
+ * JSON payload is malformed). Safe for artifact maps and edit-delta snapshots.
+ */
+export function inspectEditmodeSpan(source: string): EditmodeSpanInspection | null {
+  const block = findMarkerBlock(source, 'EDITMODE');
+  if (block === null) return null;
+  const startLine = lineNumberAtOffset(source, block.start);
+  const endLine = lineNumberAtOffset(source, block.end);
+  try {
+    const parsed = parseEditmodeBlock(source);
+    return {
+      startOffset: block.start,
+      endOffset: block.end,
+      startLine,
+      endLine,
+      valid: true,
+      tokens: parsed?.tokens ?? {},
+    };
+  } catch (err) {
+    return {
+      startOffset: block.start,
+      endOffset: block.end,
+      startLine,
+      endLine,
+      valid: false,
+      tokens: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export function parseEditmodeBlock(source: string): EditmodeBlock | null {
   const block = findMarkerBlock(source, 'EDITMODE');
   if (block === null) return null;

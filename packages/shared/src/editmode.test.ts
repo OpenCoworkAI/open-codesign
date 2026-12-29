@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ensureEditmodeMarkers,
+  inspectEditmodeSpan,
   normalizeLegacyEditmodeBlock,
   parseEditmodeBlock,
   parseTweakSchema,
@@ -19,6 +20,46 @@ describe('parseEditmodeBlock', () => {
   });
 
   it('rejects non-primitive token values', () => {
+    const src = `/*EDITMODE-BEGIN*/\n{\n  "a": true,\n  "b": [1,2]\n}\n/*EDITMODE-END*/`;
+    expect(() => parseEditmodeBlock(src)).toThrow(
+      /EDITMODE token "b" must be a string, number, or boolean/,
+    );
+  });
+});
+
+describe('inspectEditmodeSpan', () => {
+  it('returns exact 1-indexed line span and parsed tokens without throwing on malformed JSON', () => {
+    const validSrc = [
+      'import React from "react";',
+      'const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{',
+      '  "accent": "#0ea5e9",',
+      '  "radius": 12',
+      '}/*EDITMODE-END*/;',
+      'export default function App() { return null; }',
+    ].join('\n');
+
+    expect(inspectEditmodeSpan(validSrc)).toMatchObject({
+      startLine: 2,
+      endLine: 5,
+      valid: true,
+      tokens: { accent: '#0ea5e9', radius: 12 },
+    });
+
+    const malformed = 'line1\nconst TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{ broken }/*EDITMODE-END*/;';
+    const res = inspectEditmodeSpan(malformed);
+    expect(res).toMatchObject({
+      startLine: 2,
+      endLine: 2,
+      valid: false,
+      tokens: null,
+    });
+    expect(res?.error).toContain('invalid JSON');
+    expect(inspectEditmodeSpan('const x = 1;')).toBeNull();
+  });
+});
+
+describe('parseEditmodeBlock edge cases', () => {
+  it('re-validates malformed block throwing behavior', () => {
     const src = `/*EDITMODE-BEGIN*/\n{\n  "a": true,\n  "b": [1,2]\n}\n/*EDITMODE-END*/`;
     expect(() => parseEditmodeBlock(src)).toThrow(
       /EDITMODE token "b" must be a string, number, or boolean/,

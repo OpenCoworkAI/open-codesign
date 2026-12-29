@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { open, readFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -10,7 +11,6 @@ import {
   ERROR_CODES,
   formatDesignMdForPrompt,
   type LocalInputFile,
-  type StoredDesignSystem,
   validateDesignMd,
 } from '@open-codesign/shared';
 import {
@@ -21,6 +21,7 @@ import {
   stripHtmlTags,
 } from '@open-codesign/shared/html-utils';
 import type { DocumentTextLimits, OoxmlFormat } from './document-text';
+import type { MountedReferenceEntry } from './reference-overlay';
 import { resolveSafeWorkspaceChildPath } from './workspace-reader';
 
 const TEXT_EXTS = new Set([
@@ -92,6 +93,7 @@ function sniffImageMimeType(buffer: Buffer): string | null {
 const MAX_ATTACHMENT_CHARS = 6_000;
 const MAX_TEXT_ATTACHMENT_BYTES = 256_000;
 const MAX_BINARY_ATTACHMENT_BYTES = 10_000_000; // 10MB - images get a full read for the data URL, Office documents a full read for their text; other binary files stay filename-only
+const ATTACHMENT_READ_CHUNK_BYTES = 64 * 1024;
 // Only MAX_ATTACHMENT_CHARS of a document reach the prompt, so these bound the work of reading it,
 // not what the model sees. They are the attachment's own numbers: the Files tab preview keeps its own.
 const DOCUMENT_ATTACHMENT_LIMITS: DocumentTextLimits = {
@@ -110,6 +112,9 @@ const DOCUMENT_FORMATS: Record<string, OoxmlFormat> = {
   '.xlsx': 'xlsx',
 };
 const MAX_URL_EXCERPT_CHARS = 1_200;
+const MAX_URL_TITLE_CHARS = 200;
+const MAX_URL_DESCRIPTION_CHARS = 500;
+const MIN_VIRTUAL_MOUNT_CHARS = 800;
 const MAX_URL_RESPONSE_BYTES = 256_000;
 const MAX_REFERENCE_URL_REDIRECTS = 3;
 const MAX_PROJECT_CONTEXT_CHARS = 10_000;
@@ -513,8 +518,12 @@ function workspaceAttachmentRelativePath(filePath: string): string | null {
 async function openAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
-): Promise<{ handle: Awaited<ReturnType<typeof open>>; promptPath: string }> {
-  const candidates: Array<{ readPath: string; promptPath: string }> = [];
+): Promise<{
+  handle: Awaited<ReturnType<typeof open>>;
+  promptPath: string;
+  inWorkspace: boolean;
+}> {
+  const candidates: Array<{ readPath: string; promptPath: string; inWorkspace: boolean }> = [];
 
   if (!isAbsolute(file.path)) {
     if (workspaceRoot !== undefined) {
@@ -522,29 +531,30 @@ async function openAttachment(
       candidates.push({
         readPath: await resolveSafeWorkspaceChildPath(workspaceRoot, promptPath),
         promptPath,
+        inWorkspace: true,
       });
     } else {
-      candidates.push({ readPath: file.path, promptPath: file.path });
+      candidates.push({ readPath: file.path, promptPath: file.path, inWorkspace: false });
     }
   } else {
     const relative = workspaceRoot === undefined ? null : relativePath(workspaceRoot, file.path);
-    const ownedPromptPath =
+    const inWorkspace =
       relative !== null &&
       relative.length > 0 &&
       relative !== '..' &&
       !relative.startsWith(`..${sep}`) &&
-      !isAbsolute(relative)
-        ? normalizePromptPath(relative)
-        : file.name;
+      !isAbsolute(relative);
+    const ownedPromptPath = inWorkspace ? normalizePromptPath(relative) : file.name;
     // An explicit existing attachment wins over a same-named workspace file.
     // Keep host paths out of prompt text without changing which bytes are read.
-    candidates.push({ readPath: file.path, promptPath: ownedPromptPath });
+    candidates.push({ readPath: file.path, promptPath: ownedPromptPath, inWorkspace });
     if (workspaceRoot !== undefined) {
       const rebasedPath = workspaceAttachmentRelativePath(file.path);
       if (rebasedPath !== null) {
         candidates.push({
           readPath: await resolveSafeWorkspaceChildPath(workspaceRoot, rebasedPath),
           promptPath: rebasedPath,
+          inWorkspace: true,
         });
       }
     }
@@ -553,7 +563,11 @@ async function openAttachment(
   let lastError: unknown;
   for (const candidate of candidates) {
     try {
-      return { handle: await open(candidate.readPath, 'r'), promptPath: candidate.promptPath };
+      return {
+        handle: await open(candidate.readPath, 'r'),
+        promptPath: candidate.promptPath,
+        inWorkspace: candidate.inWorkspace,
+      };
     } catch (error) {
       lastError = error;
     }
@@ -568,11 +582,87 @@ async function openAttachment(
  * the model is never left to plan around a file it did not read. Formats this does not read
  * (PDF, the legacy binary Office formats) keep the filename note.
  */
+interface AttachmentReadResult {
+  attachment: AttachmentContext;
+  mounted?: MountedReferenceEntry | undefined;
+}
+
+interface ReadableFileHandle {
+  read: Awaited<ReturnType<typeof open>>['read'];
+}
+
+interface BoundedHandleReadResult {
+  buffer: Buffer;
+  exceededLimit: boolean;
+}
+
+async function readHandlePrefix(handle: ReadableFileHandle, maxBytes: number): Promise<Buffer> {
+  const buf = Buffer.allocUnsafe(maxBytes);
+  let total = 0;
+  while (total < maxBytes) {
+    const { bytesRead } = await handle.read(buf, total, maxBytes - total, total);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  return buf.subarray(0, total);
+}
+
+/**
+ * Read from an already-opened handle in bounded chunks up to EOF or `maxBytes + 1`
+ * bytes so short reads never truncate content and files that grow past `maxBytes`
+ * (including concurrently after `stat()`) are rejected cleanly without unbounded allocation.
+ */
+export async function readAttachmentHandleBounded(
+  handle: ReadableFileHandle,
+  maxBytes: number,
+  startOffset = 0,
+  prefix: Buffer = Buffer.alloc(0),
+): Promise<BoundedHandleReadResult> {
+  if (prefix.length > maxBytes) {
+    return { buffer: Buffer.alloc(0), exceededLimit: true };
+  }
+  const chunks: Buffer[] = prefix.length > 0 ? [prefix] : [];
+  let totalBytes = prefix.length;
+  let position = startOffset;
+  const targetBytes = maxBytes + 1;
+
+  while (totalBytes < targetBytes) {
+    const remaining = targetBytes - totalBytes;
+    const chunkSize = Math.min(ATTACHMENT_READ_CHUNK_BYTES, remaining);
+    const chunk = Buffer.allocUnsafe(chunkSize);
+    const { bytesRead } = await handle.read(chunk, 0, chunkSize, position);
+    if (bytesRead === 0) {
+      break;
+    }
+    position += bytesRead;
+    totalBytes += bytesRead;
+    if (totalBytes > maxBytes) {
+      return { buffer: Buffer.alloc(0), exceededLimit: true };
+    }
+    chunks.push(chunk.subarray(0, bytesRead));
+  }
+
+  const singleChunk = chunks.length === 1 ? chunks[0] : undefined;
+  return {
+    buffer: singleChunk !== undefined ? singleChunk : Buffer.concat(chunks, totalBytes),
+    exceededLimit: false,
+  };
+}
+
+function attachmentTooLargeError(name: string, sizeLabel: string, isText: boolean): CodesignError {
+  return new CodesignError(
+    isText
+      ? `Text attachment "${name}" is too large (${sizeLabel}). Maximum is ${MAX_TEXT_ATTACHMENT_BYTES} bytes.`
+      : `Binary attachment "${name}" is too large (${sizeLabel}). Maximum is ${MAX_BINARY_ATTACHMENT_BYTES / 1_000_000}MB.`,
+    ERROR_CODES.ATTACHMENT_TOO_LARGE,
+  );
+}
+
 async function readDocumentAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
   format: OoxmlFormat,
-): Promise<AttachmentContext> {
+): Promise<AttachmentReadResult> {
   const label = format.toUpperCase();
   let bytes: Buffer;
   let promptPath = file.path;
@@ -583,14 +673,18 @@ async function readDocumentAttachment(
     promptPath = opened.promptPath;
     const { size } = await handle.stat();
     if (size > MAX_BINARY_ATTACHMENT_BYTES) {
-      throw new CodesignError(
-        `Binary attachment "${file.name}" is too large (${size} bytes). Maximum is ${MAX_BINARY_ATTACHMENT_BYTES / 1_000_000}MB.`,
-        ERROR_CODES.ATTACHMENT_TOO_LARGE,
-      );
+      throw attachmentTooLargeError(file.name, `${size} bytes`, false);
     }
-    bytes = await handle.readFile();
+    const readResult = await readAttachmentHandleBounded(handle, MAX_BINARY_ATTACHMENT_BYTES);
+    if (readResult.exceededLimit) {
+      throw attachmentTooLargeError(file.name, `>${MAX_BINARY_ATTACHMENT_BYTES} bytes`, false);
+    }
+    bytes = readResult.buffer;
   } catch (error) {
     if (error instanceof CodesignError) throw error;
+    if (handle === null && file.size > MAX_BINARY_ATTACHMENT_BYTES) {
+      throw attachmentTooLargeError(file.name, `${file.size} bytes`, false);
+    }
     throw new CodesignError(
       `Failed to read attachment "${file.path}"`,
       ERROR_CODES.ATTACHMENT_READ_FAILED,
@@ -630,23 +724,46 @@ async function readDocumentAttachment(
 
   const full = cleanText(formatDocumentText(text, format), Number.MAX_SAFE_INTEGER);
   if (full.length === 0) {
-    return { name: file.name, path: promptPath, note: `${label} file with no text in it.` };
+    return {
+      attachment: { name: file.name, path: promptPath, note: `${label} file with no text in it.` },
+    };
   }
   const truncated = full.length > MAX_ATTACHMENT_CHARS;
+  const shouldMount = full.length > MIN_VIRTUAL_MOUNT_CHARS;
+  const mountId = shouldMount ? `att-${randomUUID()}` : undefined;
+  const mounted: MountedReferenceEntry | undefined =
+    mountId !== undefined
+      ? {
+          mountId,
+          suggestedFilename: file.name,
+          sourceLabel: file.name,
+          sourceKind: 'attachment',
+          fullText: full,
+          ...(truncated
+            ? {
+                extractionTruncatedNote: `Text extracted from ${label} under bounded document limits.`,
+              }
+            : {}),
+        }
+      : undefined;
   return {
-    name: file.name,
-    path: promptPath,
-    excerpt: full.slice(0, MAX_ATTACHMENT_CHARS),
-    note: `Text extracted from a ${label} file; layout, images and charts are not included.${
-      truncated ? ` Excerpt truncated to the first ${MAX_ATTACHMENT_CHARS} characters.` : ''
-    }`,
+    attachment: {
+      name: file.name,
+      path: promptPath,
+      excerpt: full.slice(0, MAX_ATTACHMENT_CHARS),
+      ...(mountId !== undefined ? { mountId } : {}),
+      note: `Text extracted from a ${label} file; layout, images and charts are not included.${
+        truncated ? ` Excerpt truncated to the first ${MAX_ATTACHMENT_CHARS} characters.` : ''
+      }`,
+    },
+    ...(mounted !== undefined ? { mounted } : {}),
   };
 }
 
 async function readAttachment(
   file: LocalInputFile,
   workspaceRoot: string | undefined,
-): Promise<AttachmentContext> {
+): Promise<AttachmentReadResult> {
   const extension = extname(file.name).toLowerCase();
   const imageMimeType = IMAGE_MIME_TYPES[extension];
 
@@ -656,72 +773,74 @@ async function readAttachment(
   const maxFileBytes = isKnownTextExtension
     ? MAX_TEXT_ATTACHMENT_BYTES
     : MAX_BINARY_ATTACHMENT_BYTES;
-  if (file.size > maxFileBytes) {
-    throw new CodesignError(
-      isKnownTextExtension
-        ? `Text attachment "${file.name}" is too large (${file.size} bytes). Maximum is ${MAX_TEXT_ATTACHMENT_BYTES} bytes.`
-        : `Binary attachment "${file.name}" is too large (${file.size} bytes). Maximum is ${MAX_BINARY_ATTACHMENT_BYTES / 1_000_000}MB.`,
-      ERROR_CODES.ATTACHMENT_TOO_LARGE,
-    );
-  }
 
   const documentFormat = DOCUMENT_FORMATS[extension];
-  if (documentFormat !== undefined)
+  if (documentFormat !== undefined) {
     return readDocumentAttachment(file, workspaceRoot, documentFormat);
+  }
 
   let buffer: Buffer;
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let promptPath = file.path;
+  let inWorkspace = false;
   try {
     const opened = await openAttachment(file, workspaceRoot);
     handle = opened.handle;
     promptPath = opened.promptPath;
+    inWorkspace = opened.inWorkspace;
+
+    const { size: actualSize } = await handle.stat();
+    if (actualSize > maxFileBytes) {
+      throw attachmentTooLargeError(file.name, `${actualSize} bytes`, isKnownTextExtension);
+    }
 
     // Always read a small probe first to detect if it's actually text
-    const probeBytes = 512;
-    const probeBuffer = Buffer.alloc(probeBytes);
-    const { bytesRead: probeRead } = await handle.read(probeBuffer, 0, probeBytes, 0);
-    const probe = probeBuffer.subarray(0, probeRead);
+    const probe = await readHandlePrefix(handle, 512);
 
     const looksText = isProbablyText(probe, extension);
-    if (looksText && file.size > MAX_TEXT_ATTACHMENT_BYTES) {
+    if (looksText && actualSize > MAX_TEXT_ATTACHMENT_BYTES) {
       // Any file that looks like text must obey the text size limit regardless of extension
-      throw new CodesignError(
-        `Text attachment "${file.name}" is too large (${file.size} bytes). Maximum is ${MAX_TEXT_ATTACHMENT_BYTES} bytes.`,
-        ERROR_CODES.ATTACHMENT_TOO_LARGE,
-      );
+      throw attachmentTooLargeError(file.name, `${actualSize} bytes`, true);
     }
 
     if (!looksText) {
       // Read the full binary when the extension is a known image OR the probe
       // looks like image bytes (clipboard pastes sometimes lack a useful name).
       if (imageMimeType || sniffImageMimeType(probe) !== null) {
-        const length = Math.max(
-          1,
-          Math.min(file.size || MAX_BINARY_ATTACHMENT_BYTES, maxFileBytes),
+        const readResult = await readAttachmentHandleBounded(
+          handle,
+          MAX_BINARY_ATTACHMENT_BYTES,
+          probe.length,
+          probe,
         );
-        const fullBuffer = Buffer.alloc(length);
-        const { bytesRead } = await handle.read(fullBuffer, 0, fullBuffer.length, 0);
-        buffer = fullBuffer.subarray(0, bytesRead);
+        if (readResult.exceededLimit) {
+          throw attachmentTooLargeError(file.name, `>${MAX_BINARY_ATTACHMENT_BYTES} bytes`, false);
+        }
+        buffer = readResult.buffer;
       } else {
         // Non-image binary files stay filename-only for now.
         buffer = probe;
       }
     } else {
-      // It looks like text and fits within limit - read the whole thing
-      const length = Math.max(
-        1,
-        Math.min(file.size || MAX_TEXT_ATTACHMENT_BYTES, MAX_TEXT_ATTACHMENT_BYTES),
+      // It looks like text and fits within limit - read bounded chunks to EOF
+      const readResult = await readAttachmentHandleBounded(
+        handle,
+        MAX_TEXT_ATTACHMENT_BYTES,
+        probe.length,
+        probe,
       );
-      const fullBuffer = Buffer.alloc(length);
-      // Read from start (we already have the probe, but just re-read for simplicity)
-      const { bytesRead } = await handle.read(fullBuffer, 0, fullBuffer.length, 0);
-      buffer = fullBuffer.subarray(0, bytesRead);
+      if (readResult.exceededLimit) {
+        throw attachmentTooLargeError(file.name, `>${MAX_TEXT_ATTACHMENT_BYTES} bytes`, true);
+      }
+      buffer = readResult.buffer;
     }
   } catch (error) {
     if (error instanceof CodesignError) {
       // Already a properly coded error - rethrow directly
       throw error;
+    }
+    if (handle === null && file.size > maxFileBytes) {
+      throw attachmentTooLargeError(file.name, `${file.size} bytes`, isKnownTextExtension);
     }
     throw new CodesignError(
       `Failed to read attachment "${file.path}"`,
@@ -738,29 +857,50 @@ async function readAttachment(
     const resolvedImageMime = sniffImageMimeType(buffer) ?? imageMimeType;
     if (resolvedImageMime) {
       return {
-        name: file.name,
-        path: promptPath,
-        note: 'Image bytes are embedded as multimodal content when the active model accepts image input; otherwise only the filename is available as a hint.',
-        mediaType: resolvedImageMime,
-        imageDataUrl: `data:${resolvedImageMime};base64,${buffer.toString('base64')}`,
+        attachment: {
+          name: file.name,
+          path: promptPath,
+          note: 'Image bytes are embedded as multimodal content when the active model accepts image input; otherwise only the filename is available as a hint.',
+          mediaType: resolvedImageMime,
+          imageDataUrl: `data:${resolvedImageMime};base64,${buffer.toString('base64')}`,
+        },
       };
     }
     return {
-      name: file.name,
-      path: promptPath,
-      note: `Binary or unsupported format (${extension || 'unknown'}). Use the filename as a hint, not quoted content.`,
+      attachment: {
+        name: file.name,
+        path: promptPath,
+        note: `Binary or unsupported format (${extension || 'unknown'}). Use the filename as a hint, not quoted content.`,
+      },
     };
   }
 
   const fullText = buffer.toString('utf8');
+  const shouldMount = !inWorkspace && fullText.length > MIN_VIRTUAL_MOUNT_CHARS;
+  const mountId = shouldMount ? `att-${randomUUID()}` : undefined;
+  const mounted: MountedReferenceEntry | undefined =
+    mountId !== undefined
+      ? {
+          mountId,
+          suggestedFilename: file.name,
+          sourceLabel: file.name,
+          sourceKind: 'attachment',
+          fullText,
+        }
+      : undefined;
   return {
-    name: file.name,
-    path: promptPath,
-    excerpt: cleanText(fullText, MAX_ATTACHMENT_CHARS),
-    note:
-      Buffer.byteLength(fullText, 'utf8') > MAX_ATTACHMENT_CHARS
-        ? 'Excerpt truncated to the most relevant leading content.'
-        : undefined,
+    attachment: {
+      name: file.name,
+      path: promptPath,
+      excerpt: cleanText(fullText, MAX_ATTACHMENT_CHARS),
+      workspaceReadable: inWorkspace,
+      ...(mountId !== undefined ? { mountId } : {}),
+      note:
+        Buffer.byteLength(fullText, 'utf8') > MAX_ATTACHMENT_CHARS
+          ? 'Excerpt truncated to the most relevant leading content.'
+          : undefined,
+    },
+    ...(mounted !== undefined ? { mounted } : {}),
   };
 }
 
@@ -950,6 +1090,7 @@ async function inspectReferenceUrl(
   url: string,
   resolveReferenceHost: ReferenceHostResolver,
   fetchReference: ReferenceFetcher,
+  mountedReferences: MountedReferenceEntry[],
 ): Promise<ReferenceUrlContext> {
   const initialSafeUrl = parseReferenceHttpUrl(url).toString();
   const controller = new AbortController();
@@ -977,14 +1118,37 @@ async function inspectReferenceUrl(
     }
 
     const html = await readResponseText(response, fetchedUrl);
-    const title = extractHtmlElementInner(html, 'title')?.trim();
-    const description = metaDescription(html);
+    const rawTitle = extractHtmlElementInner(html, 'title')?.trim();
+    const title = rawTitle ? cleanText(rawTitle, MAX_URL_TITLE_CHARS) : undefined;
+    const rawDescription = metaDescription(html);
+    const description = rawDescription
+      ? cleanText(rawDescription, MAX_URL_DESCRIPTION_CHARS)
+      : undefined;
+    const fullStripped = stripHtml(html);
+    const shouldMount = fullStripped.length > MIN_VIRTUAL_MOUNT_CHARS;
+    const mountId = shouldMount ? `url-${randomUUID()}` : undefined;
+    if (mountId !== undefined) {
+      let hostSlug = 'reference-url';
+      try {
+        hostSlug = `url-${new URL(fetchedUrl).hostname}`;
+      } catch {
+        // fallback slug
+      }
+      mountedReferences.push({
+        mountId,
+        suggestedFilename: hostSlug,
+        sourceLabel: fetchedUrl,
+        sourceKind: 'reference_url',
+        fullText: fullStripped,
+      });
+    }
 
     return {
       url: fetchedUrl,
       ...(title ? { title } : {}),
       ...(description ? { description } : {}),
-      excerpt: cleanText(stripHtml(html), MAX_URL_EXCERPT_CHARS),
+      excerpt: cleanText(fullStripped, MAX_URL_EXCERPT_CHARS),
+      ...(mountId !== undefined ? { mountId } : {}),
     };
   } catch (error) {
     if (error instanceof CodesignError) throw error;
@@ -1003,22 +1167,27 @@ async function inspectReferenceUrl(
 }
 
 export interface PreparedPromptContext {
-  designSystem: StoredDesignSystem | null;
   attachments: AttachmentContext[];
   referenceUrl: ReferenceUrlContext | null;
   projectContext: ProjectContext;
+  /** Per-run desktop-only sidecar holding full extracted text for large attachments and URLs. */
+  mountedReferences?: MountedReferenceEntry[] | undefined;
 }
 
 export async function preparePromptContext(input: {
   attachments?: LocalInputFile[] | undefined;
   referenceUrl?: string | undefined;
-  designSystem?: StoredDesignSystem | null | undefined;
   resolveReferenceHost?: ReferenceHostResolver | undefined;
   fetchReference?: ReferenceFetcher | undefined;
   workspaceRoot?: string | undefined;
 }): Promise<PreparedPromptContext> {
-  const attachments = await Promise.all(
+  const attachmentResults = await Promise.all(
     (input.attachments ?? []).map((file) => readAttachment(file, input.workspaceRoot)),
+  );
+  const attachments = attachmentResults.map((result) => result.attachment);
+  // Collect mounted references in deterministic input order rather than Promise resolution order.
+  const mountedReferences: MountedReferenceEntry[] = attachmentResults.flatMap((result) =>
+    result.mounted ? [result.mounted] : [],
   );
   const referenceUrl =
     typeof input.referenceUrl === 'string' && input.referenceUrl.trim().length > 0
@@ -1026,14 +1195,15 @@ export async function preparePromptContext(input: {
           input.referenceUrl.trim(),
           input.resolveReferenceHost ?? defaultResolveReferenceHost,
           input.fetchReference ?? defaultFetchReference,
+          mountedReferences,
         )
       : null;
   const projectContext = await readProjectContext(input.workspaceRoot);
 
   return {
-    designSystem: input.designSystem ?? null,
     attachments,
     referenceUrl,
     projectContext,
+    mountedReferences,
   };
 }

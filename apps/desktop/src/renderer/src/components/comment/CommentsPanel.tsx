@@ -1,9 +1,11 @@
 import { useT } from '@open-codesign/i18n';
 import type { CommentRow } from '@open-codesign/shared';
-import { Send, Trash2, X } from 'lucide-react';
+import { extractDesignSystemHint } from '@open-codesign/shared/design-md';
+import { Film, Palette, Send, Trash2, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useCodesignStore } from '../../store';
+import { formatCommentDesignSystemBadge, formatCommentVideoBadge } from './CommentBubble';
 
 export function CommentsPanel() {
   const t = useT();
@@ -84,6 +86,7 @@ export function CommentsPanel() {
       initialText: c.text,
       ...(c.scope ? { initialScope: c.scope } : {}),
       ...(c.parentOuterHTML ? { parentOuterHTML: c.parentOuterHTML } : {}),
+      ...(c.videoAnchor ? { videoAnchor: c.videoAnchor } : {}),
     });
   }
 
@@ -179,6 +182,7 @@ function CommentItem({
   const isApplied = isEdit && comment.status === 'applied';
   const canSend = isEdit && comment.status === 'pending';
   const summary = comment.text.split('\n')[0] ?? '';
+  const { key: designSystemKey } = extractDesignSystemHint(comment.outerHTML);
 
   // Status color — subtle dot indicator
   const statusColor = isApplied
@@ -217,6 +221,33 @@ function CommentItem({
           >
             {summary || t('comments.panel.untitled')}
           </p>
+          {comment.videoAnchor || designSystemKey ? (
+            <div className="mt-[3px] flex flex-wrap items-center gap-[var(--space-1)]">
+              {comment.videoAnchor ? (
+                <span
+                  data-comment-item-video-badge
+                  className="inline-flex max-w-full items-center gap-[4px] truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-[5px] py-[1px] text-[10.5px] font-medium tabular-nums text-[var(--color-accent)]"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                >
+                  <Film className="h-2.5 w-2.5 shrink-0" aria-hidden />
+                  <span className="truncate">{formatCommentVideoBadge(comment.videoAnchor)}</span>
+                </span>
+              ) : null}
+              {designSystemKey ? (
+                <span
+                  data-comment-item-design-system-badge
+                  className="inline-flex max-w-full items-center gap-[4px] truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-[5px] py-[1px] text-[10.5px] font-medium text-[var(--color-accent)]"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                  title={formatCommentDesignSystemBadge(designSystemKey)}
+                >
+                  <Palette className="h-2.5 w-2.5 shrink-0" aria-hidden />
+                  <span className="truncate">
+                    {formatCommentDesignSystemBadge(designSystemKey)}
+                  </span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           <p
             className="mt-[2px] text-[var(--text-xs)] text-[var(--color-text-muted)] truncate"
             style={{ fontFamily: 'var(--font-mono)' }}

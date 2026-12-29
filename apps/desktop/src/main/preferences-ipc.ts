@@ -14,6 +14,7 @@ import { CodesignError, ERROR_CODES } from '@open-codesign/shared';
 import { ipcMain, session } from 'electron';
 import { configDir } from './config';
 import { getLogger } from './logger';
+import { setOutboundProxyUrl } from './tls-override';
 
 const logger = getLogger('preferences-ipc');
 
@@ -444,6 +445,7 @@ export async function applyProxyConfig(proxyUrl: string): Promise<void> {
     delete process.env['http_proxy'];
     delete process.env['https_proxy'];
   }
+  setOutboundProxyUrl(cleanUrl);
   if (session?.defaultSession) {
     await session.defaultSession.setProxy({ proxyRules: cleanUrl });
   } else {

@@ -571,9 +571,13 @@ describe('native slide writer', () => {
 
   it.each([
     'data:image/jpg;base64,',
+    'data:image/jpg;base64,   \r\n\t ',
+    'data:image/jpg; base64,AAAA',
     'data:image/PNG;base64,abc$=',
     'data:image/JPEG;base64,AAAA===',
-    'data:image/jpg;base64,AA AA',
+    'data:image/JPEG;base64,AA=A',
+    'data:image/JPEG;base64,A',
+    'data:image/jpg;base64,AA\u00A0AA',
     'data:image/webp;base64,AAAA',
   ])('rejects malformed image data %s before adding any slides', async (data) => {
     const pres = new PptxGenJS();
@@ -587,6 +591,85 @@ describe('native slide writer', () => {
     await inspectPresentation(pres, (parts) => {
       expect(parts.has('ppt/slides/slide2.xml')).toBe(false);
       expect(parts.get('ppt/slides/slide1.xml')).toContain('Existing slide');
+    });
+  });
+
+  it('normalizes allowed ASCII whitespace inside base64 image data payloads (#30)', async () => {
+    const pres = new PptxGenJS();
+    pres.layout = 'LAYOUT_WIDE';
+    const model = fixture();
+    const image = required(model.elements[2]);
+    if (image.type !== 'image') throw new Error('Expected image fixture');
+    const [header, payload = ''] = png.split(',');
+    const wrapped = `${header},${payload.slice(0, 12)} \r\n\t  ${payload.slice(12, 28)}  \n  ${payload.slice(28)}`;
+    image.data = wrapped;
+
+    addNativeSlides(pres, [model]);
+    await inspectPresentation(pres, (parts, media) => {
+      const rels = parseXml(parts.get('ppt/slides/_rels/slide1.xml.rels') ?? '');
+      const rel = Array.from(rels.getElementsByTagNameNS(relationships, 'Relationship')).find(
+        (entry) => entry.getAttribute('Type')?.endsWith('/image'),
+      );
+      const target = rel?.getAttribute('Target') ?? '';
+      expect(media.get(posix.normalize(posix.join('ppt/slides', target)))).toEqual(
+        Buffer.from(payload, 'base64'),
+      );
+    });
+  });
+
+  it('clamps sub-1pt scaled text runs and table cells on tall landing pages with an explicit warning (#30)', async () => {
+    const pres = new PptxGenJS();
+    pres.layout = 'LAYOUT_WIDE';
+    const model = fixture();
+    model.width = 1280;
+    model.height = 7500;
+    required(textNode(model).runs[0]).fontSize = 12;
+    model.elements.push({
+      type: 'table',
+      x: 40,
+      y: 400,
+      width: 600,
+      height: 120,
+      columnWidths: [300, 300],
+      rowHeights: [120],
+      rows: [
+        [
+          {
+            text: 'Metric',
+            fontFace: 'Inter',
+            fontSize: 12,
+            color: { hex: '111827', opacity: 1 },
+            fill: { hex: 'FFFFFF', opacity: 1 },
+            bold: true,
+            align: 'left',
+          },
+          {
+            text: 'Value',
+            fontFace: 'Inter',
+            fontSize: 10,
+            color: { hex: '111827', opacity: 1 },
+            fill: { hex: 'FFFFFF', opacity: 1 },
+            bold: false,
+            align: 'right',
+          },
+        ],
+      ],
+    });
+
+    const warnings = addNativeSlides(pres, [model]);
+    expect(warnings).toContain(
+      'Slide 1: Scaled text smaller than 1pt was clamped to 1pt to satisfy PPTX font limits.',
+    );
+
+    await inspectPresentation(pres, (parts) => {
+      const slide = parseXml(parts.get('ppt/slides/slide1.xml') ?? '');
+      const sizes = Array.from(slide.getElementsByTagNameNS(drawing, 'rPr'))
+        .map((node) => Number(node.getAttribute('sz') ?? '0'))
+        .filter((sz) => sz > 0);
+      expect(sizes.length).toBeGreaterThanOrEqual(3);
+      for (const sz of sizes) {
+        expect(sz).toBeGreaterThanOrEqual(100);
+      }
     });
   });
 

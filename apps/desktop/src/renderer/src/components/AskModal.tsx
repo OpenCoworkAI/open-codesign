@@ -373,10 +373,18 @@ function AskPrompt({
     if (!pending) return;
     setSidebarCollapsed(false);
     setPreviewFullscreen(false);
-    const frame = requestAnimationFrame(() => {
-      panelRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+    let innerFrame: number | null = null;
+    const outerFrame = requestAnimationFrame(() => {
+      panelRef.current?.scrollIntoView({ block: 'end' });
+      // Re-align after sidebar uncollapse / fullscreen exit settles layout.
+      innerFrame = requestAnimationFrame(() => {
+        panelRef.current?.scrollIntoView({ block: 'end' });
+      });
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(outerFrame);
+      if (innerFrame !== null) cancelAnimationFrame(innerFrame);
+    };
   }, [pending, setSidebarCollapsed, setPreviewFullscreen]);
 
   const resolve = useCallback(
@@ -469,6 +477,7 @@ function AskPrompt({
   return (
     <section
       ref={panelRef}
+      data-codesign-ask-panel=""
       aria-labelledby="ask-title"
       role="group"
       className="mt-[var(--space-5)] max-w-[92%] rounded-2xl rounded-bl-md border border-[var(--color-border)] bg-[var(--color-surface)] px-[var(--space-3)] py-[var(--space-3)] shadow-[0_1px_3px_rgba(0,0,0,0.06)]"

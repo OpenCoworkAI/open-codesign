@@ -14,6 +14,7 @@ export function DesignSystemWorkspaceActions() {
   const source = useCodesignStore((s) => s.previewSource);
   const [detail, setDetail] = useState<LibraryDesignSystemDetail | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [error, setError] = useState('');
   const systemId = design?.designSystemId;
   const previousRun = useRef(false);
@@ -23,6 +24,7 @@ export function DesignSystemWorkspaceActions() {
     if (!systemId || !window.codesign?.designSystems) return;
     const ticket = id;
     setBusy(true);
+    setConfirmReset(false);
     setError('');
     try {
       const result = await window.codesign.designSystems.validate(systemId);
@@ -36,9 +38,31 @@ export function DesignSystemWorkspaceActions() {
       if (active.current === ticket) setBusy(false);
     }
   }, [id, systemId]);
+  const resetSample = useCallback(async () => {
+    if (!systemId || !detail || !window.codesign?.designSystems?.resetSample) return;
+    const ticket = id;
+    setBusy(true);
+    setError('');
+    try {
+      const refreshed = await window.codesign.designSystems.resetSample(
+        systemId,
+        detail.fingerprint,
+      );
+      if (active.current === ticket) {
+        useCodesignStore.getState().setPreviewSource(refreshed.previewSource);
+        setDetail(refreshed);
+        setConfirmReset(false);
+      }
+    } catch (err) {
+      if (active.current === ticket) setError(String(err));
+    } finally {
+      if (active.current === ticket) setBusy(false);
+    }
+  }, [detail, id, systemId]);
   useEffect(() => {
     let live = true;
     setDetail(null);
+    setConfirmReset(false);
     setError('');
     setBusy(false);
     if (systemId && source !== null && window.codesign?.designSystems)
@@ -59,6 +83,10 @@ export function DesignSystemWorkspaceActions() {
     previousRun.current = running;
   }, [running, systemId, validate]);
   if (!id || typeof window === 'undefined' || !window.codesign?.designSystems) return null;
+  const warnings = detail?.system.warnings ?? [];
+  const canResetSample = Boolean(
+    detail && !detail.system.builtin && detail.system.sampleMode === 'custom',
+  );
   return (
     <div className="system-library-actions">
       {systemId ? (
@@ -66,6 +94,16 @@ export function DesignSystemWorkspaceActions() {
           <span className="system-status" title={detail?.system.issues.join('\n')}>
             {t(detail?.system.status === 'ready' ? 'library.ready' : 'library.draft')}
           </span>
+          {canResetSample && (
+            <span className="system-status" data-design-system-sample-mode="custom">
+              {t('library.sampleModeCustom')}
+            </span>
+          )}
+          {warnings.length > 0 && (
+            <span className="system-status system-status-warning" title={warnings.join('\n')}>
+              {t('library.checkWarnings', { count: warnings.length })}
+            </span>
+          )}
           <button
             type="button"
             className="system-action"
@@ -74,6 +112,36 @@ export function DesignSystemWorkspaceActions() {
           >
             {t(busy ? 'library.checking' : 'library.validate')}
           </button>
+          {canResetSample &&
+            (confirmReset ? (
+              <>
+                <button
+                  type="button"
+                  className="system-action primary"
+                  disabled={busy || running}
+                  onClick={() => void resetSample()}
+                >
+                  {t('library.confirm')}
+                </button>
+                <button
+                  type="button"
+                  className="system-action"
+                  disabled={busy || running}
+                  onClick={() => setConfirmReset(false)}
+                >
+                  {t('library.cancel')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="system-action"
+                disabled={busy || running}
+                onClick={() => setConfirmReset(true)}
+              >
+                {t('library.resetSample')}
+              </button>
+            ))}
           <button
             type="button"
             className="system-action"

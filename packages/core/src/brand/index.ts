@@ -1,5 +1,8 @@
 export type { DesignToken, DesignTokenSet } from '@open-codesign/shared';
-export { extractFromCssVars } from './cssVarExtractor.js';
+export type { ColorConversion, CssColorToHexOptions } from './color.js';
+export { cssColorToHex, looksLikeBareHsl } from './color.js';
+export type { ExtractCssVarsOptions } from './cssVarExtractor.js';
+export { extractFromCssVars, extractFromCssVarsText } from './cssVarExtractor.js';
 export type {
   DesignFields,
   ImportOrigin,

@@ -228,6 +228,63 @@ describe('config v3 schema', () => {
     ).toThrow();
   });
 
+  it('silently strips legacy top-level designSystem on v3 while keeping strict unknown-key rejection', () => {
+    const raw = {
+      version: 3,
+      activeProvider: 'anthropic',
+      activeModel: 'claude-sonnet-4-6',
+      secrets: {},
+      providers: {
+        anthropic: BUILTIN_PROVIDERS.anthropic,
+      },
+      designSystem: {
+        schemaVersion: 1,
+        rootPath: '/repo/legacy-ds',
+        summary: 'Legacy tokens',
+        extractedAt: '2026-04-01T00:00:00.000Z',
+        colors: ['#111111'],
+      },
+    };
+    const parsed = ConfigV3Schema.parse(raw);
+    expect('designSystem' in parsed).toBe(false);
+    expect('designSystem' in toPersistedV3(hydrateConfig(parsed))).toBe(false);
+    // Does not mutate caller's input object.
+    expect('designSystem' in raw).toBe(true);
+
+    // Unknown sibling keys are still rejected by .strict().
+    expect(() =>
+      ConfigV3Schema.parse({
+        ...raw,
+        junk: 1,
+      }),
+    ).toThrow();
+
+    // .superRefine() invariants still run after stripping designSystem.
+    expect(() =>
+      ConfigV3Schema.parse({
+        ...raw,
+        activeProvider: 'missing-provider',
+      }),
+    ).toThrow(/activeProvider/);
+  });
+
+  it('drops legacy designSystem when migrating v2 configs via parseConfigFlexible', () => {
+    const out = parseConfigFlexible({
+      version: 2,
+      provider: 'openai',
+      modelPrimary: 'gpt-4o',
+      secrets: { openai: { ciphertext: 'plain:sk-test' } },
+      designSystem: {
+        rootPath: '/repo/old',
+        summary: 'Old repo scan',
+        extractedAt: '2026-03-01T00:00:00.000Z',
+      },
+    });
+    expect(out.version).toBe(3);
+    expect('designSystem' in out).toBe(false);
+    expect('designSystem' in toPersistedV3(out)).toBe(false);
+  });
+
   it('rejects unknown provider entry fields instead of stripping them', () => {
     expect(() =>
       ConfigV3Schema.parse({
@@ -529,6 +586,37 @@ describe('parseConfigFlexible', () => {
       }),
     ).toThrow(/activeModel/);
   });
+
+  it.each([
+    ['google', 'gemini-2.5-flash'],
+    ['groq', 'llama-3.3-70b-versatile'],
+    ['cerebras', 'llama-3.3-70b'],
+    ['xai', 'grok-2'],
+    ['mistral', 'mistral-large-latest'],
+    ['amazon-bedrock', 'anthropic.claude-3-5-sonnet-20241022-v2:0'],
+    ['azure-openai-responses', 'gpt-4o'],
+    ['vercel-ai-gateway', 'openai/gpt-4o'],
+  ] as const)('migrates legacy non-shortlist provider %s from both v1 and v2 without failing v3 validation', (provider, model) => {
+    for (const version of [1, 2] as const) {
+      const migrated = parseConfigFlexible({
+        version,
+        provider,
+        modelPrimary: model,
+        secrets: { [provider]: { ciphertext: `enc:${provider}` } },
+        baseUrls: { [provider]: { baseUrl: `https://proxy.example.com/${provider}/v1` } },
+      });
+      expect(migrated.version).toBe(3);
+      expect(migrated.activeProvider).toBe(provider);
+      expect(migrated.activeModel).toBe(model);
+      expect(migrated.secrets[provider]?.ciphertext).toBe(`enc:${provider}`);
+      expect(migrated.providers[provider]).toMatchObject({
+        id: provider,
+        builtin: false,
+        baseUrl: `https://proxy.example.com/${provider}/v1`,
+        defaultModel: model,
+      });
+    }
+  });
 });
 
 describe('detectWireFromBaseUrl', () => {
@@ -690,4 +778,47 @@ it('round-trips opt-in web search settings and keeps Tavily in the existing secr
   expect(
     parseConfigFlexible({ version: 3, activeProvider: '', activeModel: '' }).webSearch,
   ).toBeUndefined();
+});
+
+describe('provider thinkingLevelMap', () => {
+  it('declares reasoning support even for unrecognized local model ids', () => {
+    expect(
+      resolveProviderCapabilities('custom-local', {
+        wire: 'openai-chat',
+        thinkingLevelMap: { off: 'none', low: 'local-low' },
+        capabilities: { supportsReasoning: false },
+      }).supportsReasoning,
+    ).toBe(true);
+  });
+  const provider = {
+    id: 'custom-ninfer',
+    name: 'Ninfer',
+    builtin: false,
+    wire: 'openai-chat',
+    baseUrl: 'http://127.0.0.1:8090/v1',
+    defaultModel: 'qwen-local',
+  };
+  const config = (thinkingLevelMap: unknown) => ({
+    version: 3,
+    activeProvider: 'custom-ninfer',
+    activeModel: 'qwen-local',
+    secrets: {},
+    providers: { 'custom-ninfer': { ...provider, thinkingLevelMap } },
+  });
+
+  it('accepts a whitelist remap of thinking levels to wire values', () => {
+    const map = { off: 'none', low: 'low', medium: 'medium', xhigh: 'xhigh' };
+    expect(ConfigV3Schema.parse(config(map)).providers['custom-ninfer']?.thinkingLevelMap).toEqual(
+      map,
+    );
+  });
+
+  it.each([
+    ['an unknown level', { turbo: 'max' }],
+    ['an empty wire value', { high: '' }],
+    ['a non-string wire value', { high: 3 }],
+    ['a non-object map', 'high'],
+  ])('rejects %s', (_label, thinkingLevelMap) => {
+    expect(() => ConfigV3Schema.parse(config(thinkingLevelMap))).toThrow();
+  });
 });

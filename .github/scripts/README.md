@@ -59,9 +59,22 @@ review: verify the final output and the actual GitHub review submission.
 
 No Secrets or repository variables are changed by this repair. Both PR reviews
 and issue replies use the existing `REVIEW_*` configuration fallbacks, so test
-both callers before changing shared policy. Context deduplication, full file-list
-pagination, and batching of large diffs are separate follow-ups; this repair does
-not claim full context coverage for large PRs.
+both callers before changing shared policy.
+
+## Context layout and token efficiency
+
+- Both DeepSeek callers assemble a cache-friendly `system` message containing
+  the prompt (with Codex-only `gh`/`jq` shell snippets stripped) followed by
+  compact, trusted-base repository reference docs (`AGENTS.md` with fallback to
+  `CLAUDE.md`, plus `package.json` and caller-specific docs without
+  `pnpm-lock.yaml`). Dynamic PR/issue metadata and diffs stay in the `user`
+  message so DeepSeek prefix caching can hit across requests and retries.
+- PR reviews send each changed file's metadata as a one-line summary and include
+  the unified diff once rather than duplicating per-file patches. Low-signal
+  generated files (lockfiles, `.snap`, minified bundles, `.map`) keep their file
+  summary entries while omitting bulky diff hunks and head-file excerpts.
+- Full file-list pagination and batching of very large diffs remain separate
+  follow-ups.
 
 Protocol references:
 - [Thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)

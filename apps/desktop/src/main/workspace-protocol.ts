@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { CoreLogger } from '@open-codesign/core';
 import { protocol } from './electron-runtime';
@@ -191,6 +191,128 @@ function textResponse(body: string, status: number): Response {
   });
 }
 
+export type ByteRangeParseResult =
+  | { kind: 'full' }
+  | { kind: 'range'; start: number; end: number }
+  | { kind: 'unsatisfiable' };
+
+export function parseSingleByteRange(
+  rangeHeader: string | null,
+  totalBytes: number,
+): ByteRangeParseResult {
+  if (!rangeHeader) return { kind: 'full' };
+  const trimmed = rangeHeader.trim();
+  if (!trimmed.toLowerCase().startsWith('bytes=')) return { kind: 'full' };
+  const spec = trimmed.slice(6).trim();
+  // Multi-range specs fall back to a full 200 response per RFC 9110 §14.2.
+  if (spec.includes(',')) return { kind: 'full' };
+  const match = /^(\d*)-(\d*)$/.exec(spec);
+  if (!match) return { kind: 'unsatisfiable' };
+  const [, rawStart = '', rawEnd = ''] = match;
+  if (rawStart === '' && rawEnd === '') return { kind: 'unsatisfiable' };
+  if (totalBytes <= 0) return { kind: 'unsatisfiable' };
+
+  if (rawStart === '') {
+    const suffixLength = Number(rawEnd);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return { kind: 'unsatisfiable' };
+    }
+    const start = Math.max(0, totalBytes - suffixLength);
+    return { kind: 'range', start, end: totalBytes - 1 };
+  }
+
+  const start = Number(rawStart);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= totalBytes) {
+    return { kind: 'unsatisfiable' };
+  }
+  if (rawEnd === '') {
+    return { kind: 'range', start, end: totalBytes - 1 };
+  }
+  const parsedEnd = Number(rawEnd);
+  if (!Number.isSafeInteger(parsedEnd) || parsedEnd < start) {
+    return { kind: 'unsatisfiable' };
+  }
+  return { kind: 'range', start, end: Math.min(parsedEnd, totalBytes - 1) };
+}
+
+export async function readWorkspaceFileResponse(
+  absPath: string,
+  mime: string,
+  rangeHeader: string | null,
+): Promise<Response> {
+  if (!rangeHeader) {
+    const data = await readFile(absPath);
+    return new Response(new Uint8Array(data), {
+      status: 200,
+      headers: {
+        'Content-Type': mime,
+        'Content-Length': String(data.byteLength),
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  const handle = await open(absPath, 'r');
+  try {
+    const info = await handle.stat();
+    const totalBytes = info.size;
+    const parsed = parseSingleByteRange(rangeHeader, totalBytes);
+    if (parsed.kind === 'unsatisfiable') {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${totalBytes}`,
+          'Accept-Ranges': 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    if (parsed.kind === 'full') {
+      const data = await handle.readFile();
+      return new Response(new Uint8Array(data), {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Content-Length': String(data.byteLength),
+          'Accept-Ranges': 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    const length = parsed.end - parsed.start + 1;
+    const buffer = Buffer.allocUnsafe(length);
+    let offset = 0;
+    while (offset < length) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        offset,
+        length - offset,
+        parsed.start + offset,
+      );
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const slice = offset === length ? buffer : buffer.subarray(0, offset);
+    return new Response(new Uint8Array(slice), {
+      status: 206,
+      headers: {
+        'Content-Type': mime,
+        'Content-Length': String(slice.byteLength),
+        'Content-Range': `bytes ${parsed.start}-${parsed.start + slice.byteLength - 1}/${totalBytes}`,
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+      },
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
 export function registerWorkspaceProtocolHandler(opts: RegisterWorkspaceProtocolOptions): void {
   const { db, logger } = opts;
 
@@ -221,15 +343,11 @@ export function registerWorkspaceProtocolHandler(opts: RegisterWorkspaceProtocol
     }
 
     try {
-      const data = await readFile(safe.value.absPath);
-      return new Response(new Uint8Array(data), {
-        status: 200,
-        headers: {
-          'Content-Type': safe.value.mime,
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'no-store',
-        },
-      });
+      return await readWorkspaceFileResponse(
+        safe.value.absPath,
+        safe.value.mime,
+        request.headers.get('range'),
+      );
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') {

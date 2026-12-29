@@ -57,7 +57,6 @@ let fakeCachedConfig: {
   activeModel: string;
   secrets: Record<string, unknown>;
   providers: Record<string, unknown>;
-  designSystem?: unknown;
 } | null = null;
 vi.mock('./onboarding-ipc', () => ({
   getCachedConfig: () => fakeCachedConfig,

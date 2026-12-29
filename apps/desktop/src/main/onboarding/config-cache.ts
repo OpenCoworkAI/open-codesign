@@ -1,11 +1,11 @@
 import {
   CodesignError,
   type Config,
+  type ConfigV3,
   ERROR_CODES,
   hydrateConfig,
   type OnboardingState,
-  StoredDesignSystem,
-  type StoredDesignSystem as StoredDesignSystemValue,
+  toPersistedV3,
 } from '@open-codesign/shared';
 import { readConfig, writeConfig } from '../config';
 import { decryptSecret, migrateSecrets } from '../keychain';
@@ -60,6 +60,30 @@ export function getCachedConfig(): Config | null {
   return cachedConfig;
 }
 
+/**
+ * Patch the current persisted v3 config while preserving unrelated top-level
+ * blocks such as `webSearch` and `imageGeneration`.
+ */
+export function buildPatchedConfig(
+  base: Config | null,
+  patch: Partial<Omit<ConfigV3, 'version'>>,
+): Config {
+  const current: ConfigV3 = base
+    ? toPersistedV3(base)
+    : {
+        version: 3,
+        activeProvider: '',
+        activeModel: '',
+        secrets: {},
+        providers: {},
+      };
+  return hydrateConfig({
+    ...current,
+    ...patch,
+    version: 3,
+  });
+}
+
 export function getApiKeyForProvider(provider: string): string {
   const cfg = getCachedConfig();
   if (cfg === null) {
@@ -101,7 +125,6 @@ export function toState(cfg: Config | null): OnboardingState {
       provider: null,
       modelPrimary: null,
       baseUrl: null,
-      designSystem: null,
     };
   }
   const active = cfg.activeProvider;
@@ -111,7 +134,6 @@ export function toState(cfg: Config | null): OnboardingState {
       provider: null,
       modelPrimary: null,
       baseUrl: null,
-      designSystem: cfg.designSystem ?? null,
     };
   }
   const ref = cfg.secrets[active];
@@ -121,7 +143,6 @@ export function toState(cfg: Config | null): OnboardingState {
       provider: active,
       modelPrimary: null,
       baseUrl: null,
-      designSystem: cfg.designSystem ?? null,
     };
   }
   return {
@@ -129,34 +150,9 @@ export function toState(cfg: Config | null): OnboardingState {
     provider: active,
     modelPrimary: cfg.activeModel,
     baseUrl: cfg.providers[active]?.baseUrl ?? null,
-    designSystem: cfg.designSystem ?? null,
   };
 }
 
 export function getOnboardingState(): OnboardingState {
   return toState(getCachedConfig());
-}
-
-export async function setDesignSystem(
-  designSystem: StoredDesignSystemValue | null,
-): Promise<OnboardingState> {
-  const cfg = getCachedConfig();
-  if (cfg === null) {
-    throw new CodesignError(
-      'Cannot save a design system before onboarding has completed.',
-      ERROR_CODES.CONFIG_MISSING,
-    );
-  }
-  const next: Config = hydrateConfig({
-    version: 3,
-    activeProvider: cfg.activeProvider,
-    activeModel: cfg.activeModel,
-    secrets: cfg.secrets,
-    providers: cfg.providers,
-    ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(designSystem !== null ? { designSystem: StoredDesignSystem.parse(designSystem) } : {}),
-  });
-  await writeConfig(next);
-  setCachedConfig(next);
-  return toState(next);
 }

@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
@@ -48,7 +48,7 @@ function copyPromptSections() {
       const mds = readdirSync(PROMPT_SECTIONS_SRC).filter((f) => f.endsWith('.md'));
       if (mds.length === 0) throw new Error('no prompt sections found');
       for (const name of mds) {
-        cpSync(resolve(PROMPT_SECTIONS_SRC, name), resolve(dest, name));
+        copyFileSync(resolve(PROMPT_SECTIONS_SRC, name), resolve(dest, name));
       }
     },
   };

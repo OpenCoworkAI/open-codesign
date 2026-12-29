@@ -20,7 +20,14 @@ export interface ToolManifestEntryV1 {
   iconKey: ToolManifestIconKeyV1;
   status: ToolManifestStatusV1;
   requires: Array<
-    'fs' | 'preview' | 'image' | 'workspaceInspector' | 'workspaceReader' | 'ask' | 'research'
+    | 'fs'
+    | 'preview'
+    | 'image'
+    | 'workspaceInspector'
+    | 'workspaceReader'
+    | 'ask'
+    | 'research'
+    | 'exploreContext'
   >;
 }
 
@@ -35,6 +42,7 @@ export const CURRENT_TOOL_ORDER = [
   'skill',
   'scaffold',
   'inspect_workspace',
+  'explore_context',
   'str_replace_based_edit_tool',
   'decompose_to_ui_kit',
   'verify_ui_kit_parity',
@@ -73,6 +81,13 @@ export const TOOL_MANIFEST_V1: ToolManifestV1 = {
       iconKey: 'wrench',
       status: 'current',
       requires: ['workspaceInspector'],
+    },
+    {
+      name: 'explore_context',
+      label: 'explore_context',
+      iconKey: 'eye',
+      status: 'current',
+      requires: ['exploreContext'],
     },
     {
       name: 'str_replace_based_edit_tool',

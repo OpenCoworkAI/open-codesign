@@ -30,6 +30,8 @@ import { ErrorDetails } from './ErrorDetails';
 
 export interface WorkingCardProps {
   calls: ChatToolCallPayload[];
+  /** True when the enclosing turn subsequently delivered an assistant reply/artifact without ending in error. */
+  recovered?: boolean | undefined;
 }
 
 type ActivityStatus = 'running' | 'done' | 'error';
@@ -62,10 +64,40 @@ export interface TodoItem {
   status: 'pending' | 'in_progress' | 'completed';
 }
 
-export function WorkingCard({ calls }: WorkingCardProps) {
+export function shouldShowNeedsAttention(
+  rows: readonly ActivityRow[],
+  calls?: readonly ChatToolCallPayload[],
+  recovered?: boolean,
+): boolean {
+  if (recovered) return false;
+  if (rows.some((row) => row.status === 'running')) return false;
+  if (!calls) return rows.some((row) => row.status === 'error');
+  if (calls.some((call) => call.toolName === 'done' && call.status === 'done')) return false;
+  return calls.some((call, index) => {
+    if (call.status !== 'error') return false;
+    const detail = detailOf(call);
+    // An intermediate failure that succeeded on a later retry of the same tool/target
+    // does not leave the whole card needing attention.
+    for (let next = index + 1; next < calls.length; next += 1) {
+      const candidate = calls[next];
+      if (
+        candidate &&
+        candidate.status === 'done' &&
+        candidate.toolName === call.toolName &&
+        detailOf(candidate) === detail
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function WorkingCard({ calls, recovered }: WorkingCardProps) {
   const rows = useMemo(() => buildActivityRows(calls), [calls]);
   if (rows.length === 0) return null;
-  return <ActivityLedger rows={rows} />;
+  const needsAttention = shouldShowNeedsAttention(rows, calls, recovered);
+  return <ActivityLedger rows={rows} needsAttention={needsAttention} />;
 }
 
 export function PreparingActivity() {
@@ -91,10 +123,16 @@ export function InlineTodoList({ call }: { call: ChatToolCallPayload }) {
   return <ActivityLedger rows={buildActivityRows([call])} />;
 }
 
-function ActivityLedger({ rows }: { rows: ActivityRow[] }) {
+function ActivityLedger({
+  rows,
+  needsAttention,
+}: {
+  rows: ActivityRow[];
+  needsAttention?: boolean | undefined;
+}) {
   const t = useT();
-  const hasError = rows.some((row) => row.status === 'error');
   const hasRunning = rows.some((row) => row.status === 'running');
+  const hasError = needsAttention ?? (!hasRunning && rows.some((row) => row.status === 'error'));
   const titleKey = hasError
     ? 'sidebar.chat.activity.needsAttention'
     : hasRunning

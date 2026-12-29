@@ -1,4 +1,3 @@
-import type { DesignRunPreferencesV1 } from '@open-codesign/shared';
 import type { AskAnswer, AskInput } from './tools/ask.js';
 
 export interface RunProtocolWorkspaceState {
@@ -9,7 +8,6 @@ export interface RunProtocolPreflightInput {
   prompt: string;
   historyCount: number;
   workspaceState: RunProtocolWorkspaceState;
-  runPreferences: DesignRunPreferencesV1;
   /** Legacy opt-in caller contract; the desktop no longer supplies router questions. */
   routerQuestions?: AskInput['questions'] | undefined;
   attachmentCount?: number | undefined;
@@ -73,12 +71,12 @@ export function buildRunProtocolPreflight(
   input: RunProtocolPreflightInput,
 ): RunProtocolPreflightResult {
   const questions = suppressAnsweredQuestions(dedupeQuestions(input.routerQuestions), input);
-  const requiresTodosBeforeMutation = isFreshEmpty(input) && input.prompt.trim().length > 0;
+  const freshEmpty = isFreshEmpty(input) && input.prompt.trim().length > 0;
   return {
     requiresClarification: questions.length > 0,
     clarificationQuestions: questions,
-    requiresTodosBeforeMutation,
-    preflightNotes: requiresTodosBeforeMutation ? ['fresh-empty-workspace'] : [],
+    requiresTodosBeforeMutation: false,
+    preflightNotes: freshEmpty ? ['fresh-empty-workspace'] : [],
   };
 }
 

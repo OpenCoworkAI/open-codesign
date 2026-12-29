@@ -86,6 +86,9 @@ function jsonSize(value: unknown): number {
 }
 
 function compactPreviewDetails(details: Record<string, unknown>): Record<string, unknown> {
+  const path = typeof details['path'] === 'string' ? details['path'] : undefined;
+  const viewport = isRecord(details['viewport']) ? details['viewport'] : undefined;
+  const imageSize = isRecord(details['imageSize']) ? details['imageSize'] : undefined;
   const consoleErrors = Array.isArray(details['consoleErrors'])
     ? details['consoleErrors'].slice(0, 10)
     : undefined;
@@ -98,14 +101,23 @@ function compactPreviewDetails(details: Record<string, unknown>): Record<string,
       : undefined;
   const metrics = isRecord(details['metrics']) ? details['metrics'] : undefined;
   const reason = typeof details['reason'] === 'string' ? details['reason'] : undefined;
+  const motionStages = Array.isArray(details['motionStages'])
+    ? details['motionStages'].slice(0, 8)
+    : undefined;
+  const hasFilmstrip = typeof details['filmstrip'] === 'string' && details['filmstrip'].length > 0;
   return {
     ...(typeof details['ok'] === 'boolean' ? { ok: details['ok'] } : {}),
+    ...(path !== undefined ? { path } : {}),
+    ...(viewport !== undefined ? { viewport } : {}),
+    ...(imageSize !== undefined ? { imageSize } : {}),
     ...(metrics !== undefined ? { metrics } : {}),
     ...(consoleErrors !== undefined ? { consoleErrors } : {}),
     ...(assetErrors !== undefined ? { assetErrors } : {}),
     ...(domOutline !== undefined ? { domOutline } : {}),
+    ...(motionStages !== undefined ? { motionStages } : {}),
     ...(reason !== undefined ? { reason } : {}),
     screenshot: '[stripped for chat history]',
+    ...(hasFilmstrip ? { filmstrip: '[stripped for chat history]' } : {}),
     summarized: true,
   };
 }
@@ -180,15 +192,50 @@ function compactDetailsForHistory(toolName: string, details: unknown): unknown {
   };
 }
 
+function virtualReferenceRedactionText(toolName: string, details: unknown): string | null {
+  if (toolName !== 'str_replace_based_edit_tool' || !isRecord(details)) return null;
+  const nested = details['result'];
+  if (!isRecord(nested) || nested['virtualReference'] !== true) return null;
+  const path = typeof details['path'] === 'string' ? details['path'] : 'reference';
+  const range = Array.isArray(nested['viewRange']) ? nested['viewRange'] : null;
+  const numLines = typeof nested['numLines'] === 'number' ? nested['numLines'] : null;
+  const sourceLabel = typeof nested['sourceLabel'] === 'string' ? nested['sourceLabel'] : null;
+  const rangePart =
+    range && typeof range[0] === 'number' && typeof range[1] === 'number'
+      ? ` lines ${range[0]}-${range[1]}${numLines !== null ? ` of ${numLines}` : ''}`
+      : '';
+  const sourcePart = sourceLabel ? ` (${truncateText(sourceLabel, 120)})` : '';
+  return `Viewed read-only extracted reference ${path}${rangePart}${sourcePart}; body omitted from chat history.`;
+}
+
 export function compactToolResultForHistory(toolName: string, result: unknown): unknown {
   if (!isRecord(result)) return result;
   const content = Array.isArray(result['content']) ? result['content'] : undefined;
   const details = result['details'];
+  const virtualRedacted = virtualReferenceRedactionText(toolName, details);
+  if (virtualRedacted !== null) {
+    return {
+      ...result,
+      content: [{ type: 'text', text: virtualRedacted }],
+      ...(details !== undefined ? { details: compactDetailsForHistory(toolName, details) } : {}),
+    };
+  }
   const nextContent =
     content === undefined
       ? undefined
       : content.map((item) => {
-          if (!isRecord(item) || item['type'] !== 'text' || typeof item['text'] !== 'string') {
+          if (!isRecord(item)) return item;
+          if (item['type'] === 'image' || item['type'] === 'image_url') {
+            const mimeType = typeof item['mimeType'] === 'string' ? item['mimeType'] : null;
+            return {
+              type: 'text',
+              text:
+                mimeType !== null
+                  ? `[${mimeType} stripped for chat history]`
+                  : '[image stripped for chat history]',
+            };
+          }
+          if (item['type'] !== 'text' || typeof item['text'] !== 'string') {
             return item;
           }
           return {

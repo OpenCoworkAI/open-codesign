@@ -2,7 +2,12 @@ import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resolveWorkspaceSafePath, resolveWorkspaceUrl } from './workspace-protocol';
+import {
+  parseSingleByteRange,
+  readWorkspaceFileResponse,
+  resolveWorkspaceSafePath,
+  resolveWorkspaceUrl,
+} from './workspace-protocol';
 
 vi.mock('./electron-runtime', () => ({
   protocol: {
@@ -47,9 +52,16 @@ describe('resolveWorkspaceUrl', () => {
   it('resolves browser-native preview file types', () => {
     const image = resolveWorkspaceUrl(`workspace://${designId}/assets/logo.png`, resolveWorkspace);
     const pdf = resolveWorkspaceUrl(`workspace://${designId}/brief.pdf`, resolveWorkspace);
+    const mp4 = resolveWorkspaceUrl(
+      `workspace://${designId}/references/showcase.mp4`,
+      resolveWorkspace,
+    );
+    const webm = resolveWorkspaceUrl(`workspace://${designId}/assets/clip.webm`, resolveWorkspace);
 
     expect(image.ok && image.value.mime).toBe('image/png');
     expect(pdf.ok && pdf.value.mime).toBe('application/pdf');
+    expect(mp4.ok && mp4.value.mime).toBe('video/mp4');
+    expect(webm.ok && webm.value.mime).toBe('video/webm');
   });
 
   it('rejects unknown designs and unsupported file extensions', () => {
@@ -100,5 +112,33 @@ describe('resolveWorkspaceUrl', () => {
     } finally {
       await rm(outsideDir, { recursive: true, force: true });
     }
+  });
+
+  it('serves full files and single-range 206 slices for media playback and looping', async () => {
+    const videoPath = path.join(workspaceDir, 'clip.mp4');
+    await writeFile(videoPath, Buffer.from('0123456789'));
+
+    expect(parseSingleByteRange(null, 10)).toEqual({ kind: 'full' });
+    expect(parseSingleByteRange('bytes=0-', 10)).toEqual({ kind: 'range', start: 0, end: 9 });
+    expect(parseSingleByteRange('bytes=2-5', 10)).toEqual({ kind: 'range', start: 2, end: 5 });
+    expect(parseSingleByteRange('bytes=-4', 10)).toEqual({ kind: 'range', start: 6, end: 9 });
+    expect(parseSingleByteRange('bytes=0-1, 4-5', 10)).toEqual({ kind: 'full' });
+    expect(parseSingleByteRange('bytes=10-12', 10)).toEqual({ kind: 'unsatisfiable' });
+
+    const fullRes = await readWorkspaceFileResponse(videoPath, 'video/mp4', null);
+    expect(fullRes.status).toBe(200);
+    expect(fullRes.headers.get('Accept-Ranges')).toBe('bytes');
+    expect(fullRes.headers.get('Content-Length')).toBe('10');
+    expect(Buffer.from(await fullRes.arrayBuffer()).toString('utf8')).toBe('0123456789');
+
+    const partialRes = await readWorkspaceFileResponse(videoPath, 'video/mp4', 'bytes=2-5');
+    expect(partialRes.status).toBe(206);
+    expect(partialRes.headers.get('Content-Range')).toBe('bytes 2-5/10');
+    expect(partialRes.headers.get('Content-Length')).toBe('4');
+    expect(Buffer.from(await partialRes.arrayBuffer()).toString('utf8')).toBe('2345');
+
+    const invalidRes = await readWorkspaceFileResponse(videoPath, 'video/mp4', 'bytes=20-30');
+    expect(invalidRes.status).toBe(416);
+    expect(invalidRes.headers.get('Content-Range')).toBe('bytes */10');
   });
 });

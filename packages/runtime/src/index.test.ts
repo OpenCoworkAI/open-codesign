@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import BABEL_STANDALONE from '../vendor/babel.standalone.js?raw';
 import {
   buildInteractivePreviewDocument,
   buildPreviewDocument,
@@ -8,7 +9,9 @@ import {
   extractAndUpgradeArtifact,
   findArtifactSourceReference,
   INTERACTIVE_PREVIEW_SANDBOX,
+  prepareInteractivePreviewHotSwap,
   resolveArtifactSourceReferencePath,
+  SOURCE_EDIT_ATTRIBUTE,
 } from './index';
 
 function compiledArtifactSource(document: string): string {
@@ -79,6 +82,38 @@ function App(){return <><style>{".body{font-family:'DM Sans',sans-serif}"}</styl
     expect(link).toContain('family=DM+Sans:');
     expect(link).not.toContain('JetBrains');
     expect(link).not.toContain('Serif');
+  });
+
+  it('skips remote Google Fonts injection when disableRemoteFonts is true', () => {
+    const source = `function App(){return <p style={{fontFamily:"Fraunces, 'DM Sans', 'JetBrains Mono', monospace"}}>Offline</p>}`;
+    const offline = build(source, { path: 'App.jsx', disableRemoteFonts: true });
+    expect(offline).not.toContain('fonts.googleapis.com');
+    expect(offline).not.toContain('fonts.gstatic.com');
+    expect(offline).not.toContain('data-codesign-runtime-fonts');
+    expect(offline).not.toContain('rel="preconnect"');
+
+    const defaultOut = build(source, { path: 'App.jsx' });
+    expect(defaultOut).toContain('data-codesign-runtime-fonts');
+  });
+});
+
+describe('disableRemoteFonts in buildSrcdoc and buildInteractivePreviewDocument', () => {
+  const source = `function App(){return <p style={{fontFamily:"JetBrains Mono, monospace"}}>Code</p>}`;
+
+  it('omits Google Fonts links when disableRemoteFonts is true while preserving defaults', () => {
+    expect(buildSrcdoc(source)).toContain('fonts.googleapis.com');
+    const offlineSrcdoc = buildSrcdoc(source, { disableRemoteFonts: true });
+    expect(offlineSrcdoc).not.toContain('fonts.googleapis.com');
+    expect(offlineSrcdoc).not.toContain('fonts.gstatic.com');
+    expect(offlineSrcdoc).not.toContain('rel="preconnect"');
+
+    const offlineInteractive = buildInteractivePreviewDocument(source, {
+      path: 'App.jsx',
+      disableRemoteFonts: true,
+    });
+    expect(offlineInteractive).not.toContain('fonts.googleapis.com');
+    expect(offlineInteractive).not.toContain('fonts.gstatic.com');
+    expect(offlineInteractive).not.toContain('rel="preconnect"');
   });
 });
 
@@ -427,5 +462,150 @@ describe('artifact source references', () => {
     expect(resolveArtifactSourceReferencePath('screens/index.html', 'App.tsx')).toBe(
       'screens/App.tsx',
     );
+  });
+});
+
+describe('hot-swap preparation and runtime helper', () => {
+  const babel = new Function('exports', 'module', `${BABEL_STANDALONE}\nreturn exports;`)(
+    {},
+    {},
+  ) as {
+    transform(source: string, options: object): { code: string };
+  };
+
+  it('computes instrumented hot-swap payloads and rejects non-JSX/TSX documents', () => {
+    const source = 'function App(){return <button>Save</button>}';
+    const start = source.indexOf('<button');
+    const end = source.indexOf('</button>') + 9;
+    const insertionOffset = source.indexOf('>Save');
+    const hash = 'a'.repeat(64);
+    const prepared = prepareInteractivePreviewHotSwap(source, {
+      source,
+      sourceHash: hash,
+      previewRevision: 'rev-swap-1',
+      targets: [{ id: `${start}:${end}`, tagName: 'button', start, end, insertionOffset }],
+    });
+    expect(prepared.instrumentedSource).toContain(
+      `${SOURCE_EDIT_ATTRIBUTE}="rev-swap-1:${start}:${end}"`,
+    );
+    expect(prepared.context.targets[`${start}:${end}`]).toBe('button');
+    expect(() =>
+      prepareInteractivePreviewHotSwap('<!doctype html><html><body></body></html>', {
+        source: '<!doctype html><html><body></body></html>',
+        sourceHash: hash,
+        previewRevision: 'rev-swap-1',
+        targets: [],
+      }),
+    ).toThrow('original JSX or TSX');
+  });
+
+  it('executes window.__codesign_hot_swap__ for bare App and TSX with flushSync', () => {
+    const initial = 'function App(){return <button>One</button>}';
+    const doc = buildInteractivePreviewDocument(initial, { path: 'App.jsx' });
+    const markerIdx = doc.indexOf('window.__codesign_hot_swap__');
+    expect(markerIdx).toBeGreaterThan(-1);
+    const openTag = '<script>';
+    const scriptStart = doc.lastIndexOf(openTag, markerIdx);
+    const scriptEnd = doc.indexOf('</script>', markerIdx);
+    expect(scriptStart).toBeGreaterThan(-1);
+    expect(scriptEnd).toBeGreaterThan(scriptStart);
+    const hotSwapScript = doc.slice(scriptStart + openTag.length, scriptEnd);
+
+    const renders: unknown[] = [];
+    const flushSync = vi.fn((fn: () => void) => fn());
+    const resetForSwap = vi.fn();
+    const applyInitial = vi.fn();
+    const runModule = vi.fn((fn: () => void) => fn());
+    const fakeWindow: Record<string, unknown> = {
+      Babel: babel,
+      React: {
+        createElement: (type: unknown, props: unknown, ...children: unknown[]) =>
+          typeof type === 'function' ? type(props) : { type, props, children },
+      },
+      ReactDOM: {
+        createRoot: () => ({ render: (el: unknown) => renders.push(el) }),
+        flushSync,
+      },
+      __codesign_tweaks__: {
+        tokens: { accent: '#0ea5e9' },
+        resetForSwap,
+        applyInitial,
+        runModule,
+      },
+    };
+    const fakeDocument = { getElementById: () => ({ id: 'root' }) };
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+    try {
+      new Function('window', 'document', hotSwapScript)(fakeWindow, fakeDocument);
+
+      const swap = fakeWindow['__codesign_hot_swap__'] as (src: string, kind: string) => boolean;
+      const swappedJsx =
+        'const TWEAKS = /*EDITMODE-BEGIN*/{"accent":"#123456"}/*EDITMODE-END*/;\nfunction App(){return <button data-codesign-source-id="r2:1:2">{TWEAKS.accent}</button>}';
+      expect(swap(swappedJsx, 'jsx')).toBe(true);
+      expect(flushSync).toHaveBeenCalledOnce();
+      expect(resetForSwap).toHaveBeenCalledOnce();
+      expect(applyInitial).toHaveBeenCalledWith(swappedJsx);
+      expect(renders.at(-1)).toMatchObject({
+        type: 'button',
+        props: { 'data-codesign-source-id': 'r2:1:2' },
+        children: ['#0ea5e9'],
+      });
+
+      const swappedTsx =
+        'const label: string = "Typed";\nfunction App(): JSX.Element { return <span>{label}</span>; }\nReactDOM.createRoot(document.getElementById("root")).render(<App />);';
+      expect(swap(swappedTsx, 'tsx')).toBe(true);
+      expect(renders.at(-1)).toMatchObject({ type: 'span', children: ['Typed'] });
+      expect(swap('<div/>', 'html')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('omits interactive overlay scripts when buildPreviewDocument is called with overlay: false', () => {
+    const htmlSource = '<!doctype html><html><head></head><body><canvas></canvas></body></html>';
+    const htmlWithOverlay = buildPreviewDocument(htmlSource, {
+      path: 'index.html',
+      baseHref: 'workspace://design-1/',
+    });
+    const htmlWithoutOverlay = buildPreviewDocument(htmlSource, {
+      path: 'index.html',
+      baseHref: 'workspace://design-1/',
+      overlay: false,
+    });
+    expect(htmlWithOverlay).toContain('CODESIGN_OVERLAY_SCRIPT');
+    expect(htmlWithOverlay).toContain("type: 'ELEMENT_SELECTED'");
+    expect(htmlWithoutOverlay).not.toContain('CODESIGN_OVERLAY_SCRIPT');
+    expect(htmlWithoutOverlay).not.toContain("type: 'ELEMENT_SELECTED'");
+    expect(htmlWithoutOverlay).toContain('<base href="workspace://design-1/" />');
+    expect(htmlWithoutOverlay).toContain('OPEN-CODESIGN-PREVIEW-VIEWPORT');
+
+    const jsxSource = 'function App(){ return <main>Card</main>; }';
+    const jsxWithOverlay = buildPreviewDocument(jsxSource, {
+      path: 'App.jsx',
+      baseHref: 'workspace://design-1/',
+    });
+    const jsxWithoutOverlay = buildPreviewDocument(jsxSource, {
+      path: 'App.jsx',
+      baseHref: 'workspace://design-1/',
+      overlay: false,
+    });
+    expect(jsxWithOverlay).toContain("type: 'ELEMENT_SELECTED'");
+    expect(jsxWithOverlay).toContain('window.__codesign_hot_swap__');
+    expect(jsxWithoutOverlay).not.toContain("type: 'ELEMENT_SELECTED'");
+    expect(jsxWithoutOverlay).not.toContain('window.__codesign_hot_swap__');
+    expect(jsxWithoutOverlay).toContain('<base href="workspace://design-1/" />');
+    expect(jsxWithoutOverlay).toContain('window.Babel.transform');
+
+    const videoSource =
+      'const VIDEO_CONFIG = { width: 1280, height: 720, fps: 30, durationInFrames: 90 };\nfunction App(){ const f = useFrame(); return <main>{f}</main>; }';
+    const videoWithoutOverlay = buildPreviewDocument(videoSource, {
+      path: 'App.jsx',
+      overlay: false,
+    });
+    expect(videoWithoutOverlay).toContain('CODESIGN_VIDEO_RUNTIME');
+    expect(videoWithoutOverlay).not.toContain("type: 'ELEMENT_SELECTED'");
+    expect(videoWithoutOverlay).not.toContain('window.__codesign_hot_swap__');
+    expect(videoWithoutOverlay).not.toContain("type === 'TWEAK_UPDATE'");
   });
 });

@@ -225,7 +225,7 @@ export function mapTokensToDesignFields(files: TokenFile[]): TokenImport {
 
       switch (token.type) {
         case 'color': {
-          const color = cssColorToHex(value);
+          const color = cssColorToHex(value, { allowBareHsl: true });
           if (!color.ok) {
             unsupported(color.reason === 'alpha' ? 'color-alpha' : 'color-format');
           } else if (claim(`colors.${key}`, color.hex, origin)) {

@@ -9,7 +9,15 @@ vi.mock('@earendil-works/pi-ai', () => ({
   completeSimple: (...args: unknown[]) => completeSimpleMock(...args),
 }));
 
-import { complete, detectProviderFromKey, inferReasoning } from './index';
+import {
+  CompletionLengthError,
+  clampToThinkingLevelMap,
+  complete,
+  detectProviderFromKey,
+  expandThinkingLevelMap,
+  inferReasoning,
+  resolveAuxiliaryReasoning,
+} from './index';
 
 const MODEL: ModelRef = { provider: 'openai', modelId: 'gpt-4o' };
 
@@ -895,6 +903,116 @@ describe('complete — openai-responses strict instructions', () => {
   });
 });
 
+describe('thinkingLevelMap', () => {
+  it('expands the whitelist and marks unlisted levels unsupported', () => {
+    expect(
+      expandThinkingLevelMap({ off: 'none', low: 'low', medium: 'medium', xhigh: 'xhigh' }),
+    ).toEqual({
+      off: 'none',
+      minimal: null,
+      low: 'low',
+      medium: 'medium',
+      high: null,
+      xhigh: 'xhigh',
+    });
+  });
+
+  it('flags the synthesized model as reasoning and forwards the map to pi-ai', async () => {
+    completeSimpleMock.mockResolvedValueOnce({
+      content: [{ type: 'text', text: 'OK' }],
+      stopReason: 'stop',
+      usage: { input: 1, output: 1, cost: { total: 0 } },
+    });
+
+    await complete(
+      { provider: 'custom-ninfer', modelId: 'qwen-local' },
+      [{ role: 'user', content: 'Reply OK' }],
+      {
+        apiKey: '',
+        allowKeyless: true,
+        wire: 'openai-chat',
+        baseUrl: 'http://127.0.0.1:8090/v1',
+        reasoning: 'xhigh',
+        thinkingLevelMap: { off: 'none', low: 'low', medium: 'medium', xhigh: 'xhigh' },
+      },
+    );
+
+    const [model, , piOpts] = completeSimpleMock.mock.calls[0] as [
+      { reasoning?: boolean; thinkingLevelMap?: Record<string, string | null> },
+      unknown,
+      { reasoning?: string },
+    ];
+    expect(model.reasoning).toBe(true);
+    expect(model.thinkingLevelMap).toEqual({
+      off: 'none',
+      minimal: null,
+      low: 'low',
+      medium: 'medium',
+      high: null,
+      xhigh: 'xhigh',
+    });
+    expect(piOpts.reasoning).toBe('xhigh');
+  });
+
+  it('clamps a masked requested level before forwarding it to pi-ai', async () => {
+    completeSimpleMock.mockResolvedValueOnce({
+      content: [{ type: 'text', text: 'OK' }],
+      stopReason: 'stop',
+      usage: { input: 1, output: 1, cost: { total: 0 } },
+    });
+
+    await complete(
+      { provider: 'custom-ninfer', modelId: 'qwen-local' },
+      [{ role: 'user', content: 'Reply OK' }],
+      {
+        apiKey: '',
+        allowKeyless: true,
+        wire: 'openai-chat',
+        baseUrl: 'http://127.0.0.1:8090/v1',
+        reasoning: 'high',
+        thinkingLevelMap: { off: 'none', low: 'low', medium: 'medium', xhigh: 'xhigh' },
+      },
+    );
+
+    const piOpts = completeSimpleMock.mock.calls[0]?.[2] as { reasoning?: string };
+    expect(piOpts.reasoning).toBe('xhigh');
+  });
+});
+
+describe('clampToThinkingLevelMap', () => {
+  const map = { off: 'none', low: 'low', medium: 'medium', xhigh: 'xhigh' };
+
+  it('passes listed levels through unchanged', () => {
+    expect(clampToThinkingLevelMap('medium', map)).toBe('medium');
+    expect(clampToThinkingLevelMap('off', map)).toBe('off');
+  });
+
+  it('prefers the closest deeper level, then the closest shallower one', () => {
+    const sparse = { off: 'none', medium: 'medium', xhigh: 'xhigh' };
+    expect(clampToThinkingLevelMap('minimal', sparse)).toBe('medium');
+    expect(clampToThinkingLevelMap('low', sparse)).toBe('medium');
+    expect(clampToThinkingLevelMap('high', map)).toBe('xhigh');
+  });
+
+  it('falls back to the closest shallower level when nothing deeper is listed', () => {
+    const shallow = { off: 'none', low: 'low', medium: 'medium' };
+    expect(clampToThinkingLevelMap('high', shallow)).toBe('medium');
+    expect(clampToThinkingLevelMap('xhigh', shallow)).toBe('medium');
+  });
+
+  it('never escalates off, even when the map omits it', () => {
+    expect(clampToThinkingLevelMap('off', { low: 'low' })).toBe('off');
+  });
+
+  it('clamps to off when an explicit whitelist lists no levels', () => {
+    expect(clampToThinkingLevelMap('high', {})).toBe('off');
+  });
+
+  it('passes the level through untouched when no map is configured', () => {
+    expect(clampToThinkingLevelMap('high', undefined)).toBe('high');
+  });
+});
+
 describe('inferReasoning', () => {
   it('returns false for Qwen DashScope via openai-chat (#183)', () => {
     expect(
@@ -999,5 +1117,374 @@ describe('inferReasoning', () => {
     expect(inferReasoning('openai-chat', 'glm-4.6v', 'https://open.bigmodel.cn/api/paas/v4')).toBe(
       false,
     );
+    expect(
+      inferReasoning(
+        'openai-chat',
+        'qwen3-32b',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      ),
+    ).toBe(false);
+    expect(
+      inferReasoning(
+        'openai-chat',
+        'qwen/qwen3-30b-a3b-instruct-2507',
+        'https://my-proxy.example/v1',
+      ),
+    ).toBe(false);
+    expect(
+      inferReasoning('openai-chat', 'deepseek-r1', 'https://api.deepinfra.com/v1/openai'),
+    ).toBe(false);
+  });
+
+  it('returns true for MiniMax M2 on OpenRouter and unprefixed reasoning models on openai-chat gateways', () => {
+    expect(
+      inferReasoning('openai-chat', 'minimax/minimax-m2', 'https://openrouter.ai/api/v1'),
+    ).toBe(true);
+    expect(
+      inferReasoning('openai-chat', 'minimax/minimax-m2.7', 'https://openrouter.ai/api/v1'),
+    ).toBe(true);
+    expect(inferReasoning('openai-chat', 'deepseek-reasoner', 'https://api.deepseek.com/v1')).toBe(
+      true,
+    );
+    expect(inferReasoning('openai-chat', 'deepseek-r1', 'https://my-proxy.example/v1')).toBe(true);
+    expect(
+      inferReasoning(
+        'openai-chat',
+        'gemini-2.5-pro',
+        'https://generativelanguage.googleapis.com/v1beta/openai',
+      ),
+    ).toBe(true);
+    expect(inferReasoning('openai-chat', 'claude-3.7-sonnet', 'https://my-proxy.example/v1')).toBe(
+      true,
+    );
+    expect(inferReasoning('openai-chat', 'grok-3-mini', 'https://my-proxy.example/v1')).toBe(true);
+    expect(inferReasoning('openai-chat', 'qwen3-235b-a22b', 'https://my-proxy.example/v1')).toBe(
+      true,
+    );
+  });
+});
+
+describe('resolveAuxiliaryReasoning', () => {
+  it('handles gpt-6-astra required reasoning, prefers mapped low, and flags incompatible explicit off / off-only / empty maps on Responses', () => {
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-6-astra',
+        api: 'openai-responses',
+        reasoningSupported: true,
+      }),
+    ).toEqual({ reasoning: 'low', effectiveReasoning: 'low', reasoningActive: true });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'openai/gpt-6-astra',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+      }),
+    ).toEqual({ reasoning: 'low', effectiveReasoning: 'low', reasoningActive: true });
+
+    // Prefer the required default ('low') over 'minimal' when both are mapped.
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-6-astra',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+        thinkingLevelMap: { minimal: 'minimal', low: 'low', high: 'high' },
+      }),
+    ).toEqual({ reasoning: 'low', effectiveReasoning: 'low', reasoningActive: true });
+
+    // Explicit off, off-only, and empty maps on Responses are flagged incompatible instead of silently escalating or sending none.
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-6-astra',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        requestedReasoning: 'off',
+      }),
+    ).toMatchObject({
+      reasoning: undefined,
+      effectiveReasoning: 'off',
+      reasoningActive: false,
+      incompatibleReason: expect.stringContaining('gpt-6-astra'),
+    });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-6-astra',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+        thinkingLevelMap: { off: 'none' },
+      }),
+    ).toMatchObject({
+      reasoning: undefined,
+      effectiveReasoning: 'off',
+      reasoningActive: false,
+      incompatibleReason: expect.stringContaining('thinkingLevelMap'),
+    });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-6-astra',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        thinkingLevelMap: {},
+      }),
+    ).toMatchObject({
+      reasoning: undefined,
+      effectiveReasoning: 'off',
+      reasoningActive: false,
+      incompatibleReason: expect.stringContaining('thinkingLevelMap'),
+    });
+  });
+
+  it('prefers supported off on sparse maps before escalating above low, while picking minimal/medium when off is absent', () => {
+    for (const requestedReasoning of [undefined, 'low', 'high'] as const) {
+      expect(
+        resolveAuxiliaryReasoning({
+          modelId: 'gpt-5.4',
+          api: 'openai-responses',
+          reasoningSupported: true,
+          requestedReasoning,
+          thinkingLevelMap: { off: 'none', high: 'high' },
+        }),
+      ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+
+      expect(
+        resolveAuxiliaryReasoning({
+          modelId: 'gpt-5.4',
+          api: 'openai-responses',
+          reasoningSupported: true,
+          requestedReasoning,
+          thinkingLevelMap: { off: 'none', xhigh: 'xhigh' },
+        }),
+      ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+    }
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-5.4',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        thinkingLevelMap: { off: 'none', low: 'low', high: 'high' },
+      }),
+    ).toEqual({ reasoning: 'low', effectiveReasoning: 'low', reasoningActive: true });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-5.4',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+        thinkingLevelMap: { minimal: 'minimal', high: 'high' },
+      }),
+    ).toEqual({ reasoning: 'minimal', effectiveReasoning: 'minimal', reasoningActive: true });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-5.4',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+        thinkingLevelMap: { medium: 'medium', high: 'high' },
+      }),
+    ).toEqual({ reasoning: 'medium', effectiveReasoning: 'medium', reasoningActive: true });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-5.4',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+        thinkingLevelMap: {},
+      }),
+    ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+  });
+
+  it('clamps catalog partial thinkingLevelMap so effectiveReasoning agrees with the clamped wire effort', () => {
+    // Models like gpt-5.5-pro mark off/minimal/low null while leaving medium/high/xhigh supported.
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-5.5-pro',
+        api: 'openai-responses',
+        reasoningSupported: true,
+        catalogThinkingLevelMap: { off: null, minimal: null, low: null },
+      }),
+    ).toEqual({ reasoning: 'medium', effectiveReasoning: 'medium', reasoningActive: true });
+  });
+
+  it('disables optional native thinking on Anthropic Messages and native Google, while respecting transport differences', () => {
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'claude-sonnet-4-6',
+        api: 'anthropic-messages',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+      }),
+    ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+
+    // Proxy whitelist excluding off preserves shallowest legal tier when requested.
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'claude-sonnet-4-6',
+        api: 'anthropic-messages',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+        thinkingLevelMap: { medium: 'medium', high: 'high' },
+      }),
+    ).toEqual({ reasoning: 'medium', effectiveReasoning: 'medium', reasoningActive: true });
+
+    // Same Claude model on an OpenAI-compatible gateway uses the gateway transport policy.
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'claude-sonnet-4-6',
+        api: 'openai-completions',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+      }),
+    ).toEqual({ reasoning: 'low', effectiveReasoning: 'low', reasoningActive: true });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gemini-2.5-pro',
+        api: 'google-generative-ai',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+      }),
+    ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+
+    // Gemini on OpenAI-compat preset without reasoning support stays off.
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gemini-2.5-pro',
+        api: 'openai-completions',
+        reasoningSupported: false,
+      }),
+    ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+  });
+
+  it('explicitly requests low on OpenAI o3/gpt-5/Codex routes, omits on non-reasoning and DeepInfra, and preserves unset on unknown routes', () => {
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'o3',
+        api: 'openai-completions',
+        reasoningSupported: true,
+      }),
+    ).toEqual({ reasoning: 'low', effectiveReasoning: 'low', reasoningActive: true });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-5.4',
+        api: 'openai-codex-responses',
+        reasoningSupported: true,
+        requestedReasoning: 'xhigh',
+      }),
+    ).toEqual({ reasoning: 'low', effectiveReasoning: 'low', reasoningActive: true });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'gpt-4o',
+        api: 'openai-completions',
+        reasoningSupported: false,
+        requestedReasoning: 'high',
+      }),
+    ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'deepseek-r1',
+        api: 'openai-completions',
+        reasoningSupported: true,
+        requestedReasoning: 'high',
+        compat: { supportsReasoningEffort: false },
+      }),
+    ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+
+    expect(
+      resolveAuxiliaryReasoning({
+        modelId: 'anthropic/claude-sonnet-4',
+        api: 'openai-completions',
+        reasoningSupported: true,
+      }),
+    ).toEqual({ reasoning: undefined, effectiveReasoning: 'off', reasoningActive: false });
+  });
+
+  it('complete({ auxiliary: true }) applies provider-aware policy, rejects incompatible Astra off before transport, and propagates metadata on CompletionLengthError', async () => {
+    getModelMock.mockReturnValueOnce({
+      id: 'claude-sonnet-4-6',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      reasoning: true,
+      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    });
+    completeSimpleMock.mockResolvedValueOnce({
+      content: [{ type: 'text', text: 'Short Title' }],
+      stopReason: 'stop',
+      usage: { input: 20, output: 5, cost: { total: 0.0001 } },
+    });
+
+    const anthropicRes = await complete(
+      { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      [{ role: 'user', content: 'hi' }],
+      { apiKey: 'sk-ant', reasoning: 'high', auxiliary: true },
+    );
+    expect(completeSimpleMock.mock.calls[0]?.[2].reasoning).toBeUndefined();
+    expect(anthropicRes).toMatchObject({
+      content: 'Short Title',
+      effectiveReasoning: 'off',
+      costKnown: true,
+      api: 'anthropic-messages',
+    });
+
+    // Synthesized custom Responses endpoint with sparse map picks minimal and marks costKnown=false.
+    getModelMock.mockReturnValueOnce(undefined);
+    completeSimpleMock.mockResolvedValueOnce({
+      content: [{ type: 'text', text: '' }],
+      stopReason: 'length',
+      usage: { input: 40, output: 200, cost: { total: 0 } },
+    });
+
+    let caught: unknown;
+    try {
+      await complete(
+        { provider: 'custom', modelId: 'gpt-5.4' },
+        [{ role: 'user', content: 'hi' }],
+        {
+          apiKey: 'sk-test',
+          baseUrl: 'https://relay.example/v1',
+          wire: 'openai-responses',
+          reasoning: 'high',
+          thinkingLevelMap: { minimal: 'minimal', high: 'high' },
+          maxTokens: 200,
+          auxiliary: true,
+        },
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(completeSimpleMock.mock.calls[1]?.[2].reasoning).toBe('minimal');
+    expect(caught).toBeInstanceOf(CompletionLengthError);
+    expect((caught as CompletionLengthError).usage).toEqual({
+      inputTokens: 40,
+      outputTokens: 200,
+      costUsd: 0,
+      effectiveReasoning: 'minimal',
+      costKnown: false,
+      api: 'openai-responses',
+    });
+
+    // Astra explicit off on Responses fails cleanly BEFORE calling pi.completeSimple.
+    getModelMock.mockReturnValueOnce(undefined);
+    await expect(
+      complete({ provider: 'custom', modelId: 'gpt-6-astra' }, [{ role: 'user', content: 'hi' }], {
+        apiKey: 'sk-test',
+        baseUrl: 'https://relay.example/v1',
+        wire: 'openai-responses',
+        reasoning: 'off',
+        auxiliary: true,
+      }),
+    ).rejects.toThrow(/gpt-6-astra/);
+    expect(completeSimpleMock).toHaveBeenCalledTimes(2);
   });
 });

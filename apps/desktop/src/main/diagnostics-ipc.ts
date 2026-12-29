@@ -13,8 +13,9 @@
  *   diagnostics:v1:reportEvent    — build bundle + return GH issue URL + markdown
  */
 
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join, sep as pathSep } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import {
   type ActionTimelineEntry,
   CodesignError,
@@ -825,24 +826,57 @@ export function registerDiagnosticsIpc(db: Database | null): void {
         'IPC_BAD_INPUT',
       );
     }
-    // Renderer can only reveal paths the app itself produces: config files,
-    // log files, and diagnostic bundles saved to Downloads. Without this gate
-    // a compromised renderer could point Finder/Explorer at `/etc/shadow` or
-    // `~/.ssh/id_rsa`.
-    const target = raw;
-    const allowedRoots = [configDir(), logsDir(), app.getPath('downloads')];
-    const isAllowed = allowedRoots.some((root) => {
-      if (!root) return false;
-      if (target === root) return true;
-      return target.startsWith(`${root}${pathSep}`) || target.startsWith(`${root}/`);
-    });
-    if (!isAllowed) {
+    const trimmed = raw.trim();
+    if (!isAbsolute(trimmed)) {
       throw new CodesignError(
         'diagnostics:v1:showItemInFolder path outside allowlist',
         'IPC_BAD_INPUT',
       );
     }
-    shell.showItemInFolder(target);
+    // Renderer can only reveal paths the app itself produces: config files,
+    // log files, and diagnostic bundles saved to Downloads. Normalize with
+    // path.resolve (blocking `..` traversal) and verify canonical realpath
+    // when the target exists on disk (blocking symlink escapes).
+    const isSameOrInside = (candidate: string, root: string): boolean => {
+      const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+      const normRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+      const rel = relative(normRoot, normCandidate);
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    };
+    const resolvedTarget = resolve(trimmed);
+    const allowedRoots = [configDir(), logsDir(), app.getPath('downloads')]
+      .filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
+      .map((root) => resolve(root));
+    const isLexicallyAllowed = allowedRoots.some((root) => isSameOrInside(resolvedTarget, root));
+    if (!isLexicallyAllowed) {
+      throw new CodesignError(
+        'diagnostics:v1:showItemInFolder path outside allowlist',
+        'IPC_BAD_INPUT',
+      );
+    }
+    let revealTarget = resolvedTarget;
+    try {
+      const realTarget = realpathSync(resolvedTarget);
+      const isCanonicallyAllowed = allowedRoots.some((root) => {
+        let realRoot = root;
+        try {
+          realRoot = realpathSync(root);
+        } catch {
+          /* root may not exist yet in synthetic tests */
+        }
+        return isSameOrInside(realTarget, realRoot);
+      });
+      if (!isCanonicallyAllowed) {
+        throw new CodesignError(
+          'diagnostics:v1:showItemInFolder path outside allowlist',
+          'IPC_BAD_INPUT',
+        );
+      }
+      revealTarget = realTarget;
+    } catch (err) {
+      if (err instanceof CodesignError) throw err;
+    }
+    shell.showItemInFolder(revealTarget);
   });
 
   ipcMain.handle('diagnostics:v1:listEvents', (_e: unknown, raw: unknown): ListEventsResult => {

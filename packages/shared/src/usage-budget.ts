@@ -3,13 +3,21 @@ export interface UsageRecord {
   startedAt: number;
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number | undefined;
+  cacheWriteTokens?: number | undefined;
   costUsd: number;
 }
 
 export interface UsageTotals {
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number | undefined;
+  cacheWriteTokens?: number | undefined;
   costUsd: number;
+}
+
+function finiteNonNegative(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
 export interface UsageBudget {
@@ -37,9 +45,13 @@ function startOfLocalWeek(now: number): number {
 }
 
 function add(total: UsageTotals, record: UsageRecord): void {
-  total.inputTokens += record.inputTokens;
-  total.outputTokens += record.outputTokens;
-  total.costUsd += record.costUsd;
+  total.inputTokens += finiteNonNegative(record.inputTokens);
+  total.outputTokens += finiteNonNegative(record.outputTokens);
+  const cacheRead = finiteNonNegative(record.cacheReadTokens);
+  const cacheWrite = finiteNonNegative(record.cacheWriteTokens);
+  if (cacheRead > 0) total.cacheReadTokens = (total.cacheReadTokens ?? 0) + cacheRead;
+  if (cacheWrite > 0) total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + cacheWrite;
+  total.costUsd += finiteNonNegative(record.costUsd);
 }
 
 export function summarizeUsageBudget(
@@ -60,6 +72,37 @@ export function summarizeUsageBudget(
     if (record.startedAt >= dayStart) add(today, record);
   }
   return { design, today, week };
+}
+
+export function totalInputUsageTokens(
+  usage: Pick<UsageTotals, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
+): number {
+  return (
+    finiteNonNegative(usage.inputTokens) +
+    finiteNonNegative(usage.cacheReadTokens) +
+    finiteNonNegative(usage.cacheWriteTokens)
+  );
+}
+
+export function totalUsageTokens(
+  usage: Pick<UsageTotals, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
+): number {
+  return totalInputUsageTokens(usage) + finiteNonNegative(usage.outputTokens);
+}
+
+/** Fraction in [0, 1] of total input tokens served from prompt cache, or null when no cache read occurred. */
+export function usageCacheHitRate(
+  usage: Pick<UsageTotals, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
+): number | null {
+  const cacheRead = finiteNonNegative(usage.cacheReadTokens);
+  if (cacheRead <= 0) return null;
+  const totalInput = totalInputUsageTokens(usage);
+  return totalInput > 0 ? Math.min(1, cacheRead / totalInput) : null;
+}
+
+export function formatUsageCacheHitRate(rate: number): string {
+  const clamped = Number.isFinite(rate) ? Math.max(0, Math.min(1, rate)) : 0;
+  return `${Math.round(clamped * 100)}%`;
 }
 
 export function formatUsageTokens(value: number): string {

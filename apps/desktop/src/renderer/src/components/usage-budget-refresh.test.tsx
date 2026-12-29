@@ -8,7 +8,7 @@ import { useCodesignStore } from '../store';
 import { useDesignUsageBudget } from './usage-budget-refresh';
 
 const initialDesignId = useCodesignStore.getState().currentDesignId;
-const initialLastUsage = useCodesignStore.getState().lastUsage;
+const initialUsageRefreshVersion = useCodesignStore.getState().usageRefreshVersion;
 const initialSettled = useCodesignStore.getState().settledGenerationIds;
 
 function budget(todayTokens: number): UsageBudgetResult {
@@ -48,7 +48,7 @@ describe('useDesignUsageBudget', () => {
     root = createRoot(container);
     useCodesignStore.setState({
       currentDesignId: 'design-a',
-      lastUsage: null,
+      usageRefreshVersion: 0,
       settledGenerationIds: new Set(),
     });
   });
@@ -58,7 +58,7 @@ describe('useDesignUsageBudget', () => {
     container.remove();
     useCodesignStore.setState({
       currentDesignId: initialDesignId,
-      lastUsage: initialLastUsage,
+      usageRefreshVersion: initialUsageRefreshVersion,
       settledGenerationIds: initialSettled,
     });
     Reflect.deleteProperty(window, 'codesign');
@@ -76,8 +76,12 @@ describe('useDesignUsageBudget', () => {
     return container.querySelector('output')?.textContent ?? '';
   }
 
-  it('refetches after a cancelled run settles without changing lastUsage', async () => {
-    const usageBudget = vi.fn().mockResolvedValueOnce(budget(1)).mockResolvedValueOnce(budget(4));
+  it('refetches after a cancelled run settles and when live turn usage updates', async () => {
+    const usageBudget = vi
+      .fn()
+      .mockResolvedValueOnce(budget(1))
+      .mockResolvedValueOnce(budget(4))
+      .mockResolvedValueOnce(budget(9));
     Object.defineProperty(window, 'codesign', { configurable: true, value: { usageBudget } });
 
     await act(async () => {
@@ -93,10 +97,19 @@ describe('useDesignUsageBudget', () => {
     });
     await flush();
 
-    expect(useCodesignStore.getState().lastUsage).toBeNull();
     expect(usageBudget).toHaveBeenCalledTimes(2);
     expect(usageBudget).toHaveBeenNthCalledWith(2, 'design-a');
     expect(shown()).toBe('4');
+
+    await act(async () => {
+      useCodesignStore.setState((state) => ({
+        usageRefreshVersion: state.usageRefreshVersion + 1,
+      }));
+    });
+    await flush();
+
+    expect(usageBudget).toHaveBeenCalledTimes(3);
+    expect(shown()).toBe('9');
   });
 
   it('refetches at the next local midnight and the Monday that starts the week', async () => {
@@ -124,7 +137,6 @@ describe('useDesignUsageBudget', () => {
     });
     await flush();
     expect(new Date(Date.now()).getDay()).toBe(1);
-    expect(useCodesignStore.getState().lastUsage).toBeNull();
     expect(usageBudget).toHaveBeenCalledTimes(3);
     expect(shown()).toBe('3');
   });

@@ -1,9 +1,20 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import path_module from 'node:path';
-import type { AttachmentContext, CoreLogger, GenerateImageAssetRequest } from '@open-codesign/core';
+import type {
+  AttachmentContext,
+  CoreLogger,
+  GenerateImageAssetRequest,
+  TextEditorImageViewResult,
+} from '@open-codesign/core';
 import { CodesignError, DEFAULT_SOURCE_ENTRY, LEGACY_SOURCE_ENTRY } from '@open-codesign/shared';
 import { withWorkspaceFileWriter } from '@open-codesign/shared/workspace-file-lock';
 import type { AgentStreamEvent } from '../../preload/index';
+import {
+  encodeValidatedWorkspaceImage,
+  readImageDimensions,
+  sniffVisualImageMimeType,
+} from '../image-resize';
+import type { ReferenceOverlay } from '../reference-overlay';
 import {
   type Database,
   getDesign,
@@ -18,6 +29,21 @@ import {
   isIgnoredWorkspacePath,
   resolveSafeWorkspaceChildPath,
 } from '../workspace-reader';
+
+function canonicalFilePath(raw: string): string {
+  const normalized = normalizeDesignFilePath(raw);
+  const parts = normalized.split('/');
+  if (!parts.includes('.')) return normalized;
+  // Removing a leading dot can expose a drive path such as ./C:/file.
+  return normalizeDesignFilePath(parts.filter((part) => part !== '.').join('/'));
+}
+
+function workspaceConflict(): CodesignError {
+  return new CodesignError(
+    'Workspace file changed before the edit could be saved. View its current source and retry.',
+    'IPC_CONFLICT',
+  );
+}
 
 function escapeRegExp(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -68,12 +94,36 @@ interface CreateRuntimeTextEditorFsOptions {
   designId: string | null;
   previousSource: string | null;
   initialFiles?: ReadonlyArray<{ file: string; contents: string }>;
+  /** Safe workspace-relative image paths discovered on disk (e.g. `references/*.png`, `assets/*.png`). */
+  workspaceImagePaths?: ReadonlyArray<string> | undefined;
+  /** Isolated per-run read-only overlay for paged extracted references (never enters `fsMap`). */
+  referenceOverlay?: ReferenceOverlay | undefined;
   attachments?: ReadonlyArray<AttachmentContext> | undefined;
   sendEvent: (event: AgentStreamEvent) => void;
   logger: Pick<CoreLogger, 'error'>;
   frames?: ReadonlyArray<readonly [string, string]>;
   designSkills?: ReadonlyArray<readonly [string, string]>;
   signal?: AbortSignal;
+}
+
+const MAX_WORKSPACE_IMAGE_READ_BYTES = 10_000_000;
+const METADATA_HEADER_READ_BYTES = 64 * 1024;
+export const WORKSPACE_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+
+function decodeImageDataUrl(dataUrl: string, maxDecodedBytes?: number): Buffer | null {
+  const match = /^data:image\/[^;,]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match?.[1]) return null;
+  try {
+    const rawBase64 = match[1].replace(/\s+/g, '');
+    if (maxDecodedBytes !== undefined) {
+      const maxChars = Math.ceil((maxDecodedBytes * 4) / 3);
+      const prefix = rawBase64.slice(0, maxChars - (maxChars % 4));
+      return Buffer.from(prefix, 'base64');
+    }
+    return Buffer.from(rawBase64, 'base64');
+  } catch {
+    return null;
+  }
 }
 
 function dataUrlByteLength(dataUrl: string): number {
@@ -96,8 +146,7 @@ function attachmentViewContent(attachment: AttachmentContext): string | null {
     `Size: ${dataUrlByteLength(attachment.imageDataUrl)} bytes`,
     '',
     'This is a user-provided reference image. Use it only as visual reference material.',
-    'Data URL:',
-    attachment.imageDataUrl,
+    'Image bytes are omitted from text view to protect the context budget; inspect the visual attachment directly when supported or reference this path as needed.',
   ].join('\n');
 }
 
@@ -114,6 +163,8 @@ export function createRuntimeTextEditorFs({
   designId,
   previousSource,
   initialFiles = [],
+  workspaceImagePaths = [],
+  referenceOverlay,
   attachments = [],
   sendEvent,
   logger,
@@ -123,24 +174,39 @@ export function createRuntimeTextEditorFs({
 }: CreateRuntimeTextEditorFsOptions) {
   const baseCtx = { designId: designId ?? '', generationId } as const;
   const fsMap = new Map<string, string>();
+  const externalRevisions = new Map<string, number>();
+  const attachmentImageDataUrls = new Map<string, string>();
+  const syntheticSourcePng = { active: false };
+  const knownDiskImagePaths = [
+    ...new Set(
+      workspaceImagePaths
+        .map((p) => canonicalFilePath(p))
+        .filter((p) => WORKSPACE_IMAGE_EXT_RE.test(p) && !isIgnoredWorkspacePath(p)),
+    ),
+  ].sort();
   for (const [name, content] of frames) {
-    fsMap.set(`frames/${name}`, content);
+    fsMap.set(canonicalFilePath(`frames/${name}`), content);
   }
   for (const [name, content] of designSkills) {
-    fsMap.set(`skills/${name}`, content);
+    fsMap.set(canonicalFilePath(`skills/${name}`), content);
   }
   for (const file of initialFiles) {
-    fsMap.set(normalizeDesignFilePath(file.file), file.contents);
+    fsMap.set(canonicalFilePath(file.file), file.contents);
   }
   for (const attachment of attachments) {
     const content = attachmentViewContent(attachment);
     if (content === null) continue;
-    fsMap.set(normalizeDesignFilePath(attachment.path), content);
+    const normalizedPath = canonicalFilePath(attachment.path);
+    fsMap.set(normalizedPath, content);
+    if (attachment.imageDataUrl) {
+      attachmentImageDataUrls.set(normalizedPath, attachment.imageDataUrl);
+    }
   }
   const sourceImageDataUrl = firstImageAttachmentDataUrl(attachments);
   const currentSourcePng = fsMap.get('source.png');
   if (sourceImageDataUrl !== null && currentSourcePng?.startsWith('data:') !== true) {
     fsMap.set('source.png', sourceImageDataUrl);
+    syntheticSourcePng.active = true;
   }
   if (
     previousSource &&
@@ -194,23 +260,20 @@ export function createRuntimeTextEditorFs({
     expectedContent?: string,
   ): Promise<string> {
     signal?.throwIfAborted();
-    const normalizedPath = normalizeDesignFilePath(filePath);
-    assertWorkspacePathVisible(normalizedPath);
-    const writeContent = prepareWorkspaceWriteContent(normalizedPath, content);
+    assertWorkspacePathVisible(filePath);
+    const writeContent = prepareWorkspaceWriteContent(filePath, content);
     if (designId === null || db === null) return writeContent.storedContent;
     try {
-      await withResolvedWorkspace(normalizedPath, async (_workspacePath, destinationPath) => {
+      await withResolvedWorkspace(filePath, async (_workspacePath, destinationPath) => {
         try {
           await withWorkspaceFileWriter(destinationPath, async () => {
             signal?.throwIfAborted();
             if (expectedContent !== undefined) {
               const currentContent = await readFile(destinationPath, 'utf8');
               if (currentContent !== expectedContent) {
-                fsMap.set(normalizedPath, currentContent);
-                throw new CodesignError(
-                  'Workspace file changed before the edit could be saved. View its current source and retry.',
-                  'IPC_CONFLICT',
-                );
+                fsMap.set(filePath, currentContent);
+                externalRevisions.set(filePath, (externalRevisions.get(filePath) ?? 0) + 1);
+                throw workspaceConflict();
               }
             }
             await mkdir(path_module.dirname(destinationPath), { recursive: true });
@@ -251,7 +314,7 @@ export function createRuntimeTextEditorFs({
       throw new Error(`Workspace write-through failed for ${filePath}: ${message}`);
     }
 
-    upsertDesignFile(db, designId, normalizedPath, writeContent.storedContent);
+    upsertDesignFile(db, designId, filePath, writeContent.storedContent);
     return writeContent.storedContent;
   }
 
@@ -259,7 +322,7 @@ export function createRuntimeTextEditorFs({
     filePath: string,
     absolutePath?: string,
   ): Promise<{ path: string; content: string }> {
-    const normalizedPath = normalizeDesignFilePath(filePath);
+    const normalizedPath = canonicalFilePath(filePath);
     assertWorkspacePathVisible(normalizedPath);
     const sourcePath = absolutePath;
     let content: string;
@@ -279,49 +342,258 @@ export function createRuntimeTextEditorFs({
     return { path: normalizedPath, content };
   }
 
+  const mutationQueues = new Map<string, Promise<void>>();
+
+  function withFileMutation<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = mutationQueues.get(key) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    mutationQueues.set(key, tail);
+    void tail.finally(() => {
+      if (mutationQueues.get(key) === tail) mutationQueues.delete(key);
+    });
+    return result;
+  }
+
+  async function saveFile(path: string, content: string, expectedContent?: string) {
+    const persisted = await persistMutation(path, content, expectedContent);
+    fsMap.set(path, persisted);
+    emitFsUpdated(path, persisted);
+    emitSourceIfAssetChanged(path);
+    return { path };
+  }
+
+  async function editFile(filePath: string, edit: (current: string, path: string) => string) {
+    const path = canonicalFilePath(filePath);
+    // Queued edits can build on earlier local edits, but not on a conflict refresh.
+    const revision = externalRevisions.get(path);
+    return withFileMutation(path, async () => {
+      if (externalRevisions.get(path) !== revision) throw workspaceConflict();
+      const current = fsMap.get(path);
+      if (current === undefined) throw new Error(`File not found: ${path}`);
+      return saveFile(path, edit(current, path), current);
+    });
+  }
+
+  async function loadValidatedImage(
+    rawPath: string,
+    opts?: { metadataOnly?: boolean },
+  ): Promise<TextEditorImageViewResult | null> {
+    const trimmed = rawPath.trim();
+    if (trimmed === '.' || trimmed === '') return null;
+    const normalizedPath = canonicalFilePath(trimmed);
+    if (isIgnoredWorkspacePath(normalizedPath)) return null;
+
+    // Keep synthetic `source.png` parity sentinel isolated from general visual viewing
+    // unless an actual `source.png` exists on disk.
+    if (
+      normalizedPath === 'source.png' &&
+      syntheticSourcePng.active &&
+      !knownDiskImagePaths.includes('source.png')
+    ) {
+      return null;
+    }
+
+    const encodeBuffer = (
+      buffer: Buffer,
+      exactBytes = buffer.length,
+    ): TextEditorImageViewResult => {
+      if (opts?.metadataOnly) {
+        const mimeType = sniffVisualImageMimeType(buffer);
+        if (mimeType === null) {
+          return {
+            mimeType: 'application/octet-stream',
+            base64: '',
+            bytes: exactBytes,
+            invalidReason: 'Unrecognized or unsupported image format',
+          };
+        }
+        const dims = readImageDimensions(buffer);
+        return {
+          mimeType,
+          base64: '',
+          bytes: exactBytes,
+          ...(dims ? { width: dims.width, height: dims.height } : {}),
+        };
+      }
+      const validated = encodeValidatedWorkspaceImage(buffer);
+      if (!validated.ok) {
+        return {
+          mimeType: sniffVisualImageMimeType(buffer) ?? 'application/octet-stream',
+          base64: '',
+          bytes: exactBytes,
+          invalidReason: validated.reason,
+        };
+      }
+      return validated.image;
+    };
+
+    // 1) In-memory generated/stored image asset (`assets/*.png`) or current-turn attachment image.
+    const inMemoryDataUrl =
+      attachmentImageDataUrls.get(normalizedPath) ??
+      (fsMap.get(normalizedPath)?.startsWith('data:image/')
+        ? fsMap.get(normalizedPath)
+        : undefined);
+    if (inMemoryDataUrl !== undefined) {
+      const exactBytes = dataUrlByteLength(inMemoryDataUrl);
+      if (opts?.metadataOnly) {
+        const headerBuf = decodeImageDataUrl(inMemoryDataUrl, METADATA_HEADER_READ_BYTES);
+        if (headerBuf === null) {
+          return {
+            mimeType: 'application/octet-stream',
+            base64: '',
+            bytes: 0,
+            invalidReason: 'Invalid in-memory image data URL',
+          };
+        }
+        const meta = encodeBuffer(headerBuf, exactBytes);
+        if (
+          meta.invalidReason !== undefined ||
+          (meta.width !== undefined && meta.height !== undefined) ||
+          exactBytes <= METADATA_HEADER_READ_BYTES
+        ) {
+          return meta;
+        }
+      }
+      const buf = decodeImageDataUrl(inMemoryDataUrl);
+      if (buf === null) {
+        return {
+          mimeType: 'application/octet-stream',
+          base64: '',
+          bytes: 0,
+          invalidReason: 'Invalid in-memory image data URL',
+        };
+      }
+      return encodeBuffer(buf, exactBytes);
+    }
+
+    // 2) Real workspace image file on disk (`references/*`, `assets/*`, etc.).
+    if (designId === null || db === null) return null;
+    if (!WORKSPACE_IMAGE_EXT_RE.test(normalizedPath)) return null;
+
+    try {
+      assertWorkspacePathVisible(normalizedPath);
+    } catch {
+      return null;
+    }
+
+    try {
+      const diskResult = await withResolvedWorkspace(normalizedPath, async (_root, absPath) => {
+        const info = await lstat(absPath);
+        if (!info.isFile()) {
+          return {
+            invalidReason: 'Path is not a regular file (symlinks and directories are not allowed)',
+          } as const;
+        }
+        if (info.size > MAX_WORKSPACE_IMAGE_READ_BYTES) {
+          return {
+            invalidReason: `Image exceeds ${Math.round(MAX_WORKSPACE_IMAGE_READ_BYTES / 1_000_000)}MB inspection limit`,
+          } as const;
+        }
+        if (opts?.metadataOnly && info.size > METADATA_HEADER_READ_BYTES) {
+          const handle = await open(absPath, 'r');
+          try {
+            const probe = Buffer.allocUnsafe(METADATA_HEADER_READ_BYTES);
+            const { bytesRead } = await handle.read(probe, 0, METADATA_HEADER_READ_BYTES, 0);
+            const headerSlice = probe.subarray(0, bytesRead);
+            const sniffed = sniffVisualImageMimeType(headerSlice);
+            if (sniffed === null || readImageDimensions(headerSlice) !== null) {
+              return { buf: headerSlice, exactBytes: info.size } as const;
+            }
+          } finally {
+            await handle.close();
+          }
+        }
+        const buf = await readFile(absPath);
+        return { buf, exactBytes: info.size } as const;
+      });
+      if ('invalidReason' in diskResult) {
+        return {
+          mimeType: 'application/octet-stream',
+          base64: '',
+          bytes: 0,
+          invalidReason: diskResult.invalidReason,
+        };
+      }
+      return encodeBuffer(diskResult.buf, diskResult.exactBytes);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      return {
+        mimeType: 'application/octet-stream',
+        base64: '',
+        bytes: 0,
+        invalidReason: 'Failed to read workspace image',
+      };
+    }
+  }
+
   const fs = {
     view(path: string) {
-      const content = fsMap.get(path);
+      const trimmed = path.trim();
+      if (trimmed === '.' || trimmed === '') return null;
+      const content = fsMap.get(canonicalFilePath(trimmed));
       if (content === undefined) return null;
       return { content, numLines: content.split('\n').length };
     },
-    async create(path: string, content: string) {
-      const persisted = await persistMutation(path, content);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+    viewImage(path: string, opts?: { metadataOnly?: boolean }) {
+      return loadValidatedImage(path, opts);
     },
-    async strReplace(path: string, oldStr: string, newStr: string) {
-      const current = fsMap.get(path);
-      if (current === undefined) throw new Error(`File not found: ${path}`);
-      const idx = current.indexOf(oldStr);
-      if (idx === -1) throw new Error(`old_str not found in ${path}`);
-      if (current.indexOf(oldStr, idx + oldStr.length) !== -1) {
-        throw new Error(`old_str is ambiguous in ${path}; provide more context`);
+    listReferenceImages() {
+      const refs = new Set<string>();
+      for (const p of knownDiskImagePaths) {
+        if (p.startsWith('references/') || p.startsWith('assets/')) refs.add(p);
       }
-      const next = current.slice(0, idx) + newStr + current.slice(idx + oldStr.length);
-      const persisted = await persistMutation(path, next, current);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+      for (const p of fsMap.keys()) {
+        if (
+          (p.startsWith('assets/') || p.startsWith('references/')) &&
+          WORKSPACE_IMAGE_EXT_RE.test(p) &&
+          !isIgnoredWorkspacePath(p)
+        ) {
+          refs.add(p);
+        }
+      }
+      return [...refs].sort();
     },
-    async insert(path: string, line: number, text: string) {
-      const current = fsMap.get(path);
-      if (current === undefined) throw new Error(`File not found: ${path}`);
-      const lines = current.split('\n');
-      const clamped = Math.max(0, Math.min(line, lines.length));
-      lines.splice(clamped, 0, text);
-      const next = lines.join('\n');
-      const persisted = await persistMutation(path, next, current);
-      fsMap.set(path, persisted);
-      emitFsUpdated(path, persisted);
-      emitSourceIfAssetChanged(path);
-      return { path };
+    ...(referenceOverlay
+      ? {
+          readVirtualPage: (path: string, viewRange?: [number, number]) =>
+            referenceOverlay.readVirtualPage(path, viewRange),
+          isReadOnlyPath: (path: string) => referenceOverlay.isReadOnlyPath(path),
+          listVirtualDir: (dir: string) => referenceOverlay.listEditorDir(dir),
+        }
+      : {}),
+    async create(filePath: string, content: string) {
+      const path = canonicalFilePath(filePath);
+      return withFileMutation(path, () => saveFile(path, content));
+    },
+    strReplace(filePath: string, oldStr: string, newStr: string) {
+      return editFile(filePath, (current, path) => {
+        const idx = current.indexOf(oldStr);
+        if (idx === -1) throw new Error(`old_str not found in ${path}`);
+        if (current.indexOf(oldStr, idx + oldStr.length) !== -1) {
+          throw new Error(`old_str is ambiguous in ${path}; provide more context`);
+        }
+        return current.slice(0, idx) + newStr + current.slice(idx + oldStr.length);
+      });
+    },
+    insert(path: string, line: number, text: string) {
+      return editFile(path, (current) => {
+        const lines = current.split('\n');
+        const clamped = Math.max(0, Math.min(line, lines.length));
+        lines.splice(clamped, 0, text);
+        return lines.join('\n');
+      });
     },
     listDir(dir: string) {
-      const prefix = dir.length === 0 || dir === '.' ? '' : `${dir.replace(/\/+$/, '')}/`;
+      const trimmed = dir.trim();
+      if (path_module.win32.isAbsolute(trimmed)) throw new Error(`path must be relative: ${dir}`);
+      const directory = trimmed.replace(/[\\/]+$/, '');
+      const prefix =
+        directory === '' || directory === '.' ? '' : `${canonicalFilePath(directory)}/`;
       const entries: string[] = [];
       for (const p of fsMap.keys()) {
         if (isIgnoredWorkspacePath(p)) continue;

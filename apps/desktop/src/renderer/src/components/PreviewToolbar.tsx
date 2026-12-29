@@ -54,6 +54,9 @@ export function PreviewToolbar({
   }, [toastMessage, dismissToast]);
 
   const disabled = !previewSource;
+  const isVideoArtifact =
+    typeof previewSource === 'string' &&
+    /\b(?:VIDEO_CONFIG|defineVideoConfig)\b/.test(previewSource);
   const commentActive = interactionMode === 'comment';
 
   return (
@@ -132,7 +135,10 @@ export function PreviewToolbar({
           {
             id: format,
             label: t(`export.items.${format}.label`),
-            hint: t(`export.items.${format}.hint`),
+            hint:
+              format === 'html' && isVideoArtifact
+                ? t('export.items.html.videoHint')
+                : t(`export.items.${format}.hint`),
             onSelect: () => void exportActive(format),
           },
           ...(format === 'pptx'

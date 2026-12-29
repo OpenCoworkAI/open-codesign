@@ -1,6 +1,7 @@
 import type {
   ActiveRunMessageInputV1,
   ActiveRunMessageV1,
+  AnalyzeCodebaseResult,
   AskCancelledV1,
   CancelGenerationPayloadV1,
   ChatAppendInput,
@@ -16,6 +17,7 @@ import type {
   DesignSnapshot,
   ExternalConfigsDetection,
   GeneratePayloadV1,
+  ImportDirectoryResult,
   LibraryDesignSystem,
   LibraryDesignSystemDetail,
   ListEventsInput,
@@ -34,11 +36,14 @@ import type {
   SaveWebSearchSettingsResult,
   SelectedElement,
   SnapshotCreateInput,
+  SourceEditApplyBatchRequestV1,
   SourceEditApplyRequestV1,
   SourceEditApplyResultV1,
+  SourceEditHistoryRequestV1,
   SourceEditInspectRequestV1,
   SourceEditInspectResultV1,
   SupportedOnboardingProvider,
+  ThinkingLevelMap,
   WebSearchSettingsState,
   WebSearchTestResult,
   WireApi,
@@ -53,6 +58,7 @@ import type {
   TestEndpointResponse,
 } from '../main/connection-ipc';
 import type { ImageGenerationSettingsView } from '../main/image-generation-settings';
+import type { ImageGenerationTestResult } from '../main/image-generation-test';
 
 export type {
   ClaudeCodeUserType,
@@ -61,6 +67,7 @@ export type {
   ConnectionTestResult,
   ExternalConfigsDetection,
   ImageGenerationSettingsView,
+  ImageGenerationTestResult,
   ModelsListResponse,
   PreviewMode,
   TestEndpointResponse,
@@ -222,6 +229,8 @@ export interface ProviderRow {
   hasKey: boolean;
   requiresApiKey?: boolean;
   reasoningLevel?: ReasoningLevel;
+  /** Whitelist remap of thinking levels to the endpoint's wire vocabulary. */
+  thinkingLevelMap?: ThinkingLevelMap;
   /** Configured context window in tokens; absent when the model catalog decides. */
   contextWindow?: number;
   /** Per-provider opt-in to skip TLS verification on outbound HTTPS.
@@ -270,8 +279,11 @@ export interface GenerateResponse {
   artifacts: GenerateArtifact[];
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number;
   resourceState?: ResourceStateV1;
+  warnings?: string[];
 }
 
 export interface Preferences {
@@ -337,6 +349,14 @@ export interface AgentStreamEvent {
   // turn_end
   finalText?: string;
   chatPersisted?: boolean;
+  /** Cumulative run token/cost usage reported at the end of each turn. */
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    costUsd: number;
+  };
   // tool_call_start
   toolName?: string;
   command?: string;
@@ -456,6 +476,8 @@ export interface RunRecoveryResult {
 export interface UsageBudgetTotals {
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number;
 }
 
@@ -464,6 +486,14 @@ export interface UsageBudgetResult {
   design: UsageBudgetTotals;
   today: UsageBudgetTotals;
   week: UsageBudgetTotals;
+}
+
+export interface SourceEditsApi {
+  inspect: (input: SourceEditInspectRequestV1) => Promise<SourceEditInspectResultV1>;
+  apply: (input: SourceEditApplyRequestV1) => Promise<SourceEditApplyResultV1>;
+  applyBatch: (input: SourceEditApplyBatchRequestV1) => Promise<SourceEditApplyResultV1>;
+  undo?: (input: SourceEditHistoryRequestV1) => Promise<SourceEditApplyResultV1>;
+  redo?: (input: SourceEditHistoryRequestV1) => Promise<SourceEditApplyResultV1>;
 }
 
 const api = {
@@ -527,10 +557,6 @@ const api = {
   }) => ipcRenderer.invoke('codesign:apply-comment', payload) as Promise<GenerateResponse>,
   pickInputFiles: () =>
     ipcRenderer.invoke('codesign:pick-input-files') as Promise<LocalInputFile[]>,
-  pickDesignSystemDirectory: () =>
-    ipcRenderer.invoke('codesign:pick-design-system-directory') as Promise<OnboardingState>,
-  clearDesignSystem: () =>
-    ipcRenderer.invoke('codesign:clear-design-system') as Promise<OnboardingState>,
   export: (payload: ExportInvokePayload) =>
     ipcRenderer.invoke('codesign:export', payload) as Promise<ExportInvokeResponse>,
   locale: {
@@ -701,6 +727,8 @@ const api = {
       ipcRenderer.invoke('memory:v1:clear-user-candidates') as Promise<void>,
   },
   imageGeneration: {
+    test: () =>
+      ipcRenderer.invoke('image-generation:v1:test') as Promise<ImageGenerationTestResult>,
     get: () =>
       ipcRenderer.invoke('image-generation:v1:get') as Promise<ImageGenerationSettingsView>,
     update: (patch: Partial<ImageGenerationSettingsView> & { apiKey?: string }) =>
@@ -754,7 +782,22 @@ const api = {
         'codesign:source-edits:v1:apply',
         input,
       ) as Promise<SourceEditApplyResultV1>,
-  },
+    applyBatch: (input: SourceEditApplyBatchRequestV1) =>
+      ipcRenderer.invoke(
+        'codesign:source-edits:v1:apply-batch',
+        input,
+      ) as Promise<SourceEditApplyResultV1>,
+    undo: (input: SourceEditHistoryRequestV1) =>
+      ipcRenderer.invoke(
+        'codesign:source-edits:v1:undo',
+        input,
+      ) as Promise<SourceEditApplyResultV1>,
+    redo: (input: SourceEditHistoryRequestV1) =>
+      ipcRenderer.invoke(
+        'codesign:source-edits:v1:redo',
+        input,
+      ) as Promise<SourceEditApplyResultV1>,
+  } as SourceEditsApi,
   files: {
     list: (designId: string) =>
       ipcRenderer.invoke('codesign:files:v1:list', {
@@ -866,6 +909,23 @@ const api = {
         schemaVersion: 1,
         designId,
       }) as Promise<LibraryDesignSystemDetail | null>,
+    importDirectory: (name?: string) =>
+      ipcRenderer.invoke('design-systems:v1:import-directory', {
+        schemaVersion: 1,
+        ...(name !== undefined ? { name } : {}),
+      }) as Promise<ImportDirectoryResult>,
+    analyzeCodebase: (analysisToken: string, name?: string) =>
+      ipcRenderer.invoke('design-systems:v1:analyze-codebase', {
+        schemaVersion: 1,
+        analysisToken,
+        ...(name !== undefined ? { name } : {}),
+      }) as Promise<AnalyzeCodebaseResult>,
+    resetSample: (id: string, expectedFingerprint: string) =>
+      ipcRenderer.invoke('design-systems:v1:reset-sample', {
+        schemaVersion: 1,
+        id,
+        expectedFingerprint,
+      }) as Promise<LibraryDesignSystemDetail>,
     remove: (id: string) =>
       ipcRenderer.invoke('design-systems:v1:delete', { schemaVersion: 1, id }) as Promise<void>,
     export: (id: string) =>

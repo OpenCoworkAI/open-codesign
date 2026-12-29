@@ -10,6 +10,7 @@ describe('tool-manifest', () => {
       'skill',
       'scaffold',
       'inspect_workspace',
+      'explore_context',
       'str_replace_based_edit_tool',
       'decompose_to_ui_kit',
       'verify_ui_kit_parity',
@@ -69,16 +70,18 @@ describe('tool-manifest', () => {
     ]);
   });
 
-  it('exposes inspect_workspace when a workspace inspector is available', () => {
+  it('exposes inspect_workspace and explore_context when their host capabilities are available', () => {
     const tools = availableToolNames({
       fs: true,
       preview: false,
       image: false,
       workspaceInspector: true,
+      exploreContext: true,
       workspaceReader: false,
       ask: false,
     });
 
     expect(tools).toContain('inspect_workspace');
+    expect(tools).toContain('explore_context');
   });
 });

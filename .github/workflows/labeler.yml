@@ -1,21 +1,95 @@
 name: PR labeler
 
 on:
-  pull_request_target:
-    types:
-      - opened
-      - synchronize
-      - reopened
+  workflow_run:
+    workflows: ["PR Automation Trigger"]
+    types: [completed]
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
   label:
+    if: |
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
     steps:
-      - uses: actions/labeler@8558fd74291d67161a8a78ce36a881fa63b766a9 # v5
+      - name: Download PR trigger context
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: pr-automation-context
+          path: .pr-context
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Resolve and verify PR
+        id: resolve_pr
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const workflowRun = context.payload.workflow_run;
+            const trustedHeadSha = workflowRun.head_sha;
+
+            let prNumber = workflowRun.pull_requests?.[0]?.number || null;
+            let eventAction = "";
+            try {
+              const raw = fs.readFileSync(".pr-context/pr.json", "utf8");
+              const parsed = JSON.parse(raw);
+              if (!prNumber && Number.isInteger(parsed.number) && parsed.number > 0) {
+                prNumber = parsed.number;
+              }
+              if (typeof parsed.action === "string") {
+                eventAction = parsed.action;
+              }
+            } catch {
+              // Artifact may be absent; workflow_run.pull_requests handles same-repo PRs.
+            }
+
+            if (!prNumber) {
+              core.info("No pull request number found for this workflow_run; skipping.");
+              core.setOutput("should_label", "false");
+              return;
+            }
+
+            if (eventAction === "labeled") {
+              core.info("Skipping labeler on 'labeled' trigger action.");
+              core.setOutput("should_label", "false");
+              return;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber
+            });
+
+            if (pr.state !== "open") {
+              core.info(`PR #${prNumber} is ${pr.state}; skipping.`);
+              core.setOutput("should_label", "false");
+              return;
+            }
+
+            if (pr.head.sha !== trustedHeadSha) {
+              core.info(
+                `PR #${prNumber} head SHA (${pr.head.sha}) does not match trusted workflow_run head SHA (${trustedHeadSha}); skipping.`
+              );
+              core.setOutput("should_label", "false");
+              return;
+            }
+
+            core.setOutput("should_label", "true");
+            core.setOutput("pr_number", String(prNumber));
+
+      - name: Apply PR labels
+        if: steps.resolve_pr.outputs.should_label == 'true'
+        uses: actions/labeler@8558fd74291d67161a8a78ce36a881fa63b766a9 # v5
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+          pr-number: ${{ steps.resolve_pr.outputs.pr_number }}
           sync-labels: true

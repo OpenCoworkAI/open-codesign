@@ -438,6 +438,7 @@ describe('production generateViaAgent with installed pi', () => {
     const controller = new AbortController();
     const active = new ActiveRunMessages('design', 'run', () => {}, controller.signal);
     const ended: AgentMessage[][] = [];
+    const turnEnds: AgentEvent[] = [];
     const verify = vi.fn(async () => ({
       errors: [{ message: 'Broken runtime', source: 'runtime' }],
       warnings: [],
@@ -458,6 +459,7 @@ describe('production generateViaAgent with installed pi', () => {
         runtimeVerify: verify,
         onEvent: (event) => {
           if (event.type === 'agent_end') ended.push(event.messages);
+          if (event.type === 'turn_end') turnEnds.push(event);
           if (
             event.type === 'tool_execution_end' &&
             event.toolName === 'done' &&
@@ -470,6 +472,14 @@ describe('production generateViaAgent with installed pi', () => {
               messageId: 'queued',
               mode: 'steer',
               text: 'Must not reset repair state',
+            });
+            active.submit({
+              schemaVersion: 1,
+              designId: 'design',
+              generationId: 'run',
+              messageId: 'queued-followup',
+              mode: 'follow-up',
+              text: 'Must not run follow-up after repair cap',
             });
           }
         },
@@ -487,9 +497,73 @@ describe('production generateViaAgent with installed pi', () => {
     expect(writes).toEqual(['round1.txt', 'round2.txt']);
     expect(native.agents[0]?.hasQueuedMessages()).toBe(false);
     expect(ended).toHaveLength(1);
+    expect(turnEnds).toHaveLength(4);
+    expect(
+      native.agents[0]?.state.messages.filter(
+        (message) =>
+          message.role === 'assistant' &&
+          (message.stopReason === 'error' || message.stopReason === 'aborted'),
+      ),
+    ).toEqual([]);
     expect(
       native.agents[0]?.state.messages.filter((message) => message.role === 'user'),
     ).toHaveLength(1);
+  });
+
+  it('cancels cleanly at turn_end without emitting a synthetic blank assistant error, duplicate turn_end, or draining queued follow-up', async () => {
+    seed();
+    const controller = new AbortController();
+    const receipts: ActiveRunMessageV1[] = [];
+    const active = new ActiveRunMessages(
+      'design',
+      'run',
+      (row) => receipts.push(row),
+      controller.signal,
+    );
+    const events: AgentEvent[] = [];
+    script([[todos()], 'Must not run second turn']);
+    const running = generateViaAgent(
+      { ...input, signal: controller.signal },
+      {
+        fs,
+        activeMessages: active,
+        onEvent: (event) => {
+          events.push(event);
+          if (event.type === 'tool_execution_end' && event.toolName === 'set_todos') {
+            active.submit({
+              schemaVersion: 1,
+              designId: 'design',
+              generationId: 'run',
+              messageId: 'queued-followup',
+              mode: 'follow-up',
+              text: 'Should not run after abort',
+            });
+          }
+          if (event.type === 'turn_end') {
+            controller.abort();
+          }
+        },
+      },
+    );
+    await expect(running).rejects.toMatchObject({ code: 'PROVIDER_ABORTED' });
+    expect(native.stream).toHaveBeenCalledTimes(1);
+    expect(events.filter((e) => e.type === 'turn_end')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'agent_end')).toHaveLength(1);
+    expect(
+      native.agents[0]?.state.messages.filter(
+        (message) =>
+          message.role === 'assistant' &&
+          (message.stopReason === 'error' || message.stopReason === 'aborted'),
+      ),
+    ).toEqual([]);
+    expect(
+      native.agents[0]?.state.messages.filter((message) => message.role === 'user'),
+    ).toHaveLength(1);
+    expect(native.agents[0]?.hasQueuedMessages()).toBe(false);
+    expect(receipts.map((row) => `${row.messageId}:${row.status}`)).toEqual([
+      'queued-followup:pending',
+      'queued-followup:not-delivered',
+    ]);
   });
   it.each([
     new CodesignError('Observer failed', ERROR_CODES.GENERATION_INCOMPLETE),
@@ -564,6 +638,8 @@ describe('production generateViaAgent with installed pi', () => {
       );
       const viewSpy = vi.spyOn(fs, 'view');
       const ends: ToolEnd[] = [];
+      const turnEnds: AgentEvent[] = [];
+      const agentEnds: AgentEvent[] = [];
       const onComplete = vi.fn();
       script([[todos()], [create('kept.txt', 'Kept')], ...repeatedViews(5), 'Must not complete']);
       const running = generateViaAgent(
@@ -572,19 +648,23 @@ describe('production generateViaAgent with installed pi', () => {
           fs,
           activeMessages: active,
           onComplete,
-          onEvent: collectToolEnds(ends, (end) => {
-            if (!end.text.includes('STOP')) return;
-            for (const mode of ['steer', 'follow-up'] as const) {
-              active.submit({
-                schemaVersion: 1,
-                designId: 'design',
-                generationId: 'run',
-                messageId: mode,
-                mode,
-                text: 'Queued before the stop',
-              });
-            }
-          }),
+          onEvent: (event) => {
+            if (event.type === 'turn_end') turnEnds.push(event);
+            if (event.type === 'agent_end') agentEnds.push(event);
+            collectToolEnds(ends, (end) => {
+              if (!end.text.includes('STOP')) return;
+              for (const mode of ['steer', 'follow-up'] as const) {
+                active.submit({
+                  schemaVersion: 1,
+                  designId: 'design',
+                  generationId: 'run',
+                  messageId: mode,
+                  mode,
+                  text: 'Queued before the stop',
+                });
+              }
+            })(event);
+          },
         },
       );
       await expect(running).rejects.toMatchObject({
@@ -594,6 +674,8 @@ describe('production generateViaAgent with installed pi', () => {
         ),
       });
       expect(native.stream).toHaveBeenCalledTimes(7);
+      expect(turnEnds).toHaveLength(7);
+      expect(agentEnds).toHaveLength(1);
       expect(probeViews(viewSpy)).toBe(2);
       expect(ends.filter((end) => end.isError).map((end) => end.text.includes('STOP'))).toEqual([
         false,
@@ -609,6 +691,13 @@ describe('production generateViaAgent with installed pi', () => {
       expect(pi?.state.isStreaming).toBe(false);
       expect(pi?.hasQueuedMessages()).toBe(false);
       expect(pi?.state.messages.filter((message) => message.role === 'user')).toHaveLength(1);
+      expect(
+        pi?.state.messages.filter(
+          (message) =>
+            message.role === 'assistant' &&
+            (message.stopReason === 'error' || message.stopReason === 'aborted'),
+        ),
+      ).toEqual([]);
       expect(receipts.map((row) => `${row.messageId}:${row.status}`)).toEqual([
         'steer:pending',
         'follow-up:pending',

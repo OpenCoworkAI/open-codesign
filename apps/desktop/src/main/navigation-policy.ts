@@ -35,3 +35,50 @@ export function isTrustedMainWindowNavigationUrl(rawUrl: string, trustedAppUrl: 
 
   return false;
 }
+
+export function isSrcdocFrameUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  const parsed = parseUrl(rawUrl);
+  return (
+    parsed !== null && parsed.protocol === 'about:' && parsed.pathname.toLowerCase() === 'srcdoc'
+  );
+}
+
+export function isAllowedSrcdocSubframeNavigationUrl(rawUrl: string): boolean {
+  const parsed = parseUrl(rawUrl);
+  if (parsed === null || parsed.protocol !== 'about:') return false;
+  const target = parsed.pathname.toLowerCase();
+  return target === 'srcdoc' || target === 'blank';
+}
+
+export function workspaceDesignHost(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  const parsed = parseUrl(rawUrl);
+  if (parsed === null || parsed.protocol !== 'workspace:') return null;
+  const host = parsed.hostname.toLowerCase();
+  return host.length > 0 ? host : null;
+}
+
+export function isAllowedWorkspaceSubframeNavigationUrl(
+  rawUrl: string,
+  designHost: string,
+): boolean {
+  if (isAllowedSrcdocSubframeNavigationUrl(rawUrl)) return true;
+  return workspaceDesignHost(rawUrl) === designHost;
+}
+
+export function shouldBlockSubframeNavigation(details: {
+  isMainFrame: boolean;
+  frameUrl: string | undefined;
+  targetUrl: string;
+}): boolean {
+  if (details.isMainFrame) return false;
+  if (isSrcdocFrameUrl(details.frameUrl)) {
+    return !isAllowedSrcdocSubframeNavigationUrl(details.targetUrl);
+  }
+  const currentWorkspaceHost = workspaceDesignHost(details.frameUrl);
+  if (currentWorkspaceHost !== null) {
+    return !isAllowedWorkspaceSubframeNavigationUrl(details.targetUrl, currentWorkspaceHost);
+  }
+  return false;
+}

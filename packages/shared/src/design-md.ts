@@ -427,6 +427,30 @@ function formatBodySectionsForPrompt(doc: DesignMdDocument): string {
   return `${out.join('\n\n')}${suffix}`;
 }
 
+export interface DesignSystemHintResult {
+  key: string | null;
+  cleanHtml: string;
+}
+
+const DESIGN_SYSTEM_HINT_PREFIX = /^<!-- DESIGN\.md: ([a-zA-Z0-9_.-]{1,160}) -->/;
+
+/**
+ * Extracts a leading `<!-- DESIGN.md: <key> -->` comment prefix emitted by the
+ * preview overlay for UI display, returning the validated key and stripped HTML.
+ * Leaves invalid or oversized keys untouched as `{ key: null, cleanHtml: outerHTML }`.
+ */
+export function extractDesignSystemHint(outerHTML: string): DesignSystemHintResult {
+  const match = DESIGN_SYSTEM_HINT_PREFIX.exec(outerHTML);
+  const key = match?.[1];
+  if (!match || !key) {
+    return { key: null, cleanHtml: outerHTML };
+  }
+  return {
+    key,
+    cleanHtml: outerHTML.slice(match[0].length),
+  };
+}
+
 /** The frontmatter fields `validateDesignMd` accepts, in the order they are written. */
 export interface DesignMdFrontmatter {
   name: string;

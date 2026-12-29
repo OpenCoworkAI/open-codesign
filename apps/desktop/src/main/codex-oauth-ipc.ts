@@ -122,7 +122,6 @@ async function persistProviderMutation(
         : (cfg?.activeModel ?? ''),
     secrets: cfg?.secrets ?? {},
     providers: nextProviders,
-    ...(cfg?.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
     ...(cfg?.imageGeneration !== undefined ? { imageGeneration: cfg.imageGeneration } : {}),
     ...(cfg?.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
   });
@@ -146,7 +145,6 @@ async function claimActiveProviderIfUnset(): Promise<void> {
     activeModel: cfg.providers[CHATGPT_CODEX_PROVIDER_ID]?.defaultModel ?? '',
     secrets: cfg.secrets,
     providers: cfg.providers,
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
     ...(cfg.imageGeneration !== undefined ? { imageGeneration: cfg.imageGeneration } : {}),
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
   });
@@ -301,7 +299,6 @@ async function runLogout(): Promise<CodexOAuthStatus> {
       activeModel: activeWasCodex ? '' : cfg.activeModel,
       secrets: cfg.secrets,
       providers: nextProviders,
-      ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
       ...(cfg.imageGeneration !== undefined ? { imageGeneration: cfg.imageGeneration } : {}),
       ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
     });
@@ -340,7 +337,6 @@ export async function migrateStaleCodexEntryIfNeeded(): Promise<void> {
     activeModel: cfg.activeModel,
     secrets: cfg.secrets,
     providers: nextProviders,
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
     ...(cfg.imageGeneration !== undefined ? { imageGeneration: cfg.imageGeneration } : {}),
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
   });

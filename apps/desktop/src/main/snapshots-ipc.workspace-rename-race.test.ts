@@ -333,4 +333,66 @@ describe('workspace files IPC during auto-managed workspace renames', () => {
     await expect(exists(oldWorkspace)).resolves.toBe(false);
     await expect(exists(path.join(newWorkspace, 'App.jsx'))).resolves.toBe(true);
   });
+
+  it('does not deadlock when a second rename queues while files:list waits on an earlier rename', async () => {
+    const db = initInMemoryDb();
+    const design = createDesign(db, 'Untitled design 1');
+    const workspace = path.join(root, 'Untitled-design-1');
+    const renamedOnce = path.join(root, 'First-Rename');
+    const renamedTwice = path.join(root, 'Second-Rename');
+    await mkdir(workspace);
+    await writeFile(
+      path.join(workspace, 'App.jsx'),
+      'export default function App() { return null; }',
+      'utf8',
+    );
+    updateDesignWorkspace(db, design.id, workspace);
+    registerSnapshotsIpc(db);
+    registerWorkspaceIpc(db, () => null);
+
+    const renameDesign = getHandler('snapshots:v1:rename-design');
+    const listFiles = getHandler('codesign:files:v1:list');
+
+    // Rename A enters the rename queue and pauses at the mocked fs.rename barrier.
+    const renameA = Promise.resolve(
+      renameDesign(null, {
+        schemaVersion: 1,
+        id: design.id,
+        name: 'First Rename',
+      }) as Promise<Design>,
+    );
+    await renameControl.started;
+
+    // A concurrent files:list call waits on the rename queue.
+    const listPromise = Promise.resolve(
+      listFiles(null, {
+        schemaVersion: 1,
+        designId: design.id,
+      }) as Promise<Array<{ path: string }>>,
+    );
+
+    // Rename B queues behind Rename A before Rename A completes.
+    const renameB = Promise.resolve(
+      renameDesign(null, {
+        schemaVersion: 1,
+        id: design.id,
+        name: 'Second Rename',
+      }) as Promise<Design>,
+    );
+
+    // Release all rename barriers; none of the three operations may deadlock.
+    renameControl.release();
+
+    const result = await Promise.race([
+      Promise.all([renameA, renameB, listPromise]).then((value) => ({ ok: true as const, value })),
+      new Promise<{ ok: false }>((resolve) => setTimeout(() => resolve({ ok: false }), 2000)),
+    ]);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const [afterA, afterB, listed] = result.value;
+    expect(afterA.workspacePath).toBe(normalizeWorkspacePath(renamedOnce));
+    expect(afterB.workspacePath).toBe(normalizeWorkspacePath(renamedTwice));
+    expect(listed.map((entry) => entry.path)).toContain('App.jsx');
+  });
 });

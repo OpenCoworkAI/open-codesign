@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type DesignToken, serializeDesignMd, validateDesignMd } from '@open-codesign/shared';
 import { describe, expect, it } from 'vitest';
-import { extractFromCssVars } from './cssVarExtractor.js';
+import { extractFromCssVars, extractFromCssVarsText } from './cssVarExtractor.js';
 import {
   MAX_RESOLVED_LENGTH,
   MAX_VAR_DEPTH,
@@ -555,5 +555,58 @@ describe('mapTokensToDesignFields()', () => {
       sections: result.sections,
     });
     expect(validateDesignMd(raw)).toEqual([]);
+  });
+
+  describe('bare HSL channels and var() expansion', () => {
+    it('keeps raw bare HSL intact through var() expansion so both direct bare HSL and hsl(var(--base)) resolve', () => {
+      const tokens = extractFromCssVarsText(
+        [
+          ':root {',
+          '  --base: 222.2 47.4% 11.2%;',
+          '  --primary: hsl(var(--base));',
+          '  --secondary: var(--base);',
+          '  --background: 0 0% 100%;',
+          '  --overlay: 222.2 47.4% 11.2% / 0.5;',
+          '  --muted-alpha: hsl(var(--base) / 50%);',
+          '}',
+        ].join('\n'),
+      );
+
+      const result = mapTokensToDesignFields([{ path: 'globals.css', tokens }]);
+
+      expect(result.fields.colors).toEqual({
+        base: '#0f172a',
+        primary: '#0f172a',
+        secondary: '#0f172a',
+        background: '#ffffff',
+      });
+      expect(result.report.unsupported.map((u) => [u.token, u.reason])).toEqual([
+        ['overlay', 'color-alpha'],
+        ['muted-alpha', 'color-alpha'],
+      ]);
+      expect(result.report.unresolved).toEqual([]);
+    });
+
+    it('reports theme-only tokens without populating default fields', () => {
+      const tokens = extractFromCssVarsText(
+        '[data-theme="dark"] { --primary: 222.2 47.4% 11.2%; }',
+      );
+      const result = mapTokensToDesignFields([{ path: 'dark.css', tokens }]);
+      expect(result.fields).toEqual({});
+      expect(result.sections).toEqual([]);
+      expect(result.report.otherThemes).toHaveLength(1);
+    });
+
+    it('produces body-only sections when only fontSize or shadow tokens are extracted', () => {
+      const tokens = extractFromCssVarsText(
+        ':root { --font-size-lg: 1.25rem; --shadow-card: 0 4px 12px rgb(0 0 0 / 0.1); }',
+      );
+      const result = mapTokensToDesignFields([{ path: 'effects.css', tokens }]);
+      expect(result.fields).toEqual({});
+      expect(result.sections).toEqual([
+        { heading: 'Typography', content: '- font size `lg`: 1.25rem' },
+        { heading: 'Elevation & Depth', content: '- `card`: 0 4px 12px rgb(0 0 0 / 0.1)' },
+      ]);
+    });
   });
 });

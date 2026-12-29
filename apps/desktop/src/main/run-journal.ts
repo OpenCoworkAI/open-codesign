@@ -14,11 +14,18 @@ export interface RunJournalRecovery {
   events: AgentStreamEvent[];
 }
 
+export interface RunJournalFilterOptions {
+  shouldIncludeDesign?: (designId: string) => boolean;
+  eventTypes?: ReadonlySet<AgentStreamEvent['type']>;
+}
+
 type JournalEvent = AgentStreamEvent & { schemaVersion: 1; runId: string; seq: number };
 
 interface RunUsage {
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number;
 }
 
@@ -96,17 +103,65 @@ function validateEvent(value: unknown, run: RunState, seq: number): JournalEvent
   return record as unknown as JournalEvent;
 }
 
+function isFiniteUsageNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
 function finiteUsage(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  return isFiniteUsageNumber(value) ? value : 0;
+}
+
+function parseTurnUsage(value: unknown): RunUsage | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    !isFiniteUsageNumber(record['inputTokens']) ||
+    !isFiniteUsageNumber(record['outputTokens']) ||
+    !isFiniteUsageNumber(record['costUsd'])
+  ) {
+    return undefined;
+  }
+  const cacheReadRaw = record['cacheReadTokens'];
+  const cacheWriteRaw = record['cacheWriteTokens'];
+  const cacheReadTokens =
+    isFiniteUsageNumber(cacheReadRaw) && cacheReadRaw > 0 ? cacheReadRaw : undefined;
+  const cacheWriteTokens =
+    isFiniteUsageNumber(cacheWriteRaw) && cacheWriteRaw > 0 ? cacheWriteRaw : undefined;
+  return {
+    inputTokens: record['inputTokens'],
+    outputTokens: record['outputTokens'],
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    costUsd: record['costUsd'],
+  };
 }
 
 function usageFromResponse(response: unknown): RunUsage | undefined {
-  if (response === null || typeof response !== 'object') return undefined;
+  if (response === null || typeof response !== 'object' || Array.isArray(response)) {
+    return undefined;
+  }
   const record = response as Record<string, unknown>;
+  const cacheReadTokens = finiteUsage(record['cacheReadTokens']);
+  const cacheWriteTokens = finiteUsage(record['cacheWriteTokens']);
   return {
     inputTokens: finiteUsage(record['inputTokens']),
     outputTokens: finiteUsage(record['outputTokens']),
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
     costUsd: finiteUsage(record['costUsd']),
+  };
+}
+
+function mergeSettledUsage(previous: RunUsage | undefined, settled: RunUsage): RunUsage {
+  if (!previous) return settled;
+  const cacheReadTokens = Math.max(previous.cacheReadTokens ?? 0, settled.cacheReadTokens ?? 0);
+  const cacheWriteTokens = Math.max(previous.cacheWriteTokens ?? 0, settled.cacheWriteTokens ?? 0);
+  return {
+    inputTokens: Math.max(previous.inputTokens, settled.inputTokens),
+    outputTokens: Math.max(previous.outputTokens, settled.outputTokens),
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+    costUsd: Math.max(previous.costUsd, settled.costUsd),
   };
 }
 
@@ -166,7 +221,10 @@ export class RunJournal {
     });
   }
 
-  recover(cursors: Record<string, number>): Promise<RunJournalRecovery> {
+  recover(
+    cursors: Record<string, number>,
+    options?: Pick<RunJournalFilterOptions, 'shouldIncludeDesign'>,
+  ): Promise<RunJournalRecovery> {
     const snapshot = { ...cursors };
     return this.serialize(async () => {
       object(cursors);
@@ -177,11 +235,15 @@ export class RunJournal {
         }
       }
       await this.initialize();
+      const isAllowedDesign = this.makeDesignFilter(options?.shouldIncludeDesign);
       const latest = new Map<string, RunState>();
-      for (const run of this.sortedRuns()) latest.set(run.designId, run);
+      for (const run of this.sortedRuns()) {
+        if (isAllowedDesign(run.designId)) latest.set(run.designId, run);
+      }
       const selected = new Set([...latest.values()].map((run) => run.runId));
       for (const runId of Object.keys(snapshot)) {
-        if (this.runs.has(runId)) selected.add(runId);
+        const run = this.runs.get(runId);
+        if (run && isAllowedDesign(run.designId)) selected.add(runId);
       }
       const events: AgentStreamEvent[] = [];
       for (const run of this.sortedRuns()) {
@@ -194,7 +256,7 @@ export class RunJournal {
     });
   }
 
-  /** Settled runs that recorded a provider response. Totals are derived from these rows. */
+  /** Runs that recorded provider usage (active or settled). Totals are derived from these rows. */
   usageRecords(): Promise<Array<{ designId: string; startedAt: number } & RunUsage>> {
     return this.serialize(async () => {
       await this.initialize();
@@ -206,6 +268,12 @@ export class RunJournal {
           startedAt: run.startedAt,
           inputTokens: run.usage.inputTokens,
           outputTokens: run.usage.outputTokens,
+          ...(run.usage.cacheReadTokens !== undefined && run.usage.cacheReadTokens > 0
+            ? { cacheReadTokens: run.usage.cacheReadTokens }
+            : {}),
+          ...(run.usage.cacheWriteTokens !== undefined && run.usage.cacheWriteTokens > 0
+            ? { cacheWriteTokens: run.usage.cacheWriteTokens }
+            : {}),
           costUsd: run.usage.costUsd,
         });
       }
@@ -214,16 +282,32 @@ export class RunJournal {
   }
 
   /** Startup projection repair; history is streamed from disk and never retained by this instance. */
-  allEvents(): Promise<AgentStreamEvent[]> {
+  allEvents(options?: RunJournalFilterOptions): Promise<AgentStreamEvent[]> {
     return this.serialize(async () => {
       await this.initialize();
+      const isAllowedDesign = this.makeDesignFilter(options?.shouldIncludeDesign);
       const events: AgentStreamEvent[] = [];
       for (const run of this.sortedRuns()) {
-        const loaded = await this.readRun(run.runId, events);
+        if (!isAllowedDesign(run.designId)) continue;
+        const loaded = await this.readRun(run.runId, events, 0, false, options?.eventTypes);
         this.assertUnchanged(run, loaded);
       }
       return events;
     });
+  }
+
+  private makeDesignFilter(
+    shouldIncludeDesign?: (designId: string) => boolean,
+  ): (designId: string) => boolean {
+    if (!shouldIncludeDesign) return () => true;
+    const cache = new Map<string, boolean>();
+    return (designId: string): boolean => {
+      const cached = cache.get(designId);
+      if (cached !== undefined) return cached;
+      const allowed = shouldIncludeDesign(designId);
+      cache.set(designId, allowed);
+      return allowed;
+    };
   }
 
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
@@ -318,9 +402,12 @@ export class RunJournal {
     run.seq = event.seq;
     run.bytes += bytes.length;
     run.settled = event.type === 'run_settled';
-    if (event.type === 'run_settled') {
-      const usage = usageFromResponse(event.response);
+    if (event.type === 'turn_end' && event.usage !== undefined) {
+      const usage = parseTurnUsage(event.usage);
       if (usage) run.usage = usage;
+    } else if (event.type === 'run_settled') {
+      const usage = usageFromResponse(event.response);
+      if (usage) run.usage = mergeSettledUsage(run.usage, usage);
     }
     return committed;
   }
@@ -330,6 +417,7 @@ export class RunJournal {
     events?: AgentStreamEvent[],
     after = 0,
     repairTail = false,
+    eventTypes?: ReadonlySet<AgentStreamEvent['type']>,
   ): Promise<RunState> {
     const filename = this.filePath(runId);
     const info = await lstat(filename);
@@ -363,11 +451,26 @@ export class RunJournal {
             const event = validateEvent(record, run, run.seq + 1);
             run.seq = event.seq;
             run.settled = event.type === 'run_settled';
-            if (event.type === 'run_settled') {
+            let replayedEvent = event;
+            if (event.type === 'turn_end' && event.usage !== undefined) {
+              const usage = parseTurnUsage(event.usage);
+              if (usage) {
+                run.usage = usage;
+              } else {
+                const { usage: _ignored, ...sanitized } = event;
+                replayedEvent = sanitized;
+              }
+            } else if (event.type === 'run_settled') {
               const usage = usageFromResponse(event.response);
-              if (usage) run.usage = usage;
+              if (usage) run.usage = mergeSettledUsage(run.usage, usage);
             }
-            if (events && event.seq > after) events.push(event);
+            if (
+              events &&
+              event.seq > after &&
+              (eventTypes === undefined || eventTypes.has(replayedEvent.type))
+            ) {
+              events.push(replayedEvent);
+            }
           }
           run.bytes += newline + 1;
           remaining = remaining.subarray(newline + 1);

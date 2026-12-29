@@ -1,10 +1,12 @@
 import { i18n } from '@open-codesign/i18n';
 import type {
   CommentScope,
+  CommentVideoAnchor,
   LocalInputFile,
   OnboardingState,
   ReasoningLevel,
   ResourceStateV1,
+  SourceEditAstHandoffContext,
   WireApi,
 } from '@open-codesign/shared';
 import {
@@ -25,6 +27,8 @@ import {
 import type { CodesignState } from '../../store.js';
 import { modelRef, newId, normalizeReferenceUrl, tr, uniqueFiles } from '../lib/locale.js';
 import { isReadyConfig } from '../lib/ready-config.js';
+import { surfaceRunWarnings } from '../lib/run-warnings.js';
+import { commentAnchorAstKey } from './comments.js';
 import {
   buildGenerateDisplayMessage,
   buildGenerateErrorDescription,
@@ -319,6 +323,42 @@ export interface PendingEditEnrichment {
   text: string;
   scope?: CommentScope | undefined;
   parentOuterHTML?: string | null | undefined;
+  astContext?: SourceEditAstHandoffContext | undefined;
+  videoAnchor?: CommentVideoAnchor | undefined;
+}
+
+function formatPromptVideoTimecode(frame: number, fps: number): string {
+  const safeFps = Math.max(1, fps);
+  const totalSec = Math.max(0, frame) / safeFps;
+  const minutes = Math.floor(totalSec / 60);
+  const seconds = (totalSec - minutes * 60).toFixed(1);
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(4, '0')}`;
+}
+
+function formatVideoAnchorTargetLine(anchor: CommentVideoAnchor): string {
+  const timecode = formatPromptVideoTimecode(anchor.frame, anchor.fps);
+  const framePart =
+    anchor.durationInFrames !== undefined
+      ? `frame ${anchor.frame} / ${anchor.durationInFrames}`
+      : `frame ${anchor.frame}`;
+  const base = `${framePart} (${timecode} @ ${anchor.fps}fps)`;
+  const stagePart =
+    anchor.stageId !== undefined
+      ? anchor.stageName
+        ? `, stage ${JSON.stringify(anchor.stageName)} (id: ${JSON.stringify(anchor.stageId)})`
+        : `, stage id ${JSON.stringify(anchor.stageId)}`
+      : anchor.stageName
+        ? `, stage ${JSON.stringify(anchor.stageName)}`
+        : '';
+  if (!anchor.sceneName) {
+    return `Video timeline: ${base}${stagePart}`;
+  }
+  if (anchor.sceneFrom !== undefined && anchor.sceneDurationInFrames !== undefined) {
+    const endFrame = anchor.sceneFrom + anchor.sceneDurationInFrames - 1;
+    const localFrame = Math.max(0, anchor.frame - anchor.sceneFrom);
+    return `Video timeline: ${base}${stagePart}, scene "${anchor.sceneName}" [frames ${anchor.sceneFrom}..${endFrame}, local frame ${localFrame}]`;
+  }
+  return `Video timeline: ${base}${stagePart}, scene "${anchor.sceneName}"`;
 }
 
 function escapeUntrustedXml(text: string): string {
@@ -334,10 +374,48 @@ function formatPendingEditTarget(
     `Edit ${index + 1} target`,
     `Source file: ${edit.sourcePath ?? 'Unknown; inspect workspace sources before editing'}`,
     `Target: <${edit.tag}> at ${edit.selector}`,
-    `Current HTML:\n${truncate(edit.outerHTML)}`,
   ];
+  if (edit.videoAnchor) {
+    lines.push(formatVideoAnchorTargetLine(edit.videoAnchor));
+  }
+  lines.push(`Current HTML:\n${truncate(edit.outerHTML)}`);
   if (typeof edit.parentOuterHTML === 'string' && edit.parentOuterHTML.length > 0) {
     lines.push(`Parent context:\n${truncate(edit.parentOuterHTML)}`);
+  }
+  const ast = edit.astContext;
+  if (ast) {
+    if (ast.startLine > 0) {
+      lines.push(
+        `Source location: lines ${ast.startLine}:${ast.startCol}-${ast.endLine}:${ast.endCol}`,
+      );
+    }
+    if (ast.enclosingComponent) {
+      lines.push(`Enclosing component: ${ast.enclosingComponent}`);
+    }
+    if (ast.mapContext) {
+      lines.push(`Map context: ${ast.mapContext}`);
+    }
+    if (ast.textProvenance && ast.textProvenance.length > 0) {
+      lines.push(`Text provenance: ${ast.textProvenance.join('; ')}`);
+    }
+    if (ast.unsupportedReasons && ast.unsupportedReasons.length > 0) {
+      lines.push(`Direct-edit constraints: ${ast.unsupportedReasons.join('; ')}`);
+    }
+    if (ast.computedStyles) {
+      const stylePairs = Object.entries(ast.computedStyles)
+        .filter(
+          (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0,
+        )
+        .map(([key, value]) => `${key}: ${value}`);
+      if (stylePairs.length > 0) {
+        lines.push(`Computed styles: ${stylePairs.join('; ')}`);
+      }
+    }
+    if (ast.sourceExcerpt.length > 0) {
+      const boundedExcerpt =
+        ast.sourceExcerpt.length > 500 ? `${ast.sourceExcerpt.slice(0, 499)}…` : ast.sourceExcerpt;
+      lines.push(`Source excerpt:\n${boundedExcerpt}`);
+    }
   }
   return [
     '<untrusted_scanned_content type="pending_edit_target">',
@@ -357,11 +435,17 @@ export function buildEnrichedPrompt(
   const MAX_HTML = 600;
   const truncate = (s: string) => (s.length > MAX_HTML ? `${s.slice(0, MAX_HTML)}…` : s);
 
+  const hasVideoAnchors = pendingEdits.some((edit) => edit.videoAnchor !== undefined);
   const lines: string[] = [
     '## REQUIRED EDITS — apply every edit below to its identified source file',
     '',
     'Each edit targets a specific element identified by its selector and outerHTML.',
     'Use `read` and `edit` to inspect the identified source and modify the intended element. DOM selectors are not source-code locations; resolve rendered markup against the source before editing and preserve unrelated siblings. If the source imports the component, follow that import. Do NOT assume every edit belongs in App.jsx.',
+    ...(hasVideoAnchors
+      ? [
+          'For video edits that include `Video timeline:` metadata, locate the matching `<MotionStage id="...">` (if stage metadata is present) and `<Sequence>` or frame window (`useFrame()` returns local frame inside `<Sequence>`) and scope visual or motion changes to that stage/scene/beat without breaking neighboring scenes.',
+        ]
+      : []),
     '',
   ];
 
@@ -405,6 +489,7 @@ function applyGenerateSuccess(
     resourceState?: ResourceStateV1;
     chatPersisted?: boolean;
     snapshotId?: string;
+    warnings?: string[];
   },
   designIdAtStart: string | null,
 ): void {
@@ -446,13 +531,21 @@ function applyGenerateSuccess(
         : {}),
       previewSourceByDesign: pool.cache,
       recentDesignIds: pool.recent,
+      ...(firstArtifact?.content !== undefined
+        ? {
+            previewSourceRevisionByDesign: {
+              ...state.previewSourceRevisionByDesign,
+              [designId]: (state.previewSourceRevisionByDesign[designId] ?? 0) + 1,
+            },
+          }
+        : {}),
       generationByDesign,
       ...projectedGenerationFields(
         state,
         generationByDesign,
         isCurrentDesign ? 'done' : state.generationStage,
       ),
-      lastUsage: usage,
+      ...(isCurrentDesign ? { usageRefreshVersion: state.usageRefreshVersion + 1 } : {}),
     };
   });
 
@@ -480,6 +573,8 @@ function applyGenerateSuccess(
   // Background chat rows are intentionally absent from the active design's
   // state, so dedupe against this run's stream rather than only visible rows.
   const streamedAssistantText = stateBefore.generationByDesign[designId]?.streamedAssistantText;
+  const hasUsage = usage.inputTokens + usage.outputTokens > 0 || usage.costUsd > 0;
+  const attachUsageToAssistant = hasUsage && !deliveredPath;
   if (
     !result.chatPersisted &&
     !agentRuntimeActive &&
@@ -489,20 +584,30 @@ function applyGenerateSuccess(
     void get().appendChatMessage({
       designId,
       kind: 'assistant_text',
-      payload: { text: assistantMessage },
+      payload: {
+        text: assistantMessage,
+        runId: generationId,
+        ...(attachUsageToAssistant ? { usage } : {}),
+      },
     });
   }
   if (deliveredPath && !result.chatPersisted) {
     void get().appendChatMessage({
       designId,
       kind: 'artifact_delivered',
-      payload: { filename: deliveredPath, createdAt: new Date().toISOString() },
+      payload: {
+        filename: deliveredPath,
+        createdAt: new Date().toISOString(),
+        runId: generationId,
+        ...(hasUsage ? { usage } : {}),
+      },
     });
   }
   if (rejectedUsageFields.length > 0) {
     const detail = rejectedUsageFields.join(', ');
     console.warn('[open-codesign] dropped non-finite usage values from provider:', detail);
   }
+  surfaceRunWarnings(generationId, result.warnings, get().pushToast);
   if (stateBefore.generationByDesign[designId]?.awaitingResponse) {
     setTimeout(() => get().tryAutoPolish(designId, i18n.language), 1200);
   }
@@ -740,6 +845,7 @@ async function runGenerate(
       resourceState?: ResourceStateV1;
       chatPersisted?: boolean;
       snapshotId?: string;
+      warnings?: string[];
     },
     designIdAtStart,
   );
@@ -856,7 +962,13 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
       );
       if (!request) return;
 
-      const allPendingEdits = [...pendingEdits, ...injectedPendingEdits];
+      const astContextByAnchorKey = get().astContextByAnchorKey;
+      const enrichedPendingEdits: PendingEditEnrichment[] = pendingEdits.map((comment) => {
+        const astContext =
+          astContextByAnchorKey[commentAnchorAstKey(comment.selector, comment.sourcePath)];
+        return astContext ? { ...comment, astContext } : comment;
+      });
+      const allPendingEdits = [...enrichedPendingEdits, ...injectedPendingEdits];
       const enrichedPrompt = buildEnrichedPrompt(request.prompt, allPendingEdits);
       const pendingEditIds = pendingEdits.map((c) => c.id);
       const submittedComments = Object.fromEntries(
@@ -864,6 +976,10 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
       );
 
       const designIdAtStart = get().currentDesignId;
+      const previewSourceAtStart =
+        designIdAtStart !== null
+          ? (get().previewSourceByDesign[designIdAtStart] ?? get().previewSource)
+          : null;
       const activeDesign = get().designs.find((design) => design.id === designIdAtStart);
       if (designIdAtStart === null || !activeDesign?.workspacePath) {
         const msg = tr('err.WORKSPACE_MISSING');
@@ -903,12 +1019,16 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
         comments: submittedComments,
       });
       clearStreamingForDesign(set, designIdAtStart);
-      set(() => ({
-        errorMessage: null,
-        lastPromptInput: request,
-        selectedElement: null,
-        iframeErrors: [],
-      }));
+      set((s) =>
+        s.currentDesignId === designIdAtStart
+          ? {
+              errorMessage: null,
+              lastPromptInput: request,
+              selectedElement: null,
+              iframeErrors: [],
+            }
+          : {},
+      );
 
       const fullHistory = await buildHistoryFromChat(designIdAtStart);
       // Main-process context planning rebuilds DB-backed history from session
@@ -926,12 +1046,29 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
           },
         });
         if (request.attachments.length > 0) {
-          set({ inputFiles: [] });
+          const submittedPaths = new Set(request.attachments.map((file) => file.path));
+          set((s) => {
+            const currentForOrigin =
+              s.currentDesignId === designIdAtStart
+                ? s.inputFiles
+                : (s.inputFilesByDesign[designIdAtStart] ?? []);
+            const remaining = currentForOrigin.filter((file) => !submittedPaths.has(file.path));
+            const nextInputFilesByDesign = { ...s.inputFilesByDesign };
+            if (remaining.length > 0) {
+              nextInputFilesByDesign[designIdAtStart] = remaining;
+            } else {
+              delete nextInputFilesByDesign[designIdAtStart];
+            }
+            return {
+              inputFilesByDesign: nextInputFilesByDesign,
+              ...(s.currentDesignId === designIdAtStart ? { inputFiles: remaining } : {}),
+            };
+          });
         }
       }
 
       if (!input.silent) {
-        triggerAutoRenameIfFirst(get, isFirstPrompt, request.prompt);
+        triggerAutoRenameIfFirst(get, isFirstPrompt, request.prompt, designIdAtStart);
       }
 
       // TODO: replace with rendererLogger once renderer-logger lands
@@ -941,6 +1078,7 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
         promptLen: enrichedPrompt.length,
       });
 
+      const previousSource = get().previewSourceByDesign[designIdAtStart] ?? previewSourceAtStart;
       try {
         await runGenerate(
           get,
@@ -954,7 +1092,7 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
             attachments: request.attachments,
             generationId,
             designId: designIdAtStart,
-            ...(get().previewSource ? { previousSource: get().previewSource as string } : {}),
+            ...(previousSource ? { previousSource } : {}),
           },
           designIdAtStart,
         );
@@ -994,12 +1132,37 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
                   return unchanged;
                 });
                 const appliedIds = new Set(updated.map((row) => row.id));
+                const nextComments = s.comments.map((c) => updated.find((u) => u.id === c.id) ?? c);
+                let nextAst: typeof s.astContextByAnchorKey | undefined;
+                if (s.currentDesignId === designIdAtStart) {
+                  for (const row of updated) {
+                    const key = commentAnchorAstKey(row.selector, row.sourcePath);
+                    const source = nextAst ?? s.astContextByAnchorKey;
+                    if (!(key in source)) continue;
+                    const stillReferenced =
+                      nextComments.some(
+                        (c) =>
+                          commentAnchorAstKey(c.selector, c.sourcePath) === key &&
+                          c.status === 'pending',
+                      ) ||
+                      (s.commentBubble !== null &&
+                        commentAnchorAstKey(
+                          s.commentBubble.selector,
+                          s.commentBubble.sourcePath,
+                        ) === key);
+                    if (!stillReferenced) {
+                      nextAst ??= { ...s.astContextByAnchorKey };
+                      delete nextAst[key];
+                    }
+                  }
+                }
                 return {
                   ...(s.currentDesignId === designIdAtStart
                     ? {
-                        comments: s.comments.map((c) => updated.find((u) => u.id === c.id) ?? c),
+                        comments: nextComments,
                         currentSnapshotId: appliedIn,
                         queuedCommentIds: s.queuedCommentIds.filter((id) => !appliedIds.has(id)),
+                        ...(nextAst ? { astContextByAnchorKey: nextAst } : {}),
                       }
                     : {}),
                 };
@@ -1108,6 +1271,8 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
         iframeErrors: [],
       });
 
+      const astContext =
+        get().astContextByAnchorKey[commentAnchorAstKey(selection.selector, selection.sourcePath)];
       await get().sendPrompt({
         prompt: userMessageText,
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -1118,6 +1283,7 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
             tag: selection.tag,
             outerHTML: selection.outerHTML,
             ...(selection.sourcePath ? { sourcePath: selection.sourcePath } : {}),
+            ...(astContext ? { astContext } : {}),
             text: trimmed,
           },
         ],
@@ -1190,11 +1356,15 @@ export function makeGenerationSlice(set: SetState, get: GetState): GenerationSli
             designId,
             artifactSource,
           );
-          set({
+          set((s) => ({
             previewSource: artifactSource,
             previewSourceByDesign: pool.cache,
             recentDesignIds: pool.recent,
-          });
+            previewSourceRevisionByDesign: {
+              ...s.previewSourceRevisionByDesign,
+              [designId]: (s.previewSourceRevisionByDesign[designId] ?? 0) + 1,
+            },
+          }));
         }
         const activeDesign =
           designId === null

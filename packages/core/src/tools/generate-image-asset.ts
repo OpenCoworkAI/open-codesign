@@ -121,13 +121,15 @@ export function makeGenerateImageAssetTool(
     name: 'generate_image_asset',
     label: 'Generate image asset',
     description:
-      'Generate one high-quality bitmap asset for the design, such as a hero image, ' +
-      'product render, poster illustration, textured background, or marketing visual. ' +
-      'Use this only when a generated bitmap would materially improve the artifact. ' +
-      'Do not use it for simple icons, charts, gradients, or UI chrome that can be ' +
-      'drawn with HTML/CSS/SVG. The call is synchronous and takes ~20-60s per image, ' +
-      `so prefer batching all needed assets in one assistant turn before writing ${DEFAULT_SOURCE_ENTRY}. ` +
-      'The tool returns a local assets/... path to reference.',
+      'Generate one high-quality bitmap asset for a named slot such as a hero image, ' +
+      'product render, poster illustration, textured background, or rendered logo. ' +
+      'One named bitmap slot equals one tool call; inventory required assets and batch ' +
+      'independent slots when useful, letting only blocking assets delay the first ' +
+      `runnable slice before writing ${DEFAULT_SOURCE_ENTRY} (add supporting assets in ` +
+      'later coherent edits). Do not use it for simple icons, charts, flat geometric ' +
+      'marks, gradients, or UI chrome that belong in inline HTML/CSS/SVG. Supply a ' +
+      'production prompt, accurate purpose, matching aspectRatio, meaningful alt, and ' +
+      'optional filenameHint. Returns a local assets/... path to reference.',
     parameters: GenerateImageAssetParams,
     async execute(
       _toolCallId,

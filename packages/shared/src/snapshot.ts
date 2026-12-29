@@ -148,6 +148,28 @@ export const CommentRect = z.object({
 });
 export type CommentRect = z.infer<typeof CommentRect>;
 
+const SafeStageLabel = z
+  .string()
+  .min(1)
+  .max(120)
+  .refine((value) => value.trim().length > 0 && !/[\r\n\0]/.test(value), {
+    message: 'Stage identifier/name must not be blank or contain control characters',
+  });
+
+export const CommentVideoAnchor = z
+  .object({
+    frame: z.number().int().nonnegative(),
+    fps: z.number().positive(),
+    durationInFrames: z.number().int().positive().optional(),
+    sceneName: z.string().min(1).max(120).optional(),
+    sceneFrom: z.number().int().nonnegative().optional(),
+    sceneDurationInFrames: z.number().int().positive().optional(),
+    stageId: SafeStageLabel.optional(),
+    stageName: SafeStageLabel.optional(),
+  })
+  .strict();
+export type CommentVideoAnchor = z.infer<typeof CommentVideoAnchor>;
+
 export const CommentRowV1 = z.object({
   schemaVersion: z.literal(1).default(1),
   id: z.string().min(1),
@@ -168,6 +190,8 @@ export const CommentRowV1 = z.object({
    *  pre-v2 rows still parse without it. */
   parentOuterHTML: z.string().optional(),
   sourcePath: z.string().min(1).optional(),
+  /** Video timeline coordinates when the comment was pinned on a video frame. */
+  videoAnchor: CommentVideoAnchor.optional(),
 });
 export type CommentRow = z.infer<typeof CommentRowV1>;
 
@@ -183,6 +207,7 @@ export interface CommentCreateInput {
   scope?: CommentScope;
   parentOuterHTML?: string;
   sourcePath?: string;
+  videoAnchor?: CommentVideoAnchor;
 }
 
 export interface CommentUpdateInput {

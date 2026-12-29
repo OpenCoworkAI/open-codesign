@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cssColorToHex } from './color.js';
+import { cssColorToHex, looksLikeBareHsl } from './color.js';
 
 const ok = (hex: string, clamped = false) => ({ ok: true, hex, clamped });
 
@@ -87,6 +87,54 @@ describe('cssColorToHex()', () => {
       'hsl(red 100% 50%)',
     ])('reports the format of %s', (input) => {
       expect(cssColorToHex(input)).toEqual({ ok: false, reason: 'format' });
+    });
+  });
+
+  describe('bare HSL channels (allowBareHsl)', () => {
+    it.each([
+      ['222.2 47.4% 11.2%', '#0f172a'],
+      ['0 0% 100%', '#ffffff'],
+      ['0 0% 0%', '#000000'],
+      ['210 50% 40%', '#336699'],
+      ['30deg 80% 60%', '#eb9947'],
+      ['-120 100% 50%', '#0000ff'],
+      ['0.5turn 100% 50%', '#00ffff'],
+      ['200grad 100% 50%', '#00ffff'],
+      ['222.2 47.4% 11.2% / 1', '#0f172a'],
+      ['222.2 47.4% 11.2% / 100%', '#0f172a'],
+    ])('%s -> %s when allowBareHsl is enabled', (input, hex) => {
+      expect(cssColorToHex(input)).toEqual({ ok: false, reason: 'format' });
+      expect(cssColorToHex(input, { allowBareHsl: true })).toEqual(ok(hex));
+      expect(looksLikeBareHsl(input)).toBe(true);
+    });
+
+    it.each([
+      '222.2 47.4% 11.2% / 0.5',
+      '222.2 47.4% 11.2% / .5',
+      '222.2 47.4% 11.2% / 50%',
+      '0 0% 100% / 0',
+    ])('reports alpha for %s when allowBareHsl is enabled', (input) => {
+      expect(cssColorToHex(input, { allowBareHsl: true })).toEqual({ ok: false, reason: 'alpha' });
+      expect(looksLikeBareHsl(input)).toBe(true);
+    });
+
+    it.each([
+      '222.2, 47.4%, 11.2%',
+      '16px 24px 32px',
+      '100 50 50',
+      '50% 50% 50%',
+      '222.2 47.4% 11.2% /',
+      '222.2 47.4% 11.2% 0.5',
+      '0 100% 50% / 0.5 / 0.2',
+      '42',
+    ])('rejects invalid bare HSL %s', (input) => {
+      expect(cssColorToHex(input, { allowBareHsl: true })).toEqual({ ok: false, reason: 'format' });
+      expect(looksLikeBareHsl(input)).toBe(false);
+    });
+
+    it('rejects out-of-range percentages in looksLikeBareHsl', () => {
+      expect(looksLikeBareHsl('200 150% 50%')).toBe(false);
+      expect(looksLikeBareHsl('200 50% 150%')).toBe(false);
     });
   });
 
@@ -193,8 +241,13 @@ describe('cssColorToHex()', () => {
       ['whitespace before the closing parenthesis', `rgb(1${' '.repeat(LONG)}x)`],
       ['digits before a bad suffix', `rgb(${'1'.repeat(LONG)}x 0 0)`],
       ['an exponent without digits', `rgb(1${'e'.repeat(LONG)} 0 0)`],
+      ['bare HSL with trailing spaces and bad suffix', `0 0% 0%${' '.repeat(LONG)}x`],
+      ['bare HSL with long digit run before bad suffix', `${'1'.repeat(LONG)}x 50% 50%`],
     ])('is rejected in linear time: %s', (_name, input) => {
       expect(fast(input)).toEqual({ ok: false, reason: 'format' });
+      const start = performance.now();
+      expect(cssColorToHex(input, { allowBareHsl: true })).toEqual({ ok: false, reason: 'format' });
+      expect(performance.now() - start).toBeLessThan(250);
     });
 
     it('still converts a long run of whitespace between valid parts', () => {

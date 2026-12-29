@@ -1,12 +1,15 @@
 import { getCurrentLocale, useT, useTranslation } from '@open-codesign/i18n';
 import {
+  formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,
   type LocalInputFile,
-  type OnboardingState,
+  totalUsageTokens,
+  type UsageTotals,
+  usageCacheHitRate,
 } from '@open-codesign/shared';
-import { FolderOpen, Link2, Paperclip, X } from 'lucide-react';
-import { useCallback, useEffect, useRef } from 'react';
+import { Link2, Paperclip, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef } from 'react';
 import { useCodesignStore } from '../store';
 import { AskModal } from './AskModal';
 import { AddMenu } from './chat/AddMenu';
@@ -24,14 +27,13 @@ export interface SidebarProps {
 interface ComposerContextItem {
   key: string;
   label: string;
-  icon: 'file' | 'url' | 'designSystem';
+  icon: 'file' | 'url';
   actionLabel?: string;
 }
 
 export function buildComposerContextItems(input: {
   inputFiles: LocalInputFile[];
   referenceUrl: string;
-  config: OnboardingState | null;
 }): ComposerContextItem[] {
   const items: ComposerContextItem[] = input.inputFiles.map((file) => ({
     key: `file:${file.path}`,
@@ -50,23 +52,34 @@ export function buildComposerContextItems(input: {
     });
   }
 
-  const designSystem = input.config?.designSystem ?? null;
-  if (designSystem) {
-    items.push({
-      key: 'design-system',
-      label: designSystem.summary,
-      icon: 'designSystem',
-      actionLabel: designSystem.rootPath,
+  return items;
+}
+
+export function formatDesignUsageBreakdown(
+  design: UsageTotals,
+  t: (key: string, options?: Record<string, string>) => string,
+): string | null {
+  if (totalUsageTokens(design) <= 0) return null;
+  const cacheRead = design.cacheReadTokens ?? 0;
+  const cacheWrite = design.cacheWriteTokens ?? 0;
+  if (cacheRead > 0 || cacheWrite > 0) {
+    return t('sidebar.chat.usageBreakdownWithCache', {
+      input: formatUsageTokens(design.inputTokens),
+      cacheRead: formatUsageTokens(cacheRead),
+      cacheHit: formatUsageCacheHitRate(usageCacheHitRate(design) ?? 0),
+      cacheWrite: formatUsageTokens(cacheWrite),
+      output: formatUsageTokens(design.outputTokens),
     });
   }
-
-  return items;
+  return t('sidebar.chat.usageBreakdown', {
+    input: formatUsageTokens(design.inputTokens),
+    output: formatUsageTokens(design.outputTokens),
+  });
 }
 
 function ContextIcon({ icon }: { icon: ComposerContextItem['icon'] }) {
   if (icon === 'file') return <Paperclip className="w-3.5 h-3.5" aria-hidden />;
-  if (icon === 'url') return <Link2 className="w-3.5 h-3.5" aria-hidden />;
-  return <FolderOpen className="w-3.5 h-3.5" aria-hidden />;
+  return <Link2 className="w-3.5 h-3.5" aria-hidden />;
 }
 
 /**
@@ -81,6 +94,7 @@ function ContextIcon({ icon }: { icon: ComposerContextItem['icon'] }) {
 export function Sidebar({ prefillPrompt }: SidebarProps) {
   const t = useT();
   const { i18n } = useTranslation();
+  const designBreakdownId = useId();
   const triggerDecompose = useCodesignStore((s) => s.triggerDecompose);
   const config = useCodesignStore((s) => s.config);
   const isGenerating = useCodesignStore(
@@ -93,9 +107,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
   const pickInputFiles = useCodesignStore((s) => s.pickInputFiles);
   const importFilesToWorkspace = useCodesignStore((s) => s.importFilesToWorkspace);
   const removeInputFile = useCodesignStore((s) => s.removeInputFile);
-  const pickDesignSystemDirectory = useCodesignStore((s) => s.pickDesignSystemDirectory);
-  const clearDesignSystem = useCodesignStore((s) => s.clearDesignSystem);
-  const lastUsage = useCodesignStore((s) => s.lastUsage);
+  const activeGenerationId = useCodesignStore((s) => s.activeGenerationId);
+  const generationByDesign = useCodesignStore((s) => s.generationByDesign);
   const pushToast = useCodesignStore((s) => s.pushToast);
   const reportUsageError = useCallback(
     (error: unknown) => {
@@ -146,9 +159,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
     [isGenerating, sendPrompt],
   );
 
-  const designSystem = config?.designSystem ?? null;
   const _currentDesign = designs.find((d) => d.id === currentDesignId) ?? null;
-  const contextItems = buildComposerContextItems({ inputFiles, referenceUrl, config });
+  const contextItems = buildComposerContextItems({ inputFiles, referenceUrl });
 
   useEffect(() => {
     if (currentDesignId && !chatLoaded) {
@@ -158,7 +170,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
 
   const _activeModelLine =
     config?.hasKey && config.modelPrimary ? config.modelPrimary : t('sidebar.chat.noModel');
-  const lastTokens = lastUsage ? lastUsage.inputTokens + lastUsage.outputTokens : null;
+  const activeRun = currentDesignId ? generationByDesign[currentDesignId] : undefined;
+  const liveUsage = isGenerating ? (activeRun?.liveUsage ?? null) : null;
 
   return (
     <aside
@@ -175,6 +188,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
           messages={chatMessages}
           loading={!chatLoaded}
           isGenerating={isGenerating}
+          activeGenerationId={activeGenerationId}
+          liveUsage={liveUsage}
           pendingToolCalls={pendingToolCalls}
           streamingText={
             currentDesignId ? (streamingAssistantTextByDesign[currentDesignId] ?? null) : null
@@ -267,25 +282,6 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
                     <span className="min-w-0 truncate">{referenceUrl.trim()}</span>
                   </span>
                 ) : null}
-                {designSystem ? (
-                  <span
-                    className="inline-flex min-w-0 max-w-full items-center gap-[6px] rounded-full border border-[var(--color-border)] bg-[var(--color-background-secondary)] px-[10px] py-[5px] text-[var(--text-sm)] text-[var(--color-text-secondary)]"
-                    title={designSystem.rootPath}
-                  >
-                    <ContextIcon icon="designSystem" />
-                    <span className="min-w-0 truncate">{designSystem.summary}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void clearDesignSystem();
-                      }}
-                      aria-label={t('sidebar.clear')}
-                      className="inline-flex shrink-0 size-[var(--space-6)] items-center justify-center rounded-full text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors"
-                    >
-                      <X className="w-3 h-3" aria-hidden />
-                    </button>
-                  </span>
-                ) : null}
               </div>
             ) : null
           }
@@ -294,12 +290,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
               onAttachFiles={() => {
                 void pickInputFiles();
               }}
-              onLinkDesignSystem={() => {
-                void pickDesignSystemDirectory();
-              }}
               referenceUrl={referenceUrl}
               onReferenceUrlChange={setReferenceUrl}
-              hasDesignSystem={Boolean(designSystem)}
               disabled={isGenerating}
               onDecomposeToUiKit={
                 currentDesignId
@@ -312,16 +304,8 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
             />
           }
         />
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-[var(--space-2)] px-[2px]">
+        <div className="px-[2px]">
           <ModelSwitcher variant="sidebar" />
-          {lastTokens !== null ? (
-            <span
-              className="shrink-0 tabular-nums text-[var(--text-sm)] text-[var(--color-text-muted)]"
-              style={{ fontFamily: 'var(--font-mono)' }}
-            >
-              {t('sidebar.chat.tokensLine', { count: lastTokens })}
-            </span>
-          ) : null}
         </div>
         {usageBudget ? (
           <p
@@ -329,23 +313,38 @@ export function Sidebar({ prefillPrompt }: SidebarProps) {
             className="break-words px-[2px] text-[var(--text-sm)] leading-5 text-[var(--color-text-muted)] tabular-nums"
             style={{ fontFamily: 'var(--font-mono)' }}
           >
-            <span className="block">
-              {t('sidebar.chat.usageDesign', {
-                tokens: formatUsageTokens(
-                  usageBudget.design.inputTokens + usageBudget.design.outputTokens,
-                ),
-                cost: formatUsageCost(usageBudget.design.costUsd),
-              })}
-            </span>
+            {(() => {
+              const breakdown = formatDesignUsageBreakdown(usageBudget.design, t);
+              return (
+                <span
+                  className="relative block group/design-usage rounded-[var(--radius-sm)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                  tabIndex={breakdown ? 0 : undefined}
+                  aria-describedby={breakdown ? designBreakdownId : undefined}
+                >
+                  <span>
+                    {t('sidebar.chat.usageDesign', {
+                      tokens: formatUsageTokens(totalUsageTokens(usageBudget.design)),
+                      cost: formatUsageCost(usageBudget.design.costUsd),
+                    })}
+                  </span>
+                  {breakdown ? (
+                    <span
+                      id={designBreakdownId}
+                      role="tooltip"
+                      data-testid="design-usage-breakdown"
+                      className="pointer-events-none absolute left-0 bottom-full mb-1.5 z-50 w-max max-w-[260px] whitespace-normal rounded-[var(--radius-sm)] bg-[var(--color-text-primary)] px-2 py-1 text-[11px] font-medium leading-4 text-[var(--color-background)] opacity-0 transition-opacity duration-150 delay-[300ms] group-hover/design-usage:opacity-100 group-focus/design-usage:opacity-100 group-focus-within/design-usage:opacity-100 shadow-[var(--shadow-card)]"
+                    >
+                      {breakdown}
+                    </span>
+                  ) : null}
+                </span>
+              );
+            })()}
             <span className="block">
               {t('sidebar.chat.usageWindow', {
-                todayTokens: formatUsageTokens(
-                  usageBudget.today.inputTokens + usageBudget.today.outputTokens,
-                ),
+                todayTokens: formatUsageTokens(totalUsageTokens(usageBudget.today)),
                 todayCost: formatUsageCost(usageBudget.today.costUsd),
-                weekTokens: formatUsageTokens(
-                  usageBudget.week.inputTokens + usageBudget.week.outputTokens,
-                ),
+                weekTokens: formatUsageTokens(totalUsageTokens(usageBudget.week)),
                 weekCost: formatUsageCost(usageBudget.week.costUsd),
               })}
             </span>

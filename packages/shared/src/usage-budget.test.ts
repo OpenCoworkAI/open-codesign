@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatUsageCacheHitRate,
   formatUsageCost,
   formatUsageTokens,
   nextLocalMidnight,
   summarizeUsageBudget,
+  totalInputUsageTokens,
+  totalUsageTokens,
+  usageCacheHitRate,
 } from './usage-budget';
 
 const now = new Date(2024, 0, 7, 12).getTime();
@@ -73,6 +77,52 @@ describe('summarizeUsageBudget', () => {
     );
     expect(budget.week).toEqual({ inputTokens: 2, outputTokens: 3, costUsd: 0.5 });
     expect(budget.today).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: 0 });
+  });
+
+  it('accumulates optional cache read and write tokens across design, today, and week', () => {
+    const budget = summarizeUsageBudget(
+      [
+        {
+          designId: 'a',
+          startedAt: new Date(2024, 0, 7, 9).getTime(),
+          inputTokens: 2000,
+          outputTokens: 700,
+          cacheReadTokens: 9000,
+          cacheWriteTokens: 500,
+          costUsd: 0.04,
+        },
+        {
+          designId: 'a',
+          startedAt: new Date(2024, 0, 2, 9).getTime(),
+          inputTokens: 1000,
+          outputTokens: 300,
+          cacheReadTokens: 3000,
+          costUsd: 0.02,
+        },
+      ],
+      'a',
+      now,
+    );
+
+    expect(budget.today).toEqual({
+      inputTokens: 2000,
+      outputTokens: 700,
+      cacheReadTokens: 9000,
+      cacheWriteTokens: 500,
+      costUsd: 0.04,
+    });
+    expect(budget.design).toEqual({
+      inputTokens: 3000,
+      outputTokens: 1000,
+      cacheReadTokens: 12000,
+      cacheWriteTokens: 500,
+      costUsd: 0.06,
+    });
+    expect(totalInputUsageTokens(budget.today)).toBe(11500);
+    expect(totalUsageTokens(budget.today)).toBe(12200);
+    expect(usageCacheHitRate(budget.today)).toBeCloseTo(9000 / 11500);
+    expect(formatUsageCacheHitRate(usageCacheHitRate(budget.today) ?? 0)).toBe('78%');
+    expect(usageCacheHitRate({ inputTokens: 1000 })).toBeNull();
   });
 });
 

@@ -1,5 +1,11 @@
 # @open-codesign/ui
 
+## 0.1.7
+
+### Patch Changes
+
+- 1f233a8: Use theme tokens to improve dark-mode contrast in the Wordmark, its version badge, and the TopBar.
+
 ## 0.1.6
 
 ### Patch Changes

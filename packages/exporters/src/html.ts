@@ -21,6 +21,12 @@ export interface ExportHtmlOptions extends LocalAssetOptions {
   prettify?: boolean;
   /** Comment banner injected at the top of the file. */
   bannerComment?: string;
+  /**
+   * Inject the self-contained cinema stage + player controls when exporting a
+   * video artifact. Defaults to true for standalone HTML files; internal
+   * rasterizers (PNG/PDF/PPTX) pass false.
+   */
+  videoPlayer?: boolean;
 }
 
 /**
@@ -68,6 +74,7 @@ export function buildHtmlDocument(artifactSource: string, opts: ExportHtmlOption
   let out = ensureDocumentShell(
     buildStandaloneDocument(artifactSource, {
       path: opts.sourcePath ?? inferLegacyHtmlPath(artifactSource),
+      videoPlayer: opts.videoPlayer ?? true,
     }),
   );
   if (injectTailwind && !hasTailwindScript(out)) {
@@ -123,10 +130,10 @@ function hasTailwindScript(html: string): boolean {
 
 function injectIntoHead(html: string, tag: string): string {
   if (findHtmlStartTag(html, 'head')) {
-    return insertAfterHtmlStartTag(html, 'head', `\n  ${tag}`);
+    return insertAfterHtmlStartTag(html, 'head', `\n  ${tag}\n`);
   }
   if (findHtmlStartTag(html, 'html')) {
-    return insertAfterHtmlStartTag(html, 'html', `\n<head>\n  ${tag}\n</head>`);
+    return insertAfterHtmlStartTag(html, 'html', `\n<head>\n  ${tag}\n</head>\n`);
   }
   return `${tag}\n${html}`;
 }
@@ -162,6 +169,11 @@ function prettifyHtml(html: string): string {
   let inInline: string | null = null;
   const lines: string[] = [];
 
+  const restoreEmbeddedBlocks = (text: string): string => {
+    if (protectedHtml.blocks.size === 0 || !text.includes(protectedHtml.sentinel)) return text;
+    return text.replace(protectedHtml.tokenRe, (match) => protectedHtml.blocks.get(match) ?? match);
+  };
+
   for (const raw of tokens) {
     const line = raw.trim();
     if (!line) continue;
@@ -173,7 +185,7 @@ function prettifyHtml(html: string): string {
     }
 
     if (inInline) {
-      lines.push(line);
+      lines.push(restoreEmbeddedBlocks(line));
       if (new RegExp(`</${inInline}\\s*>`, 'i').test(line)) {
         inInline = null;
         depth = Math.max(0, depth - 1);
@@ -188,7 +200,7 @@ function prettifyHtml(html: string): string {
 
     if (closing) depth = Math.max(0, depth - 1);
 
-    lines.push(`${'  '.repeat(depth)}${line}`);
+    lines.push(`${'  '.repeat(depth)}${restoreEmbeddedBlocks(line)}`);
 
     const tagName = openTagName(line);
     if (tagName && inline.has(tagName) && !selfClosing) {
@@ -208,19 +220,36 @@ function prettifyHtml(html: string): string {
   return `${lines.join('\n')}\n`;
 }
 
-function protectRawTextBlocks(html: string): { html: string; blocks: Map<string, string> } {
+function protectRawTextBlocks(html: string): {
+  html: string;
+  blocks: Map<string, string>;
+  sentinel: string;
+  tokenRe: RegExp;
+} {
+  let sentinel = '__CODESIGN_RAW_BLOCK_';
+  while (html.includes(sentinel)) {
+    sentinel = `_${sentinel}`;
+  }
   const blocks = new Map<string, string>();
   let index = 0;
   const protectedHtml = html.replace(
-    /<(script|style|pre|textarea)\b[\s\S]*?<\/\1>/gi,
+    /<(script|style|pre|textarea)\b[\s\S]*?<\/\1\s*>/gi,
     (block: string) => {
-      const key = `__CODESIGN_RAW_BLOCK_${index}__`;
+      const key = `${sentinel}${index}__`;
       index += 1;
       blocks.set(key, block);
-      return key;
+      // Put each placeholder on its own line so adjacent tags or raw blocks
+      // split cleanly during indentation and never stay stuck to markup.
+      return `\n${key}\n`;
     },
   );
-  return { html: protectedHtml, blocks };
+  const escapedSentinel = sentinel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return {
+    html: protectedHtml,
+    blocks,
+    sentinel,
+    tokenRe: new RegExp(`${escapedSentinel}\\d+__`, 'g'),
+  };
 }
 
 function openTagName(line: string): string | null {

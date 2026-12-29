@@ -73,6 +73,16 @@ describe('preview export menu', () => {
     ]);
     expect(items.find((item) => item.id === 'pptx')?.label).toBe('PPTX');
     expect(items.find((item) => item.id === 'pptx-native')?.label).toBe('PPTX (editable, beta)');
+    expect(items.find((item) => item.id === 'html')?.hint).toBe(i18n.t('export.items.html.hint'));
+  });
+
+  it('switches the HTML export hint to playable video wording when previewSource uses the video runtime', () => {
+    useCodesignStore.setState({
+      previewSource:
+        'const VIDEO_CONFIG = { width: 1280, height: 720, fps: 30, durationInFrames: 180 }; function App() { const f = useFrame(); return <div>{f}</div>; }',
+    });
+    const htmlItem = exportMenu().items.find((item) => item.id === 'html');
+    expect(htmlItem?.hint).toBe(i18n.t('export.items.html.videoHint'));
   });
 
   it('disables the export menu without a preview', () => {

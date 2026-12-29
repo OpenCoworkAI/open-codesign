@@ -4,7 +4,6 @@ import {
   CodesignError,
   type Config,
   ERROR_CODES,
-  hydrateConfig,
   isSupportedOnboardingProvider,
   mergeDiscoveryMode,
   modelsEndpointUrl,
@@ -24,7 +23,7 @@ import {
   type ProviderRow,
   toProviderRows,
 } from '../provider-settings';
-import { getCachedConfig, setCachedConfig, toState } from './config-cache';
+import { buildPatchedConfig, getCachedConfig, setCachedConfig, toState } from './config-cache';
 import type {
   AddCustomProviderInput,
   SaveKeyInput,
@@ -84,16 +83,11 @@ export async function runSetProviderAndModels(
   const nextActiveModel = activate
     ? input.modelPrimary
     : (cachedConfig?.activeModel ?? input.modelPrimary);
-  const next: Config = hydrateConfig({
-    version: 3,
+  const next: Config = buildPatchedConfig(cachedConfig, {
     activeProvider: nextActiveProvider,
     activeModel: nextActiveModel,
     secrets: nextSecrets,
     providers: nextProviders,
-    ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
-    ...(cachedConfig?.designSystem !== undefined
-      ? { designSystem: cachedConfig.designSystem }
-      : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -136,28 +130,22 @@ export async function runDeleteProvider(raw: unknown): Promise<ProviderRow[]> {
     // provider id (which was the old bug: the app would boot next time
     // with activeProvider='openrouter' pointing at a missing entry and
     // activeModel='' failing zod's min(1)).
-    const emptyNext: Config = hydrateConfig({
-      version: 3,
+    const emptyNext: Config = buildPatchedConfig(cfg, {
       activeProvider: '',
       activeModel: '',
       secrets: nextSecrets,
       providers: nextProviders,
-      ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-      ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
     });
     await writeConfig(emptyNext);
     setCachedConfig(emptyNext);
     return toProviderRows(emptyNext, decryptSecret);
   }
 
-  const next: Config = hydrateConfig({
-    version: 3,
+  const next: Config = buildPatchedConfig(cfg, {
     activeProvider: nextActive,
     activeModel: modelPrimary,
     secrets: nextSecrets,
     providers: nextProviders,
-    ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -192,14 +180,9 @@ export async function runSetActiveProvider(raw: unknown): Promise<OnboardingStat
     throw new CodesignError('No configuration found', ERROR_CODES.CONFIG_MISSING);
   }
   assertProviderHasStoredSecret(cfg, providerId);
-  const next: Config = hydrateConfig({
-    version: 3,
+  const next: Config = buildPatchedConfig(cfg, {
     activeProvider: providerId,
     activeModel,
-    secrets: cfg.secrets,
-    providers: cfg.providers,
-    ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -243,18 +226,13 @@ export async function runAddCustomProvider(
     throw new CodesignError('apiKey must be a non-empty string', ERROR_CODES.IPC_BAD_INPUT);
   }
   const shouldActivate = input.setAsActive || cachedConfig === null;
-  const next = hydrateConfig({
-    version: 3,
+  const next = buildPatchedConfig(cachedConfig, {
     activeProvider: shouldActivate ? entry.id : (cachedConfig?.activeProvider ?? entry.id),
     activeModel: shouldActivate
       ? input.defaultModel
       : (cachedConfig?.activeModel ?? input.defaultModel),
     secrets: nextSecrets,
     providers: nextProviders,
-    ...(cachedConfig?.webSearch !== undefined ? { webSearch: cachedConfig.webSearch } : {}),
-    ...(cachedConfig?.designSystem !== undefined
-      ? { designSystem: cachedConfig.designSystem }
-      : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);
@@ -355,14 +333,9 @@ export async function runUpdateProvider(input: UpdateProviderInput): Promise<Onb
       ERROR_CODES.PROVIDER_KEY_MISSING,
     );
   }
-  const next = hydrateConfig({
-    version: 3,
-    activeProvider: cfg.activeProvider,
-    activeModel: cfg.activeModel,
+  const next = buildPatchedConfig(cfg, {
     secrets: nextSecrets,
     providers: { ...cfg.providers, [input.id]: updated },
-    ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
-    ...(cfg.designSystem !== undefined ? { designSystem: cfg.designSystem } : {}),
   });
   await writeConfig(next);
   setCachedConfig(next);

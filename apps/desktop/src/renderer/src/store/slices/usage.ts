@@ -1,6 +1,8 @@
 export interface UsageSnapshot {
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number;
 }
 
@@ -11,6 +13,8 @@ export function isFiniteUsageNumber(v: unknown): v is number {
 export function coerceUsageSnapshot(result: {
   inputTokens?: unknown;
   outputTokens?: unknown;
+  cacheReadTokens?: unknown;
+  cacheWriteTokens?: unknown;
   costUsd?: unknown;
 }): { usage: UsageSnapshot; rejected: string[] } {
   const rejected: string[] = [];
@@ -20,10 +24,14 @@ export function coerceUsageSnapshot(result: {
     rejected.push(label);
     return 0;
   };
+  const cacheReadTokens = pick('cacheReadTokens', result.cacheReadTokens);
+  const cacheWriteTokens = pick('cacheWriteTokens', result.cacheWriteTokens);
   return {
     usage: {
       inputTokens: pick('inputTokens', result.inputTokens),
       outputTokens: pick('outputTokens', result.outputTokens),
+      ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
       costUsd: pick('costUsd', result.costUsd),
     },
     rejected,

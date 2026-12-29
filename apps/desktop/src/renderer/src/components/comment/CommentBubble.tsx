@@ -1,7 +1,25 @@
 import { useT } from '@open-codesign/i18n';
-import { Check, LoaderCircle, Send, X } from 'lucide-react';
+import type { CommentVideoAnchor } from '@open-codesign/shared';
+import { extractDesignSystemHint } from '@open-codesign/shared/design-md';
+import { Check, Film, LoaderCircle, Palette, Send, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { formatVideoTimecode } from '../VideoTransportBar';
+
+export function formatCommentVideoBadge(anchor: CommentVideoAnchor): string {
+  const timecode = formatVideoTimecode(anchor.frame, anchor.fps);
+  const stageLabel =
+    anchor.stageName ?? (anchor.stageId && anchor.stageId !== 'root' ? anchor.stageId : undefined);
+  const parts: string[] = [];
+  if (stageLabel) parts.push(stageLabel);
+  parts.push(`F${anchor.frame}`, timecode);
+  if (anchor.sceneName) parts.push(anchor.sceneName);
+  return parts.join(' · ');
+}
+
+export function formatCommentDesignSystemBadge(key: string): string {
+  return `DESIGN.md · ${key}`;
+}
 
 export interface CommentBubbleProps {
   anchorFrame?: HTMLIFrameElement | null | undefined;
@@ -10,6 +28,7 @@ export interface CommentBubbleProps {
   outerHTML: string;
   rect: { top: number; left: number; width: number; height: number };
   initialText?: string;
+  videoAnchor?: CommentVideoAnchor | undefined;
   /** Called on every keystroke so the host (PreviewPane) can persist an
    *  unsent draft keyed by anchor id. Without this, switching to a different
    *  chip / element silently discarded the current text. */
@@ -83,6 +102,7 @@ export function CommentBubble({
   outerHTML,
   rect,
   initialText,
+  videoAnchor,
   onDraftChange,
   onDismiss,
   onSaveAndClose,
@@ -192,9 +212,11 @@ export function CommentBubble({
     };
   }, [dismiss]);
 
+  const { key: designSystemKey, cleanHtml } = extractDesignSystemHint(outerHTML);
+
   // Truncated element preview — just the tag + key attributes
   const tagPreview = (() => {
-    const match = outerHTML.match(/^<(\w+)([^>]{0,60})/);
+    const match = cleanHtml.trimStart().match(/^<(\w+)([^>]{0,60})/);
     if (!match) return `<${tag}>`;
     const attrs = match[2]?.trim();
     return attrs ? `<${match[1]} ${attrs}…>` : `<${match[1]}>`;
@@ -210,14 +232,43 @@ export function CommentBubble({
       className="fixed z-[60] w-[min(360px,calc(100vw-24px))] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--color-border-muted)] bg-[var(--color-surface-elevated)] shadow-[var(--shadow-elevated)]"
       style={{ top: `${position.top}px`, left: `${position.left}px` }}
     >
-      <div className="flex items-center justify-between px-[var(--space-3)] py-[var(--space-2)] border-b border-[var(--color-border-muted)]">
-        <span
-          id={titleId}
-          className="min-w-0 text-[var(--text-sm)] text-[var(--color-text-primary)] truncate"
-          title={outerHTML.slice(0, 200)}
-        >
-          {t('commentBubble.title')} <code>{tagPreview}</code>
-        </span>
+      <div className="flex items-center justify-between gap-[var(--space-2)] px-[var(--space-3)] py-[var(--space-2)] border-b border-[var(--color-border-muted)]">
+        <div className="min-w-0 flex flex-col gap-[2px]">
+          <span
+            id={titleId}
+            className="min-w-0 text-[var(--text-sm)] text-[var(--color-text-primary)] truncate"
+            title={cleanHtml.slice(0, 200) || outerHTML.slice(0, 200)}
+          >
+            {t('commentBubble.title')} <code>{tagPreview}</code>
+          </span>
+          {videoAnchor || designSystemKey ? (
+            <div className="flex flex-wrap items-center gap-[var(--space-1)]">
+              {videoAnchor ? (
+                <span
+                  data-comment-video-badge
+                  className="inline-flex w-fit max-w-full items-center gap-[4px] truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-[6px] py-[1px] text-[11px] font-medium tabular-nums text-[var(--color-accent)]"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                >
+                  <Film className="h-3 w-3 shrink-0" aria-hidden />
+                  <span className="truncate">{formatCommentVideoBadge(videoAnchor)}</span>
+                </span>
+              ) : null}
+              {designSystemKey ? (
+                <span
+                  data-comment-design-system-badge
+                  className="inline-flex w-fit max-w-full items-center gap-[4px] truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-[6px] py-[1px] text-[11px] font-medium text-[var(--color-accent)]"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                  title={formatCommentDesignSystemBadge(designSystemKey)}
+                >
+                  <Palette className="h-3 w-3 shrink-0" aria-hidden />
+                  <span className="truncate">
+                    {formatCommentDesignSystemBadge(designSystemKey)}
+                  </span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
         <button
           type="button"
           onClick={dismiss}

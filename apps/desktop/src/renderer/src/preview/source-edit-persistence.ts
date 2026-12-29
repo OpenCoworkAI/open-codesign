@@ -1,6 +1,8 @@
 import {
+  type SourceEditApplyBatchRequestV1,
   type SourceEditApplyRequestV1,
   SourceEditApplyResultV1,
+  type SourceEditHistoryRequestV1,
   type SourceEditInspectRequestV1,
   SourceEditInspectResultV1,
 } from '@open-codesign/shared';
@@ -20,7 +22,34 @@ export async function persistWorkspaceSourceEdit(
   request: SourceEditApplyRequestV1,
   apply: (request: SourceEditApplyRequestV1) => Promise<SourceEditApplyResultV1>,
 ): Promise<SourceEditApplyResultV1> {
-  const result = SourceEditApplyResultV1.parse(await apply(request));
+  return checkApplyAck(request, SourceEditApplyResultV1.parse(await apply(request)));
+}
+
+export async function persistWorkspaceSourceEditBatch(
+  request: SourceEditApplyBatchRequestV1,
+  applyBatch: (request: SourceEditApplyBatchRequestV1) => Promise<SourceEditApplyResultV1>,
+): Promise<SourceEditApplyResultV1> {
+  return checkApplyAck(request, SourceEditApplyResultV1.parse(await applyBatch(request)));
+}
+
+export async function undoWorkspaceSourceEdit(
+  request: SourceEditHistoryRequestV1,
+  undo: (request: SourceEditHistoryRequestV1) => Promise<SourceEditApplyResultV1>,
+): Promise<SourceEditApplyResultV1> {
+  return checkApplyAck(request, SourceEditApplyResultV1.parse(await undo(request)));
+}
+
+export async function redoWorkspaceSourceEdit(
+  request: SourceEditHistoryRequestV1,
+  redo: (request: SourceEditHistoryRequestV1) => Promise<SourceEditApplyResultV1>,
+): Promise<SourceEditApplyResultV1> {
+  return checkApplyAck(request, SourceEditApplyResultV1.parse(await redo(request)));
+}
+
+function checkApplyAck(
+  request: { path: string; previewRevision: string },
+  result: SourceEditApplyResultV1,
+): SourceEditApplyResultV1 {
   if (result.status === 'applied' && result.path !== request.path) {
     throw new Error('Source edit save returned a different source path.');
   }

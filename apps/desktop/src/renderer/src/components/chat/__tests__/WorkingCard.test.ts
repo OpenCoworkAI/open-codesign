@@ -1,6 +1,6 @@
 import type { ChatToolCallPayload } from '@open-codesign/shared';
 import { describe, expect, it } from 'vitest';
-import { buildActivityRows } from '../WorkingCard';
+import { buildActivityRows, shouldShowNeedsAttention } from '../WorkingCard';
 
 function call(
   p: Partial<ChatToolCallPayload> & Pick<ChatToolCallPayload, 'toolName'>,
@@ -318,5 +318,69 @@ describe('WorkingCard.buildActivityRows', () => {
     ]);
 
     expect(rows.map((row) => row.label)).toEqual(['Title update failed', 'Final check failed']);
+  });
+
+  it('does not flag Needs attention when intermediate errors recovered or turn succeeded', () => {
+    const recoveredByRetry = [
+      call({
+        toolName: 'preview',
+        status: 'error',
+        args: { path: 'App.jsx' },
+        error: { message: 'schema validation failed' },
+      }),
+      call({
+        toolName: 'preview',
+        status: 'done',
+        args: { path: 'App.jsx' },
+      }),
+    ];
+    expect(shouldShowNeedsAttention(buildActivityRows(recoveredByRetry), recoveredByRetry)).toBe(
+      false,
+    );
+
+    const recoveredByDone = [
+      call({
+        toolName: 'scaffold',
+        status: 'error',
+        args: { kind: 'motion-poster-3-4' },
+        error: { message: 'Call set_todos first' },
+      }),
+      call({ toolName: 'done', status: 'done', args: { path: 'App.jsx' } }),
+    ];
+    expect(shouldShowNeedsAttention(buildActivityRows(recoveredByDone), recoveredByDone)).toBe(
+      false,
+    );
+
+    const recoveredByTurn = [
+      call({
+        toolName: 'set_title',
+        status: 'error',
+        args: { title: 'Dash' },
+        error: { message: 'failed' },
+      }),
+    ];
+    expect(
+      shouldShowNeedsAttention(buildActivityRows(recoveredByTurn), recoveredByTurn, true),
+    ).toBe(false);
+
+    const stillRunning = [
+      call({ toolName: 'preview', status: 'error', args: { path: 'App.jsx' } }),
+      call({
+        toolName: 'str_replace_based_edit_tool',
+        status: 'running',
+        args: { path: 'App.jsx' },
+      }),
+    ];
+    expect(shouldShowNeedsAttention(buildActivityRows(stillRunning), stillRunning)).toBe(false);
+
+    const unrecovered = [
+      call({
+        toolName: 'done',
+        status: 'error',
+        args: { path: 'App.jsx' },
+        error: { message: 'preview failed' },
+      }),
+    ];
+    expect(shouldShowNeedsAttention(buildActivityRows(unrecovered), unrecovered, false)).toBe(true);
   });
 });
