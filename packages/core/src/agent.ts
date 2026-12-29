@@ -39,6 +39,7 @@ import {
   type RetryReason,
 } from '@open-codesign/providers';
 import {
+  type ClaudeMemRecallHost,
   CodesignError,
   DEFAULT_SOURCE_ENTRY,
   ERROR_CODES,
@@ -98,6 +99,7 @@ import type { ExploreContextUsage } from './tools/explore-context.js';
 import type { GenerateImageAssetFn } from './tools/generate-image-asset.js';
 import type { TextEditorFsCallbacks } from './tools/text-editor.js';
 import type { JudgeVisualParityFn, RenderUiKitFn } from './tools/verify-ui-kit-visual-parity.js';
+import { CLAUDE_MEM_RECALL_GUIDANCE } from './tools/claude-mem-recall.js';
 import { WEB_RESEARCH_GUIDANCE } from './tools/web-research.js';
 
 export {
@@ -112,6 +114,7 @@ export interface GenerateViaAgentDeps {
   nativeSearch?: NativeSearchOptions;
   nativeSearchHistory?: Array<PiAiAssistantMessage>;
   research?: ResearchHost | undefined;
+  claudeMem?: { host: ClaudeMemRecallHost; project: string } | undefined;
   activeMessages?: ActiveRunMessages | undefined;
   /** Optional subscriber for Agent lifecycle + streaming events. */
   onEvent?: ((event: AgentEvent) => void) | undefined;
@@ -350,6 +353,7 @@ async function generateViaAgentInternal(
     renderUiKit: deps.renderUiKit,
     judgeVisualParity: deps.judgeVisualParity,
     research: deps.research,
+    claudeMem: deps.claudeMem,
     nativeSearch: deps.nativeSearch,
     ...(canExploreContext
       ? {
@@ -384,8 +388,12 @@ async function generateViaAgentInternal(
     researchTools.every((researchTool) => tools.some((tool) => tool.name === researchTool.name))
       ? `${WEB_RESEARCH_GUIDANCE}\n\n${deps.nativeSearch ? 'Native web search is enabled on this model. Sources are archived automatically. Use research_records to obtain saved source IDs before recording evidence; use web_fetch for original text. Search request budget and actual search counts are separate.\n\n' : ''}`
       : '';
+  const claudeMemGuidance = tools.some((tool) => tool.name === 'claude_mem_recall')
+    ? `${CLAUDE_MEM_RECALL_GUIDANCE}\n\n`
+    : '';
   const activeGuidance =
     researchGuidance +
+    claudeMemGuidance +
     agenticToolGuidance({
       inspectWorkspace: input.inspectWorkspace !== undefined,
       exploreContext: tools.some((tool) => tool.name === 'explore_context'),

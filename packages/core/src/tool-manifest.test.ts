@@ -26,6 +26,7 @@ describe('tool-manifest', () => {
       'research_slide',
       'research_export',
       'research_records',
+      'claude_mem_recall',
     ]);
     const currentNames = TOOL_MANIFEST_V1.tools
       .filter((tool) => tool.status === 'current')
@@ -83,5 +84,19 @@ describe('tool-manifest', () => {
 
     expect(tools).toContain('inspect_workspace');
     expect(tools).toContain('explore_context');
+    expect(tools).not.toContain('claude_mem_recall');
+  });
+
+  it('exposes claude_mem_recall only when claudeMem host capability is enabled', () => {
+    const tools = availableToolNames({
+      fs: true,
+      preview: false,
+      image: false,
+      workspaceInspector: false,
+      workspaceReader: false,
+      ask: false,
+      claudeMem: true,
+    });
+    expect(tools).toContain('claude_mem_recall');
   });
 });

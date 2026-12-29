@@ -757,6 +757,39 @@ it('round-trips opt-in web search settings and keeps Tavily in the existing secr
   ).toBeUndefined();
 });
 
+it('round-trips opt-in read-only claudeMem settings and enforces strict PR #1 defaults', () => {
+  const cfg = parseConfigFlexible({
+    version: 3,
+    activeProvider: '',
+    activeModel: '',
+    claudeMem: { enabled: true, project: 'open-codesign' },
+  });
+  expect(cfg.claudeMem).toEqual({
+    enabled: true,
+    baseUrl: 'http://127.0.0.1:37777',
+    project: 'open-codesign',
+    allowRemote: false,
+    allowSave: false,
+    timeoutMs: 5000,
+  });
+  expect(parseConfigFlexible(toPersistedV3(cfg))).toEqual(cfg);
+  expect(() =>
+    ConfigV3Schema.parse({
+      ...toPersistedV3(cfg),
+      claudeMem: { enabled: true, project: 'open-codesign', allowSave: true },
+    }),
+  ).toThrow();
+  expect(() =>
+    ConfigV3Schema.parse({
+      ...toPersistedV3(cfg),
+      claudeMem: { enabled: true, project: 'bad\nproject' },
+    }),
+  ).toThrow();
+  expect(
+    parseConfigFlexible({ version: 3, activeProvider: '', activeModel: '' }).claudeMem,
+  ).toBeUndefined();
+});
+
 describe('provider thinkingLevelMap', () => {
   it('declares reasoning support even for unrecognized local model ids', () => {
     expect(

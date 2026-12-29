@@ -7,6 +7,7 @@ import {
 export interface ToolAvailabilityDeps {
   research?: boolean;
   exploreContext?: boolean;
+  claudeMem?: boolean;
   fs: boolean;
   preview: boolean;
   image: boolean;
