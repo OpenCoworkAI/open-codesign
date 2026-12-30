@@ -43,7 +43,7 @@ function makeStubHost(): ClaudeMemRecallHost {
       schemaVersion: CLAUDE_MEM_HTTP_SCHEMA_VERSION,
       ok: true,
       project: params.project,
-      observations: params.ids.map((id) => ({
+      observations: params.ids.map((id: string | number) => ({
         id: String(id),
         title: `Obs ${id}`,
         type: 'discovery',
