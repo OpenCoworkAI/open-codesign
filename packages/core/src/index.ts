@@ -155,6 +155,12 @@ export {
   validateAskInput,
 } from './tools/ask.js';
 export {
+  CLAUDE_MEM_RECALL_GUIDANCE,
+  type ClaudeMemRecallToolParams,
+  type MakeClaudeMemRecallToolOptions,
+  makeClaudeMemRecallTool,
+} from './tools/claude-mem-recall.js';
+export {
   type DoneDetails,
   type DoneError,
   type DoneRuntimeResult,

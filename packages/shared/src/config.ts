@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ClaudeMemConfigSchema } from './claude-mem';
 import { WebSearchBackendSchema } from './web-search-routing';
 
 // ── Legacy enum (v1/v2) — kept for backward compat & UI shortlist ─────────────
@@ -420,6 +421,7 @@ const ConfigV3ObjectSchema = z
     secrets: z.record(z.string(), SecretRef).default({}),
     providers: z.record(z.string(), ProviderEntrySchema).default({}),
     imageGeneration: ImageGenerationSettingsSchema.optional(),
+    claudeMem: ClaudeMemConfigSchema.optional(),
     webSearch: z
       .object({
         enabled: z.boolean().default(false),
@@ -687,6 +689,7 @@ export function toPersistedV3(cfg: Config | ConfigV3): ConfigV3 {
     activeModel: cfg.activeModel,
     secrets: cfg.secrets,
     ...(cfg.webSearch !== undefined ? { webSearch: cfg.webSearch } : {}),
+    ...(cfg.claudeMem !== undefined ? { claudeMem: cfg.claudeMem } : {}),
     providers: cfg.providers,
     ...(cfg.imageGeneration !== undefined ? { imageGeneration: cfg.imageGeneration } : {}),
   };

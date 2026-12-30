@@ -6,7 +6,7 @@
 import path from 'node:path';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { NativeSearchOptions } from '@open-codesign/providers';
-import type { ResearchHost, ResourceStateV1 } from '@open-codesign/shared';
+import type { ClaudeMemRecallHost, ResearchHost, ResourceStateV1 } from '@open-codesign/shared';
 import type { TSchema } from '@sinclair/typebox';
 import { modelSupportsConfirmedVision, type PiModel } from './agent-model.js';
 import { MAX_DONE_ERROR_ROUNDS } from './agent-prompt.js';
@@ -20,6 +20,7 @@ import {
 } from './resource-state.js';
 import { availableToolNames } from './tool-manifest.js';
 import { makeAskTool } from './tools/ask.js';
+import { makeClaudeMemRecallTool } from './tools/claude-mem-recall.js';
 import { makeDecomposeToUiKitTool } from './tools/decompose-to-ui-kit.js';
 import { type DoneDetails, type DoneRuntimeVerifier, makeDoneTool } from './tools/done.js';
 import {
@@ -230,6 +231,7 @@ export interface AssembleAgentToolsOptions {
   renderUiKit?: RenderUiKitFn | undefined;
   judgeVisualParity?: JudgeVisualParityFn | undefined;
   research?: ResearchHost | undefined;
+  claudeMem?: { host: ClaudeMemRecallHost; project: string } | undefined;
   nativeSearch?: NativeSearchOptions | undefined;
   exploreContext?: MakeExploreContextToolOptions | undefined;
   overrideTools?: AgentTool<TSchema, unknown>[] | undefined;
@@ -258,6 +260,7 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
     renderUiKit,
     judgeVisualParity,
     research,
+    claudeMem,
     nativeSearch,
     exploreContext,
     overrideTools,
@@ -388,9 +391,18 @@ export function assembleAgentTools(options: AssembleAgentToolsOptions): Assemble
     ? makeWebResearchTools(research).filter((tool) => !nativeSearch || tool.name !== 'web_search')
     : [];
   for (const tool of researchTools) defaultToolsByName.set(tool.name, tool);
+  if (claudeMem) {
+    defaultToolsByName.set(
+      'claude_mem_recall',
+      makeClaudeMemRecallTool(claudeMem.host, {
+        defaultProject: claudeMem.project,
+      }) as unknown as AgentTool<TSchema, unknown>,
+    );
+  }
   const defaultTools = availableToolNames({
     research: research !== undefined,
     exploreContext: exploreContext !== undefined,
+    claudeMem: claudeMem !== undefined,
     fs: trackedFs !== undefined,
     preview: input.runPreview !== undefined,
     image: generateImageAsset !== undefined,

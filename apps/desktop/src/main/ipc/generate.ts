@@ -24,6 +24,7 @@ import {
 import type { BrowserWindow as ElectronBrowserWindow } from 'electron';
 import type { AgentStreamEvent } from '../../preload/index';
 import { requestAsk } from '../ask-ipc';
+import { createClaudeMemRun } from '../claude-mem-network';
 import { CHATGPT_CODEX_PROVIDER_ID } from '../codex-oauth-ipc';
 import { designSystemEditingContext } from '../design-system-editing';
 import { registerDesignSystemLibraryBusyCheck } from '../design-system-library-ipc';
@@ -262,6 +263,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
       onComplete?: (messages: MemoryConversationMessages) => void;
     },
     mountedReferences?: ReadonlyArray<MountedReferenceEntry>,
+    claudeMem?: ReturnType<typeof createClaudeMemRun>,
   ): ReturnType<typeof generateViaAgent> => {
     const sendEvent = (event: AgentStreamEvent) => {
       publishEvent(event);
@@ -390,6 +392,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
       {
         fs,
         research,
+        ...(claudeMem !== undefined ? { claudeMem } : {}),
         ...createNativeSearchDeps({
           generationId: id,
           designId,
@@ -540,6 +543,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             );
           }
           const researchRun = createWebResearchRun(cfg, decryptSecret);
+          const claudeMem = createClaudeMemRun(cfg);
           const active = resolveActiveModel(cfg, payload.model);
           const allowKeyless = active.allowKeyless;
           const apiKey = await resolveApiKeyForActive(active.model.provider, allowKeyless);
@@ -714,6 +718,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                   },
                 },
                 promptContext.mountedReferences,
+                claudeMem,
               ),
             );
             logIpc.info('generate.ok', {
@@ -821,6 +826,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
             );
           }
           const researchRun = createWebResearchRun(cfg, decryptSecret);
+          const claudeMem = createClaudeMemRun(cfg);
           // Inline-comment edits don't need to be tied to whatever provider was
           // pinned in the original generate; resolve fresh against the canonical
           // active provider so a switch in Settings takes effect immediately.
@@ -949,6 +955,7 @@ export function registerGenerateIpc({ db, getMainWindow }: RegisterGenerateIpcDe
                 promptContext.attachments,
                 undefined,
                 promptContext.mountedReferences,
+                claudeMem,
               ),
             );
             logIpc.info('applyComment.ok', {

@@ -648,6 +648,29 @@ export interface RecordRendererErrorResult {
   fingerprint: string | null;
 }
 
+export type {
+  ClaudeMemBatchResult,
+  ClaudeMemConfig,
+  ClaudeMemHealthResult,
+  ClaudeMemObservationId,
+  ClaudeMemObservationIdInput,
+  ClaudeMemObservationSummary,
+  ClaudeMemObservationsBatchParams,
+  ClaudeMemRecallHost,
+  ClaudeMemSearchParams,
+  ClaudeMemSearchResult,
+  ClaudeMemTimelineParams,
+  ClaudeMemTimelineResult,
+} from './claude-mem';
+export {
+  CLAUDE_MEM_DEFAULT_BASE_URL,
+  CLAUDE_MEM_DEFAULT_TIMEOUT_MS,
+  CLAUDE_MEM_HTTP_SCHEMA_VERSION,
+  CLAUDE_MEM_ID_REGEX,
+  ClaudeMemConfigSchema,
+  hasControlCharacters,
+  normalizeClaudeMemId,
+} from './claude-mem';
 export * from './design-system-library';
 export type {
   EditmodeBlock,

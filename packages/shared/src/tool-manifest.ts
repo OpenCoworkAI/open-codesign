@@ -28,6 +28,7 @@ export interface ToolManifestEntryV1 {
     | 'ask'
     | 'research'
     | 'exploreContext'
+    | 'claudeMem'
   >;
 }
 
@@ -58,6 +59,7 @@ export const CURRENT_TOOL_ORDER = [
   'research_slide',
   'research_export',
   'research_records',
+  'claude_mem_recall',
 ] as const;
 
 export type CurrentToolNameV1 = (typeof CURRENT_TOOL_ORDER)[number];
@@ -181,6 +183,13 @@ export const TOOL_MANIFEST_V1: ToolManifestV1 = {
       iconKey: 'wrench',
       status: 'current',
       requires: ['research'],
+    },
+    {
+      name: 'claude_mem_recall',
+      label: 'claude_mem_recall',
+      iconKey: 'eye',
+      status: 'current',
+      requires: ['claudeMem'],
     },
     {
       name: 'text_editor',
