@@ -446,21 +446,35 @@ export function validateJsonStructure(rawText: string): void {
   }
 }
 
+type JsonReviverWithContext = (
+  key: string,
+  value: unknown,
+  context?: { source?: unknown },
+) => unknown;
+
+const parseJsonWithContext = JSON.parse as (
+  text: string,
+  reviver: JsonReviverWithContext,
+) => unknown;
+
 export function parseSafeClaudeMemJson(rawText: string): unknown {
   validateJsonStructure(rawText);
-  const parsed = JSON.parse(rawText, (key, value, context) => {
-    if (
-      key === 'id' &&
-      typeof value === 'number' &&
-      !Number.isSafeInteger(value) &&
-      context !== undefined &&
-      typeof (context as { source?: unknown }).source === 'string' &&
-      CLAUDE_MEM_ID_REGEX.test((context as { source: string }).source)
-    ) {
-      return (context as { source: string }).source;
-    }
-    return value as unknown;
-  }) as unknown;
+  const parsed = parseJsonWithContext(
+    rawText,
+    (key: string, value: unknown, context?: { source?: unknown }) => {
+      if (
+        key === 'id' &&
+        typeof value === 'number' &&
+        !Number.isSafeInteger(value) &&
+        context !== undefined &&
+        typeof context.source === 'string' &&
+        CLAUDE_MEM_ID_REGEX.test(context.source)
+      ) {
+        return context.source;
+      }
+      return value;
+    },
+  );
   assertAllNumbersFinite(parsed);
   return parsed;
 }
@@ -518,11 +532,16 @@ export function decodeClaudeMemBody(
   if (encoding === '' || encoding === 'identity') {
     return rawBuffer.toString('utf8');
   }
+  interface ZlibInfoResult {
+    buffer: Buffer;
+    engine: { bytesWritten: number };
+  }
+
   if (encoding === 'gzip' || encoding === 'x-gzip') {
     const res = gunzipSync(rawBuffer, {
       info: true,
       maxOutputLength: CLAUDE_MEM_MAX_RESPONSE_BYTES,
-    });
+    }) as unknown as ZlibInfoResult;
     if (res.engine.bytesWritten !== rawBuffer.length) {
       throw new Error('Trailing bytes detected after gzip EOS.');
     }
@@ -541,7 +560,7 @@ export function decodeClaudeMemBody(
       const res = inflateSync(slice, {
         info: true,
         maxOutputLength: remainingBudget > 0 ? remainingBudget : 1,
-      });
+      }) as unknown as ZlibInfoResult;
       if (res.engine.bytesWritten <= 0) {
         throw new Error('Trailing bytes detected after deflate EOS.');
       }
