@@ -1242,9 +1242,7 @@ export function createClaudeMemRecallHost(
         throw new Error('Claude-Mem timeline requires exactly one of anchor or query.');
       }
       const normalizedAnchor =
-        hasAnchor && params.anchor !== undefined
-          ? normalizeClaudeMemId(params.anchor)
-          : null;
+        hasAnchor && params.anchor !== undefined ? normalizeClaudeMemId(params.anchor) : null;
 
       const depthBefore =
         typeof params.depthBefore === 'number' && Number.isInteger(params.depthBefore)
