@@ -287,7 +287,7 @@ jobs:
       - name: Run Codex for PR Review
         id: run_codex
         if: steps.check_bot.outputs.should_review == 'true' && steps.review_config.outputs.is_deepseek != 'true'
-        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
+        uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11 # v1
         env:
           CURRENT_HEAD_SHA: ${{ steps.check_bot.outputs.current_head_sha }}
           LATEST_BOT_REVIEW_ID: ${{ steps.check_bot.outputs.latest_bot_review_id }}
